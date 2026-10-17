@@ -517,6 +517,10 @@ export class Text extends Morph {
           }
         },
         set (textAndAttributes) {
+          if (this.env.changeManager._textCaptureActive) {
+            this.env.changeManager._assignText(this, textAndAttributes);
+            return;
+          }
           if (!this._isDowngrading) {
             delete this.renderingState.cachedStaticLines;
             this.invalidateDocumentBackup();
@@ -2050,6 +2054,9 @@ export class Text extends Morph {
     undoGroup = true,
     consistencyCheck = true
   ) {
+    if (this.env.changeManager._textCaptureActive) {
+      return this.env.changeManager._replaceText(this, new Range(range).toLiteral(), textOrtextAndAttributes, { extendTextAttributes, invalidateTextLayout, consistencyCheck });
+    }
     const prevTextAndAttributes = this.textAndAttributes;
     range = range.isRange ? range : new Range(range);
 
@@ -2450,6 +2457,10 @@ export class Text extends Morph {
   }
 
   addTextAttribute (attr, range = this.selection) {
+    if (this.env.changeManager._textCaptureActive) {
+      this.env.changeManager._changeTextAttributes(this, range, attr, 'add');
+      return attr;
+    }
     const plainRange = { start: range.start, end: range.end };
     this.undoManager.undoStart(this, 'addTextAttribute');
     this.addMethodCallChangeDoing(
@@ -2497,6 +2508,10 @@ export class Text extends Morph {
   }
 
   removeTextAttribute (attr, range = this.selection) {
+    if (this.env.changeManager._textCaptureActive) {
+      this.env.changeManager._changeTextAttributes(this, range, attr, 'remove');
+      return;
+    }
     const plainRange = { start: range.start, end: range.end };
     this.undoManager.undoStart(this, 'removeTextAttribute');
     this.addMethodCallChangeDoing(
@@ -2520,6 +2535,12 @@ export class Text extends Morph {
   }
 
   setTextAttributesWithSortedRanges (textAttributesAndRanges) {
+    if (this.env.changeManager._textCaptureActive) {
+      for (let i = 0; i < textAttributesAndRanges.length; i += 2) {
+        this.env.changeManager._changeTextAttributes(this, textAttributesAndRanges[i], textAttributesAndRanges[i + 1], 'set');
+      }
+      return;
+    }
     // textAttributesAndRanges is expected to be a flat list of pairs,
     // first element is a range {start: {row, column}, end: {row, column}} and
     // second element is an attribute:
@@ -2552,6 +2573,10 @@ export class Text extends Morph {
   }
 
   resetTextAttributes () {
+    if (this.env.changeManager._textCaptureActive) {
+      this.env.changeManager._changeTextAttributes(this, this.documentRange, null, 'set');
+      return;
+    }
     this.document.resetTextAttributes();
     this.onAttributesChanged(this.documentRange);
     this.consistencyCheck();
@@ -2602,6 +2627,10 @@ export class Text extends Morph {
   }
 
   setStyleInRange (attr, range = this.selection) {
+    if (this.env.changeManager._textCaptureActive) {
+      this.env.changeManager._changeTextAttributes(this, range, attr, 'set');
+      return;
+    }
     // record the existing attributes for undo...
     const textAndAttributes = this.textAndAttributesInRange(range);
     let currentRange = { start: { ...range.start }, end: { ...range.start } };
