@@ -2057,7 +2057,8 @@ export class Text extends Morph {
     if (this.env.changeManager._textCaptureActive) {
       return this.env.changeManager._replaceText(this, new Range(range).toLiteral(), textOrtextAndAttributes, { extendTextAttributes, invalidateTextLayout, consistencyCheck });
     }
-    const prevTextAndAttributes = this.textAndAttributes;
+    const prevTextAndAttributes = this.env.changeManager.hasCommittedListenerFor(this)
+      ? this.textAndAttributes : null;
     range = range.isRange ? range : new Range(range);
 
     // convert insertion into text and attibutes
@@ -2103,7 +2104,7 @@ export class Text extends Morph {
         target: this,
         selector: 'replace',
         args: [range, textAndAttributes],
-        meta: { prevTextAndAttributes },
+        meta: prevTextAndAttributes ? { prevTextAndAttributes } : {},
         undo: {
           target: this,
           selector: 'replace',
