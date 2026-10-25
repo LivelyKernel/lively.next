@@ -131,7 +131,10 @@ export class MorphStore extends AbstractStore {
     const id = this._morphId(ref);
     const m = morphForLivelyId(id);
     if (!m) throw `Could not save morph ${id}`;
-    m.textString = source;
+    const write = () => { m.textString = source; };
+    if (m.withMetaDo) {
+      m.withMetaDo({ componentSourceUpdate: true }, () => m.dontRecordChangesWhile(write));
+    } else write();
     return source;
   }
 
