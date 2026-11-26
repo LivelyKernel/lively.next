@@ -789,8 +789,8 @@ class ModuleInterface {
   /**
    * Reads the methods of `klass` from its declaration in the module source and answers
    * functions that record each method for debugging. A class whose source cannot be read,
-   * and a method whose property cannot be redefined, such as the methods of a frozen
-   * prototype, run without debugger interception.
+   * a method with a computed key, and a method whose property cannot be redefined, such as
+   * the methods of a frozen prototype, run without debugger interception and warn.
    */
   debugClassChanges (klass, meta) {
     if (!meta?.moduleSource) return [];
@@ -800,9 +800,14 @@ class ModuleInterface {
       return [];
     }
     const offset = meta.start - 1;
-    const changes = [], fixed = new Set();
+    const changes = [], fixed = new Set(), computed = [];
     for (const method of classNode.body.body) {
-      if (!['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type) || method.computed) continue;
+      if (!['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type)) continue;
+      // The source does not name the property of a computed key.
+      if (method.computed) {
+        computed.push((method.static ? 'static ' : '') + '[' + source.slice(offset + method.key.start, offset + method.key.end) + ']');
+        continue;
+      }
       const holder = method.static ? klass : klass.prototype;
       const key = method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : methodKey(method.key);
       const descriptor = Object.getOwnPropertyDescriptor(holder, key);
@@ -835,6 +840,10 @@ class ModuleInterface {
     if (fixed.size) {
       console.warn(`[lively.modules] Methods of the class ${klass.name} in ${this.id} that cannot be redefined run ` +
         `without debugger interception: ${[...fixed].join(', ')}`);
+    }
+    if (computed.length) {
+      console.warn(`[lively.modules] Methods of the class ${klass.name} in ${this.id} with computed keys run ` +
+        `without debugger interception: ${computed.join(', ')}`);
     }
     return changes;
   }

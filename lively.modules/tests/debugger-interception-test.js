@@ -98,8 +98,9 @@ describe('module debugger interception', function () {
     await expectStop(task(true), 3);
   });
 
-  // Each module declares classes with `shape` and a debugger statement, so that it is compiled for debugging.
-  for (const [shape, source, read, expected] of [
+  // Each module declares classes with `shape` and a debugger statement, so that it is compiled for debugging. A class
+  // with methods of computed keys warns once that they run natively.
+  for (const [shape, source, read, expected, warned = 0] of [
     ['private fields', 'export class A { #x = 2; get() { return this.#x; } }', ({A}) => new A().get(), 2],
     ['private accessors', 'export class A { #v = 1; get #x() { return this.#v + 4; } set #x(value) { this.#v = value; }' +
       ' read() { this.#x = 2; return this.#x; } }', ({A}) => new A().read(), 6],
@@ -114,9 +115,9 @@ describe('module debugger interception', function () {
       ' static y = this.x + 1; static { A.z = this.y * 2 + super.base(); } }', ({A}) => [A.x, A.y, A.z, Object.hasOwn(new A(), 'x')],
     [3, 4, 9, false]],
     ['computed accessor keys', 'const key = Symbol.for("lively-test-key"); export class A { get [key]() { return 5; } }',
-      ({A}) => new A()[Symbol.for('lively-test-key')], 5],
+      ({A}) => new A()[Symbol.for('lively-test-key')], 5, 1],
     ['computed method keys', 'import { sym, name } from "./keys.js"; export class A { [sym]() { return 1; } static [name]() { return 2; } }',
-      ({A}) => [typeof A.prototype[Symbol.for('lively-test-key')], Object.hasOwn(A.prototype, 'sym'), A.dyn(), A.name], ['function', false, 2, 'A']],
+      ({A}) => [typeof A.prototype[Symbol.for('lively-test-key')], Object.hasOwn(A.prototype, 'sym'), A.dyn(), A.name], ['function', false, 2, 'A'], 1],
     ['computed generator keys of a block-scoped variable', 'export let A; { const s = Symbol.iterator; A = class { *[s]() { yield 1; } }; }',
       ({A}) => [...new A()], [1]],
     ['computed super member keys', 'class B { v() { return 2; } get w() { return 3; } set w(x) { this.x = x; } }' +
@@ -126,9 +127,17 @@ describe('module debugger interception', function () {
     it(`compiles ${shape} of a module with a debugger statement`, async () => {
       await resource(dir + 'keys.js').write('export const sym = Symbol.for("lively-test-key"); export const name = "dyn";');
       const exports = await load(source + stop);
-      expect([read(exports), module(S, id).debuggingEnabled, warnings.length]).deep.equals([expected, true, 0]);
+      expect([read(exports), module(S, id).debuggingEnabled, warnings.length]).deep.equals([expected, true, warned]);
     });
   }
+
+  it('runs class methods with computed keys natively and names them in one warning', async () => {
+    const {A} = await load('const k = "run"; export class A { [k](x) { if (x) debugger; return "computed " + x; }' +
+      ' plain(x) { if (x) debugger; return "plain " + x; } *[Symbol.iterator]() { debugger; yield 1; } static [k + 2]() { debugger; return 2; } }');
+    expect([new A().run(1), [...new A()], A.run2(), stops.length, warnings.length]).deep.equals(['computed 1', [1], 2, 0, 1]);
+    expect(warnings[0][0]).includes(`class A in ${id} with computed keys run without debugger interception: [k], [Symbol.iterator], static [k + 2]`);
+    await expectStop(new A().plain(1), 'plain 1');
+  });
 
   it('keeps the static fields of a class compiled for debugging when the module of its superclass changes', async () => {
     const base = dir + 'base.js';

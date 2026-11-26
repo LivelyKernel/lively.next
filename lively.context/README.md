@@ -50,18 +50,18 @@ the original module source and a workspace, while the world keeps running.
   package sources outside tests, examples and docs have none
   (`lively.modules/tests/debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements. References to
-  native functions taken before interception was enabled stay native. Computed class member
-  keys are not intercepted. A function that contains syntax the debugger does not run runs
-  natively and warns once: class syntax (also fields and private names), `super`, `import()`,
-  `import.meta`, a direct `eval`, or, in a sloppy function with simple parameters, a use of the
-  elements of `arguments` together with an assignment to a parameter or an element of
-  `arguments`. `run` and `runWithCapturedBindings` throw
-  `The Lively debugger cannot run … syntax` for such a function, and Step Into calls it
-  natively. The methods of a class whose source neither lively.ast nor the module's transpiler
-  parses, and methods whose property cannot be redefined, such as those of a frozen prototype,
-  also run natively and warn. Babel compiles intercepted modules; a module with a `debugger;`
-  statement that Babel cannot compile for debugging is compiled by SWC, runs without
-  interception and warns.
+  native functions taken before interception was enabled stay native. A function that
+  contains syntax the debugger does not run runs natively and warns once: class syntax (also
+  fields and private names), `super`, `import()`, `import.meta`, a direct `eval`, or, in a
+  sloppy function with simple parameters, a use of the elements of `arguments` together with
+  an assignment to a parameter or an element of `arguments`. `run` and
+  `runWithCapturedBindings` throw `The Lively debugger cannot run … syntax` for such a
+  function, and Step Into calls it natively. The methods of a class whose source neither
+  lively.ast nor the module's transpiler parses, class methods with computed keys, such as
+  `[Symbol.iterator]() {}`, and methods whose property cannot be redefined, such as those of a
+  frozen prototype, also run natively and warn. Babel compiles intercepted modules; a module
+  with a `debugger;` statement that Babel cannot compile for debugging is compiled by SWC,
+  runs without interception and warns.
 
 ### Native callers
 
