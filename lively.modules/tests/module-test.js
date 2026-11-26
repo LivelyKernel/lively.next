@@ -176,14 +176,17 @@ describe('module loading', () => {
     expect([module(S, dependency).debuggingEnabled, make(3)[Symbol.for('lively-debug-bindings')]]).deep.equals([false, undefined]);
   });
 
-  it('leaves a module unchanged when enabling debugging fails to read one of its classes', async () => {
+  it('keeps a class whose source it cannot read native, with one warning, when enabling debugging', async () => {
     await resource(module1).write('export function f() { return 2; }\nexport class A { m() { return 1; } }');
-    const {f, A} = await S.import(module1), mod = module(S, module1), meta = A[Symbol.for('lively-object-meta')];
+    const {A} = await S.import(module1), mod = module(S, module1), meta = A[Symbol.for('lively-object-meta')], {m} = A.prototype;
     // The class location starts inside its declaration, which cannot be parsed from there.
     A[Symbol.for('lively-object-meta')] = {...meta, start: meta.start + 1};
-    let error;
-    try { await mod.setDebuggingEnabled(true); } catch (e) { error = e; }
-    expect([error instanceof SyntaxError, mod.debuggingEnabled, mod.recorder.f === f, S.get(module1).f === f]).deep.equals([true, false, true, true]);
+    const warnings = [], warn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(' '));
+    try { await mod.setDebuggingEnabled(true); } finally { console.warn = warn; }
+    const intercepted = !!S.get(module1).f[Symbol.for('lively-debug-interception')];
+    expect([mod.debuggingEnabled, intercepted, A.prototype.m === m, new A().m(), warnings.length]).deep.equals([true, true, true, 1, 1]);
+    expect(warnings[0]).includes('class A').and.includes(module1);
   });
 
   it('enables debugging of anonymous classes and records their methods at their source locations', async () => {

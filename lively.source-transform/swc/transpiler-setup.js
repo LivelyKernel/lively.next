@@ -2,7 +2,7 @@
 // Drop-in replacement for setupBabelTranspiler, with automatic Babel fallback.
 
 import { initWasm, swcTransform, isAvailable } from './browser-transform.js';
-import { setupBabelTranspiler, containsDebuggerStatement } from '../babel/plugin.js';
+import { setupBabelTranspiler, containsDebuggerStatement, parseModule } from '../babel/plugin.js';
 import { parse, walk } from 'lively.ast';
 
 const swcTranspilerId = 'lively.transpiler.swc';
@@ -108,6 +108,8 @@ class SwcBrowserTranspiler {
 
   /** Modules SWC cannot compile, such as JSX, are compiled by Babel and read like Babel reads them. */
   containsDebuggerStatement (source) { return containsDebuggerStatement(this.System, source); }
+
+  parse (source) { return parseModule(this.System, source); }
 
   transpileDoit (source) {
     // Match BabelTranspiler.transpileDoit: evalCodeTransform already applied

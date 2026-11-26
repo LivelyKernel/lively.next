@@ -1594,13 +1594,18 @@ export function livelyModuleLoadTranspile (api, options) {
   };
 }
 
+/** Parses module `source` with the syntax plugins of `System.babelOptions`, such as JSX. */
+export function parseModule (System, source) {
+  return babel.parse(source, { ...System.babelOptions, sourceType: 'module' });
+}
+
 /**
  * Whether module `source` contains a debugger statement. The source is parsed with the
  * syntax plugins of `System.babelOptions`, such as JSX.
  */
 export function containsDebuggerStatement (System, source) {
   let found = false;
-  babel.traverse(babel.parse(source, { ...System.babelOptions, sourceType: 'module' }), {
+  babel.traverse(parseModule(System, source), {
     DebuggerStatement (path) { found = true; path.stop(); }
   });
   return found;
@@ -1614,6 +1619,8 @@ class BabelTranspiler {
   }
 
   containsDebuggerStatement (source) { return containsDebuggerStatement(this.System, source); }
+
+  parse (source) { return parseModule(this.System, source); }
 
   transpileDoit (source) {
     // wrap in async function so we can use await top-level

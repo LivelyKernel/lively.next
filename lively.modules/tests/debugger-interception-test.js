@@ -141,16 +141,19 @@ describe('module debugger interception', function () {
     expect(recorded, 'getter/setter accesses create no new captured functions').equals(before);
   });
 
-  /** Loads `source` as module view.jsx, compiled with the React JSX transform by both loaders. */
-  const loadJsx = async source => {
+  /** Runs `body` while both loaders compile and parse modules with the React JSX transform. */
+  const withJsx = async body => {
     let babel = await System.import('@babel/standalone');
     while (!babel.availablePlugins && babel.default) babel = babel.default;
-    const options = System.babelOptions, name = dir + 'view.jsx', jsx = babel.availablePlugins['transform-react-jsx'];
+    const options = System.babelOptions, jsx = babel.availablePlugins['transform-react-jsx'];
     S.babelOptions = System.babelOptions = {...options, presets: [...options.presets, {plugins: [[jsx, {pragma: '__lvVarRecorder.React.createElement'}]]}]};
-    try {
-      return {exports: await load('const React = {createElement: (tag, props, ...children) => ({tag, children})};' + source, {name}), mod: module(S, name)};
-    } finally { S.babelOptions = System.babelOptions = options; }
+    try { return await body(); } finally { S.babelOptions = System.babelOptions = options; }
   };
+  /** Loads `source` as module `name`, compiled with the React JSX transform. */
+  const loadJsx = (source, name = dir + 'view.jsx') => withJsx(async () => ({
+    exports: await load('const React = {createElement: (tag, props, ...children) => ({tag, children})};' + source, {name}),
+    mod: module(S, name)
+  }));
 
   it('loads JSX that merely mentions debugger without enabling interception', async () => {
     const {exports: {view}, mod} = await loadJsx(' export const view = <div>debugger</div>;');
@@ -161,6 +164,20 @@ describe('module debugger interception', function () {
     const {exports: {tagOf}, mod} = await loadJsx(' export const view = <div>x</div>; export function tagOf() { debugger; return view.tag; }');
     expect(mod.debuggingEnabled).equals(true);
     await expectStop(tagOf(), 'div');
+  });
+
+  it('intercepts a debugger statement in a class method that contains JSX, also after the module toggle', async () => {
+    const view = ' export class View { render(pause) { if (pause) debugger; return <div>x</div>; } }';
+    const {exports: {View}, mod} = await loadJsx(view);
+    expect([mod.debuggingEnabled, new View().render(false).tag, warnings.length]).deep.equals([true, 'div', 0]);
+    await expectStop(new View().render(true), {tag: 'div', children: ['x']});
+    S.debuggerInterception = false;
+    const {exports: {View: Toggled}, mod: toggled} = await loadJsx(view, dir + 'toggled.jsx'), loadWarnings = warnings.length;
+    expect(toggled.debuggingEnabled).equals(false);
+    await withJsx(() => toggled.setDebuggingEnabled(true));
+    const intercepted = !!Toggled.prototype.render[Symbol.for('lively-debug-interception')];
+    expect([intercepted, new Toggled().render(false).tag, warnings.length]).deep.equals([true, 'div', loadWarnings]);
+    await expectStop(new Toggled().render(true), {tag: 'div', children: ['x']});
   });
 
   // Each case loads `source` (with `options`) and runs `script` with the module exports.

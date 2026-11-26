@@ -761,19 +761,38 @@ class ModuleInterface {
   }
 
   /**
+   * The class that `meta` locates in its module source, parsed with lively.ast or, for syntax
+   * such as JSX, with the parser of the module's transpiler. Undefined for source that neither
+   * parser reads.
+   */
+  classNodeOfSource ({ moduleSource, start, end }) {
+    // In parentheses, the located source parses as an expression: a class declaration, an
+    // anonymous class or a variable declarator such as `A = class {}`.
+    const expression = '(' + moduleSource.slice(start, end) + ')';
+    try { return outermostClass(parse(expression)); } catch (error) {
+      try {
+        const Transpiler = this.System.get(this.System.transpiler).default;
+        return outermostClass(new Transpiler(this.System, this.id, {}).parse(expression));
+      } catch (error) { return undefined; }
+    }
+  }
+
+  /**
    * Reads the methods of `klass` from its declaration in the module source and answers
-   * functions that record each method for debugging.
+   * functions that record each method for debugging. A class whose source cannot be read
+   * runs without debugger interception.
    */
   debugClassChanges (klass, meta) {
     if (!meta?.moduleSource) return [];
-    const source = meta.moduleSource;
-    // In parentheses, the located source parses as an expression: a class declaration, an anonymous class or a
-    // variable declarator such as `A = class {}`.
-    const classNode = outermostClass(parse('(' + source.slice(meta.start, meta.end) + ')'));
+    const source = meta.moduleSource, classNode = this.classNodeOfSource(meta);
+    if (!classNode) {
+      console.warn(`[lively.modules] Cannot read the class ${klass.name} in ${this.id}; it runs without debugger interception`);
+      return [];
+    }
     const offset = meta.start - 1;
     const changes = [];
-    for (const method of classNode?.body.body || []) {
-      if (method.type !== 'MethodDefinition' || method.computed) continue;
+    for (const method of classNode.body.body) {
+      if (!['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type) || method.computed) continue;
       const holder = method.static ? klass : klass.prototype;
       const key = method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : method.key.name || method.key.value;
       const descriptor = Object.getOwnPropertyDescriptor(holder, key);
