@@ -760,6 +760,9 @@ const semantics = {
     ' try { for (const k in source(round)) { out.push(k); if (round === 1) throw new Error("x"); } } catch (e) {} } return out;',
   'a callee that stops in a later iteration of the loop that calls it': 'const out = [];' +
     ' function f(i) { if (i === 1) debugger; return i * 2; } for (let i = 0; i < 3; i++) out.push(f(i)); return out;',
+  'callees without arguments that stop as the last argument of a call, which run once': 'const log = []; let n = 0;' +
+    ' function f() { n++; debugger; return n; } const g = () => { n += 10; debugger; return n; }; log.push(f()); log.push("x", g());' +
+    ' const box = [String(f())]; return [log, box, n];',
   'finally blocks of callers, which stay dormant while a callee stops': 'const log = [];' +
     ' function child() { debugger; log.push("child"); } function caller() { try { child(); } finally { log.push("finally"); } }' +
     ' caller(); return log;',

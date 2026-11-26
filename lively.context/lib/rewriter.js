@@ -2540,17 +2540,24 @@ export class RewriteVisitor extends BaseVisitor {
       if (lastSpread) lastArg = lastSpread.argument;
 
       if (lastArg !== undefined) {
-          if (rewriter.isPrefixStored(lastArg))
-              lastArg = lastArg.right; // unwrap
-          // The value of the last argument records the call as the pending node.
-          if (rewriter.isPostfixStored(lastArg)) lastArg.expressions[1] = rewriter.lastNodeExpression(astIndex);
-          else {
-              const argumentIndex = arr.last(n.arguments).astIndex;
-              if (argumentIndex === undefined) lastArg = rewriter.inlineAdvancePC(lastArg, astIndex);
+          const argument = lastSpread ? arr.last(n.arguments).argument : arr.last(n.arguments);
+          if (rewriter.isPrefixStored(lastArg) && ['CallExpression', 'NewExpression'].includes(argument.type) && !argument.arguments.length) {
+              // A call without arguments records itself as the pending node before it runs; its value records this call.
+              lastArg = rewriter.newNode('SequenceExpression', {expressions: [lastArg, rewriter.lastNodeExpression(astIndex),
+                  rewriter.computationReference(argument.astIndex)]});
+          } else {
+              if (rewriter.isPrefixStored(lastArg))
+                  lastArg = lastArg.right; // unwrap
+              // The value of the last argument records the call as the pending node.
+              if (rewriter.isPostfixStored(lastArg)) lastArg.expressions[1] = rewriter.lastNodeExpression(astIndex);
               else {
-                  lastArg = rewriter.storeComputationResult(lastArg, lastArg.start, lastArg.end, argumentIndex, true);
-                  // patch astIndex to calls astIndex
-                  lastArg.expressions[1] = rewriter.lastNodeExpression(astIndex);
+                  const argumentIndex = arr.last(n.arguments).astIndex;
+                  if (argumentIndex === undefined) lastArg = rewriter.inlineAdvancePC(lastArg, astIndex);
+                  else {
+                      lastArg = rewriter.storeComputationResult(lastArg, lastArg.start, lastArg.end, argumentIndex, true);
+                      // patch astIndex to calls astIndex
+                      lastArg.expressions[1] = rewriter.lastNodeExpression(astIndex);
+                  }
               }
           }
           if (lastSpread) lastSpread.argument = lastArg;
