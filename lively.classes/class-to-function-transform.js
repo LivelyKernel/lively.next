@@ -68,25 +68,27 @@ export function privateKeyName (key) {
 }
 
 /**
- * The member expression `this.<key>` of the class field `field`. A computed key is the variable that holds the
- * value of its key expression.
+ * The member expression `this.<key>` of the class field `field`. A computed key is the variable that holds its
+ * property key (see computedKeys).
  */
 function fieldTarget (field, options) {
   const { member, id, literal } = options.nodes;
   const { key, computed } = field;
   const name = privateKeyName(key) || (!computed && key.type === 'Identifier' && key.name);
   if (name) return member(id('this'), id(name));
-  return member(id('this'), computed ? id(field[fieldKeySymbol]) : literal(key.value), true);
+  return member(id('this'), computed ? id(field[computedKeySymbol]) : literal(key.value), true);
 }
 
 /**
- * Declarations of the variables that hold the keys of the computed fields of `members`, in their order: a class
- * evaluates its computed keys once, when it is defined, not when it initializes an instance.
+ * Declarations of the variables that hold the property keys of the computed keys of the methods, accessors and
+ * fields of `members`, in their order: a class evaluates each computed key, and converts it to a property key,
+ * once, when it is defined.
  */
-function computedFieldKeys (members, options) {
-  const { varDecl, id } = options.nodes;
-  return members.filter(member => member.computed && ['PropertyDefinition', 'ClassProperty'].includes(member.type))
-    .map((field, i) => varDecl(id(field[fieldKeySymbol] = `__lively_field_key_${i}__`), field.key));
+function computedKeys (members, options) {
+  const { varDecl, id, funcCall, member } = options.nodes;
+  return members.filter(element => element.computed).map((element, i) => varDecl(
+    id(element[computedKeySymbol] = `__lively_key_${i}__`),
+    funcCall(member(options.functionNode, id('_propertyKey')), [element.key])));
 }
 
 function classFieldsInitialization (nodes, options) {
@@ -158,7 +160,7 @@ function constructorTemplate (name, fields, options) {
 
 const isTransformedClassVarDeclSymbol = Symbol();
 const methodKindSymbol = Symbol();
-const fieldKeySymbol = Symbol();
+const computedKeySymbol = Symbol();
 const propertiesGetterSymbol = Symbol();
 const tempLivelyClassVar = '__lively_class__';
 const tempLivelyClassHolderVar = '__lively_classholder__';
@@ -312,6 +314,7 @@ function replaceClass (node, state, options) {
   let evalId = options.evalId;
   let sourceAccessorName = options.sourceAccessorName;
   let loc = { start, end, ...node['x-lively-object-meta'] || {} };
+  const keyDeclarations = computedKeys(body, options);
   const validMemberIdentifiers = ['Literal', 'StringLiteral', 'NumericLiteral', 'Identifier', 'PrivateIdentifier', 'PrivateName'];
 
   let { inst, clazz, fields, statics } = body.reduce((props, propNode) => {
@@ -326,8 +329,8 @@ function replaceClass (node, state, options) {
       console.warn(`Unexpected key in classToFunctionTransform! ${JSON.stringify(key)} -> ${stringify(propNode)}`);
     }
     const privateName = privateKeyName(key);
-    // A computed key is the expression whose value names the member.
-    const keyNode = computed ? key : n.literal(privateName ?? key.name ?? key.value);
+    // A computed key is the variable that holds its property key.
+    const keyNode = computed ? n.id(propNode[computedKeySymbol]) : n.literal(privateName ?? key.name ?? key.value);
 
     // all of the cases below may contain code blocks, that potentially reference private identifiers
     // which we translate to underscore vars. These need to be transformed as well.
@@ -422,7 +425,7 @@ function replaceClass (node, state, options) {
   let funcParts = [[n.id(superclassParam)],
     n.block([
       n.varDecl(n.id(tempLivelyClassHolderVar), state.classHolder),
-      ...computedFieldKeys(body, options),
+      ...keyDeclarations,
       ...useClassHolder
         ? [n.varDecl(n.id(tempLivelyClassVar),
             n.conditional(

@@ -76,7 +76,11 @@ describe('class transform', () => {
       ' static [this.key + 2] = 4; } return [new Inner().dyn(), new Inner().arg(), Inner.dyn2]; }}; factory.make("arg");', [2, 3, 4]],
     ['evaluates computed field keys once, in their order, when the class is defined',
       'var i = 0; class A { ["f" + i++] = 1; static ["s" + i++] = 2; } var a = new A(), b = new A();' +
-      ' [Object.keys(a), Object.keys(b), Object.hasOwn(A, "s1"), i];', [['f0'], ['f0'], true, 2]]
+      ' [Object.keys(a), Object.keys(b), Object.hasOwn(A, "s1"), i];', [['f0'], ['f0'], true, 2]],
+    ['evaluates the computed keys of methods and fields in their order and converts each to a property key once',
+      'var log = [], f = x => (log.push(x), x), conversions = 0, key = {toString() { conversions++; return "k"; }};' +
+      ' class A { [f("m1")]() {} [f("f1")] = 1; static [f("s1")] = 2; [f("m2")]() {} [key] = 3; } new A(); new A();' +
+      ' [log, conversions, Object.keys(new A()), typeof A.prototype.m2, A.s1];', [['m1', 'f1', 's1', 'm2'], 1, ['f1', 'k'], 'function', 2]]
   ]) {
     it(title, () => {
       const _rec = {};

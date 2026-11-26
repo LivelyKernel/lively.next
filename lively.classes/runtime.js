@@ -353,6 +353,11 @@ initializeClass._get = function _get (object, property, receiver) {
   return getter === undefined ? undefined : getter.call(receiver);
 };
 
+/** The property key of the computed key `key` of a class member, which the class transform converts once. */
+initializeClass._propertyKey = function _propertyKey (key) {
+  return Reflect.ownKeys({ [key]: null })[0];
+};
+
 /**
  * The brand check `#name in object` of a private name of `klass`, `kind` 'static' for a static
  * name: whether `object` is `klass`, or an object that inherits from its prototype, such as an
