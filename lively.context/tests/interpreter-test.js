@@ -289,6 +289,12 @@ describe('interpretation', function() {
     expect(interpret(node, { a: 0 })).to.equal(2);
   });
 
+  it('executes switch cases that declare let and const bindings in one scope', function() {
+    var node = parse('function f(v) { switch (v) { case 1: let y = v * 2; return y; case 2: const z = 3; return z; default: let w = 4;' +
+      ' return w; } } var y = "outer"; [f(1), f(2), f(3), y];');
+    expect(interpret(node)).to.deep.equal([2, 3, 4, 'outer']);
+  });
+
   it('executes switch without default', function() {
     var node = parse('switch (3) { case 1: a = 1; case 2: a = 2; } a;');
     expect(interpret(node, { a: 0 })).to.equal(0);

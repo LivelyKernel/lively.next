@@ -282,6 +282,12 @@ const scenarios = [
   ['evaluates typeof of undeclared names after suspension and continues with the following expressions', {},
     'debugger; const log = []; if (typeof undeclaredDebuggerName === "undefined") log.push("guard");' +
     ' return [typeof undeclaredDebuggerName, 2 * 3, log];', 'resume', {is: ['undefined', 6, ['guard']]}],
+  ['runs switch cases declaring let and const bindings before and after suspension', {},
+    'function pick(value) { switch (value) { case 1: let doubled = value * 2; debugger; return doubled; default: const other = 0;' +
+    ' return other; } } const doubled = "outer"; return [pick(2), pick(1), doubled];', {lookup: {doubled: 2}},
+  'resume', {is: [0, 2, 'outer']}],
+  ['steps into a switch whose cases declare let bindings', {pick: fn('function pick(value) { switch (value) { case 1: let doubled = value * 2;' +
+    ' return doubled; } }')}, 'debugger; return pick(1);', 'stepOver', 'stepInto', {fn: 'pick'}, 'resume', {is: 2}],
   ['preserves template literals before and after suspension', {},
     'const before = `before ${2 + 1}`; debugger; return `${before}: after ${4}`;',
     {lookup: {before: 'before 3'}}, 'resume', {is: 'before 3: after 4'}],

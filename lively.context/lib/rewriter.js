@@ -1794,7 +1794,12 @@ export class RewriteVisitor extends BaseVisitor {
           discriminant = rewriter.storeComputationResult(discriminant,
               n.discriminant.start, n.discriminant.end, n.discriminant.astIndex);
       }
-      return {
+      // The cases share one block scope for their let and const declarations; the discriminant is outside of it.
+      const declarations = lexicalDeclarations(n.cases.flatMap(node => node.consequent));
+      const root = rewriter.lastFunctionScopeId();
+      const level = declarations.length ? rewriter.enterScope({isBlockScope: true}) - 1 : undefined;
+      if (declarations.length) rewriter.registerVars(declarations.map(([name]) => ({name})));
+      const result = {
           start: n.start, end: n.end, type: 'SwitchStatement',
           discriminant: discriminant,
           cases: n.cases.map(function(node) {
@@ -1803,6 +1808,16 @@ export class RewriteVisitor extends BaseVisitor {
           }, this),
           astIndex: n.astIndex
       };
+      if (!declarations.length) return result;
+      const parentScope = rewriter.scopes[level - 1];
+      const parentRef = parentScope.isCatchScope || parentScope.isWithScope ? '__' + root : '__' + (level - 1);
+      const preamble = rewriter.lexicalScopeSetup(level, parentRef, n.astIndex, declarations);
+      if (n.cases.some(node => node.consequent.some(node => node.type === 'VariableDeclaration' && node.kind !== 'var' &&
+          node.declarations.some(decl => decl.id.type !== 'Identifier'))))
+          preamble.push(...parse('let _initialize_' + level + ' = __initializationTarget(_' + level + ');').body);
+      rewriter.exitScope();
+      return rewriter.newNode('BlockStatement', {body: [...preamble,
+          rewriter.lexicalScopeGuard(rewriter.newNode('BlockStatement', {body: [result]}), root, level)]});
   }
 
   visitSwitchCase(n, rewriter) {

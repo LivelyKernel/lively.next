@@ -460,10 +460,25 @@ export class Interpreter {
   }
 
   visitSwitchStatement(node, state) {
-    var result = state.result,
-        frame = state.currentFrame;
+    const frame = state.currentFrame, result = state.result;
     this.accept(node.discriminant, state);
-    var leftVal = state.result,
+    const discriminant = state.result;
+    state.result = result;
+    // The cases share one block scope for their let and const declarations.
+    const declarations = lexicalDeclarations(node.cases.flatMap(switchCase => switchCase.consequent));
+    if (!declarations.length) return this.runSwitchCases(node, discriminant, state);
+    let switchScope;
+    if (!frame.isResuming()) switchScope = frame.enterLexicalScope(node.astIndex, {});
+    else if (!(switchScope = frame.recordedLexicalScope(node.astIndex))) throw new Error('Missing recorded switch scope at ' + node.astIndex);
+    __declareLexicalBindings(switchScope.getMapping(), declarations);
+    this.runSwitchCases(node, discriminant, state);
+    frame.setScope(switchScope.getParentScope());
+  }
+
+  /** Run the cases of the switch statement `node` that match the value `leftVal` of its discriminant. */
+  runSwitchCases(node, leftVal, state) {
+    var frame = state.currentFrame,
+        result = state.result,
         rightVal, caseMatched = false, defaultCaseId;
     for (var i = 0; i < node.cases.length; i++) {
       if (node.cases[i].test === null) {
@@ -505,7 +520,6 @@ export class Interpreter {
           return;
       }
     }
-    return result;
   }
 
   visitReturnStatement(node, state) {
