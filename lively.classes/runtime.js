@@ -347,6 +347,17 @@ initializeClass._get = function _get (object, property, receiver) {
   return getter === undefined ? undefined : getter.call(receiver);
 };
 
+/**
+ * The brand check `#name in object` of a private name of `klass`, `kind` 'static' for a static
+ * name: whether `object` is `klass`, or an object that inherits from its prototype, such as an
+ * instance of `klass` or of a subclass. The class transform lowers private names to properties,
+ * so the class stands for the brand.
+ */
+initializeClass._hasPrivateBrand = function _hasPrivateBrand (object, klass, kind) {
+  if (Object(object) !== object) throw new TypeError(`Cannot use 'in' operator to search for a private name in ${String(object)}`);
+  return kind === 'static' ? object === klass : Object.prototype.isPrototypeOf.call(klass.prototype, object);
+};
+
 initializeClass._set = function _set (object, property, value, receiver) {
   let desc = Object.getOwnPropertyDescriptor(object, property);
   if (desc === undefined) {

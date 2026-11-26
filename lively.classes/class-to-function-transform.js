@@ -281,6 +281,7 @@ function insertThisReturn (functionBody, options) {
 function replaceClass (node, state, options) {
   console.assert(node.type === 'ClassDeclaration' || node.type === 'ClassExpression');
   const n = options.nodes;
+  lowerPrivateBrandChecks(node, options);
   let { body: { body }, superClass, id: classId, type, start, end } = node;
   let { addClassNameGetter = true } = options;
   let instanceProps = n.id('undefined');
@@ -461,9 +462,55 @@ function replacePrivateIdentifier (node, options) {
   return options.nodes.id(privateKeyName(node));
 }
 
-/** `#x in object` tests for the property of the private name: `"_x" in object`. */
+/** Whether `node` is a brand check `#x in object`. */
 function isPrivateBrandCheck (node) {
   return node.type === 'BinaryExpression' && node.operator === 'in' && !!privateKeyName(node.left);
+}
+
+/** The private names that the members of `classNode` declare, each mapped to 'static' or 'proto'. */
+function declaredPrivateNames (classNode) {
+  const names = new Map();
+  for (const member of classNode.body.body) {
+    const name = member.key && privateKeyName(member.key);
+    if (name) names.set(name, member.static ? 'static' : 'proto');
+  }
+  return names;
+}
+
+/**
+ * Replaces the brand checks `#x in object` of the private names that `classNode` declares by
+ * `functionNode._hasPrivateBrand(object, __lively_class__, kind)`: private names are lowered to
+ * properties, which any object can have. The function that defines the class binds
+ * `__lively_class__` to it, as does the debugger for the methods of the class. A class nested in
+ * `classNode` binds `__lively_class__` to itself, so a check of a private name of `classNode`
+ * inside it is refused with a SyntaxError.
+ */
+function lowerPrivateBrandChecks (classNode, options) {
+  const { funcCall, member, id, literal } = options.nodes;
+  const lower = (node, names, nested) => {
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) node[i] = lower(node[i], names, nested);
+      return node;
+    }
+    if (typeof node?.type !== 'string') return node;
+    if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') {
+      // The heritage of a class is evaluated outside of its body.
+      node.superClass = lower(node.superClass, names, nested);
+      const shadowed = declaredPrivateNames(node);
+      const visible = new Map([...names].filter(([name]) => !shadowed.has(name)));
+      if (visible.size) lower(node.body, visible, true);
+      return node;
+    }
+    for (const key of Object.keys(node)) node[key] = lower(node[key], names, nested);
+    const name = isPrivateBrandCheck(node) && privateKeyName(node.left);
+    if (!names.has(name)) return node;
+    if (nested) {
+      throw new SyntaxError(`[lively.classes] Cannot compile the brand check \`#${name.slice(1)} in …\` inside a class nested in the class that declares #${name.slice(1)}`);
+    }
+    return funcCall(member(options.functionNode, id('_hasPrivateBrand')), [node.right, id(tempLivelyClassVar), literal(names.get(name))]);
+  };
+  const names = declaredPrivateNames(classNode);
+  if (names.size) lower(classNode.body, names, false);
 }
 
 /** `export default class {}` declares a class named like the SWC class transform names it. */
@@ -512,8 +559,6 @@ class ClassReplaceVisitor extends Visitor {
     if (node.type === 'AssignmentExpression' && (node.right?.type === 'ClassExpression' || node.right?.type === 'ClassDeclaration')) {
       node.right._skipClassHolder = true;
     }
-
-    if (isPrivateBrandCheck(node)) node = { ...node, left: state.options.nodes.literal(privateKeyName(node.left)) };
 
     if (node.type === 'PrivateIdentifier') node = replacePrivateIdentifier(node, state.options);
 
@@ -603,9 +648,7 @@ export function classToFunctionTransformBabel (path, state, options) {
     },
 
     PrivateName (path, state) {
-      path.replaceWith(isPrivateBrandCheck(path.parent) && path.key === 'left'
-        ? options.nodes.literal(privateKeyName(path.node))
-        : replacePrivateIdentifier(path.node, options));
+      path.replaceWith(replacePrivateIdentifier(path.node, options));
       path.skip();
     },
 

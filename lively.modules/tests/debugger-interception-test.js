@@ -102,7 +102,9 @@ describe('module debugger interception', function () {
     ['private methods', 'export class A { m() { return this.#m() + 1; } #m() { return 1; } }', ({A}) => new A().m(), 2],
     ['private static members', 'export class A { static #x = 2; static #twice() { return A.#x * 2; } static get() { return A.#twice(); } }',
       ({A}) => A.get(), 4],
-    ['private brand checks', 'export class A { #x = 2; static has(o) { return #x in o; } }', ({A}) => [A.has(new A()), A.has({})], [true, false]],
+    ['private brand checks', 'export class A { #x = 2; static #s; static has(o) { return #x in o; } static isA(o) { return #s in o; } }' +
+      ' export class B { #x = 3; }', ({A, B}) => [A.has(new A()), A.has(new B()), A.has({_x: 1}), A.has({}), A.isA(A), A.isA(B)],
+    [true, false, false, false, true, false]],
     ['anonymous default classes', 'export default class { m() { return 1; } }', exports => new exports.default().m(), 1],
     ['static fields and blocks', 'class Base { static base() { return 1; } } export class A extends Base { static x = 3;' +
       ' static y = this.x + 1; static { A.z = this.y * 2 + super.base(); } }', ({A}) => [A.x, A.y, A.z, Object.hasOwn(new A(), 'x')],
@@ -156,6 +158,15 @@ describe('module debugger interception', function () {
       const instance = new A();
       instance.value = 4;
       await expectStop(instance.value, 4);
+    });
+  }
+
+  for (const [kind, closure] of [['an arrow function', 'value => { debugger; return #x in value; }'],
+    ['a function expression', 'function (value) { debugger; return #x in value; }']]) {
+    it(`checks private brands in ${kind} of a method that stops`, async () => {
+      const {A} = await load(`export class A { #x = 1; static check() { return ${closure}; } }`), check = A.check();
+      await expectStop(check(new A()), true);
+      await expectStop(check({_x: 1}), false);
     });
   }
 
