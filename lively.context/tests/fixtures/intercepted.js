@@ -394,3 +394,5 @@ export function iteratedPrices (log) {
   log.push('after');
   return [spread, first, second, Math.max(...pricesOf([2], log))];
 }
+/** Iterates a generator method of an object literal, which rewritten code creates as a native closure. */
+export function generatorMethod () { const o = {*values () { yield this === o; yield 2; }}; return [...o.values()]; }

@@ -1,6 +1,6 @@
 import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeIterationRuns, isImplicitConversion, writtenToString, adoptConstructor } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeIterationRuns, nativeFrameClosure, isImplicitConversion, writtenToString, adoptConstructor } from './exception.js';
 
 // A native caller is the boundary of a captured computation: outside a computation, or inside one
 // when the caller is an uninstrumented function that instrumented code called. If it suspends,
@@ -46,7 +46,8 @@ export function installModuleDebugger (System, { open } = {}) {
         try {
           // The compiler is a native caller: it runs the native Array methods also inside a computation.
           if (func.isInterpretableFunction || func.livelyDebuggingEnabled) rewritten = func;
-          else if (withNativeCaller(prepare, () => interceptionRunsNatively(func))) { native = true; rewritten = func; }
+          // A native closure that rewritten code created needs no compilation.
+          else if (nativeFrameClosure(func) || withNativeCaller(prepare, () => interceptionRunsNatively(func))) { native = true; rewritten = func; }
           else rewritten = withNativeCaller(prepare, () => stackCaptureMode(func, null, currentRegistry));
           registry = currentRegistry;
           return rewritten;

@@ -219,6 +219,14 @@ describe('intercepted module semantics', function () {
     expect([result, log, stops.length]).deep.equals([expected, nativeLog, 0]);
   });
 
+  it('runs a generator method that an intercepted function creates natively without a warning', () => {
+    const warn = console.warn, warnings = [];
+    console.warn = (...args) => warnings.push(args);
+    let result;
+    try { result = fixture.generatorMethod(); } finally { console.warn = warn; }
+    expect([result, warnings.length]).deep.equals([control.generatorMethod(), 0]);
+  });
+
   it('captures a stop below a function with a for…of loop that runs natively at the boundary of that function', async () => {
     expect(fixture.totalOf([1, 2], true), 'each stopped price is a promise for the loop').equals(200);
     for (let i = 0; i < 100 && stops.length < 2; i++) await Promise.resolve();
