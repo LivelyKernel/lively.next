@@ -366,3 +366,12 @@ export function converters () {
   const factor = 2;
   return [value => value * 2, function named (value) { return value + factor; }, values => { for (const value of values) return value; }];
 }
+function Shape (x) { this.x = x; }
+/** Reflects on closures and constructors that an intercepted function creates and on a constructor of the module. */
+export function reflection () {
+  const f = function () {}, g = () => {};
+  function P (x) { this.x = x; }
+  const p = new P(1), shape = new Shape(2);
+  return [f.name, g.name, Object.keys(f), Object.keys(g), Object.keys(P), P.prototype.constructor === P, p.constructor === P,
+    Object.keys(p), shape.constructor === Shape, Shape.prototype.constructor === Shape];
+}

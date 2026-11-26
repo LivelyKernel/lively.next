@@ -4,7 +4,7 @@ import { ReplaceVisitor, escodegen, parseFunction, withMozillaAstDo } from "live
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
-import { runsNatively } from "./rewriter.js";
+import { runsNatively, inferFunctionNames } from "./rewriter.js";
 
 import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
 import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/src/runtime-closure.js';
@@ -445,7 +445,7 @@ export function defineRecorderBindings(bindings, recorder, names) {
 export async function prepareCapturedFunction(func, names) {
     const liveBindings = func[Symbol.for('lively-debug-bindings')];
     const capture = Global.livelyDesktop?.debugger?.captureFunctionBindings;
-    const ast = removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true}));
+    const ast = inferFunctionNames(removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true})));
     if (liveBindings) addRecorderBindings(liveBindings, ast);
     const available = liveBindings && names.every(name => Object.prototype.hasOwnProperty.call(liveBindings, name));
     if (!capture && !available) throw new Error('Missing closure bindings: ' + names.join(', ') + '. Retained bindings are read by the lively.next desktop app unless LIVELY_APP_FUNCTION_SCOPES=0.');

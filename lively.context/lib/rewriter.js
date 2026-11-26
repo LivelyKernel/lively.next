@@ -74,14 +74,25 @@ function recordsProgress(node) {
     return Object.values(node).some(value => Array.isArray(value) ? value.some(recordsProgress) : !!value?.type && recordsProgress(value));
 }
 
-/** Name the function values of object literal properties in `node` after their keys, as JavaScript does. */
+/**
+ * Name the anonymous functions in `node` as JavaScript does: the function value of an object literal property
+ * after its key, the initializer of a variable, the value assigned to a variable and the default value of a
+ * binding after that variable.
+ */
 export function inferFunctionNames(node) {
+    const name = (value, inferred) => {
+        if (value && functionExpressionTypes.includes(value.type) && !value.id) value.inferredName = inferred;
+    };
     withMozillaAstDo(node, null, (next, child) => {
         if (child.type === 'Property' && functionExpressionTypes.includes(child.value.type) && !child.value.id) {
             const key = child.key, symbol = key.type === 'MemberExpression' && !key.computed && key.object.name === 'Symbol';
             const name = !child.computed ? key.name ?? String(key.value) : symbol ? '[Symbol.' + key.property.name + ']' : undefined;
             if (name !== undefined) child.value.inferredName = child.kind === 'init' ? name : child.kind + ' ' + name;
         }
+        if (child.type === 'VariableDeclarator' && child.id.type === 'Identifier') name(child.init, child.id.name);
+        if (child.type === 'AssignmentExpression' && child.left.type === 'Identifier' && ['=', '&&=', '||=', '??='].includes(child.operator))
+            name(child.right, child.left.name);
+        if (child.type === 'AssignmentPattern' && child.left.type === 'Identifier') name(child.right, child.left.name);
         next();
     });
     return node;

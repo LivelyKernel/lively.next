@@ -323,13 +323,10 @@ export class Interpreter {
     return containsSyntax(removeRuntimeClosureAnnotations(ast), ['DebuggerStatement']);
   }
 
+  /** The object that `new func` passes as receiver: one that inherits from the prototype of `func`. */
   newObject(func) {
-    var proto = func.prototype;
-    function constructor() {}
-    constructor.prototype = proto;
-    var newObj = new constructor();
-    newObj.constructor = func;
-    return newObj;
+    const prototype = func.prototype;
+    return Object.create(prototype !== null && (typeof prototype === 'object' || typeof prototype === 'function') ? prototype : Object.prototype);
   }
 
   haltAtNextStatement() {
@@ -1696,15 +1693,11 @@ export class Function {
     if (this._cachedFunction)
       return this._cachedFunction;
 
-    var self = this,
-        forwardFn = function FNAME(/*args*/) {
-          'use strict';
-          return self.callFromOutside(this, Array.from(arguments), new.target);
-        },
-        forwardSrc = forwardFn.toStringRewritten ? forwardFn.toStringRewritten() : forwardFn.toString();
-    
-    var fn = obj.extend(
-      eval('(' + forwardSrc.replace('FNAME', '') + ')'), {
+    var self = this;
+    // An interpreted arrow, as an arrow, has no prototype and cannot be constructed.
+    const forward = this.node.type === 'ArrowFunctionExpression' ? (...args) => self.callFromOutside(undefined, args)
+      : function () { 'use strict'; return self.callFromOutside(this, Array.from(arguments), new.target); };
+    var fn = obj.extend(forward, {
       isInterpretableFunction: true,
       forInterpretation: function(interpreter, newTarget) {
         return function(/*args*/) { 'use strict'; return self.apply(this, Array.from(arguments), interpreter, newTarget); }
@@ -1728,8 +1721,13 @@ export class Function {
         return self.getSource();
       }
     });
-    // The name can be inferred from a property key that is no identifier.
-    Object.defineProperty(fn, 'name', {value: this.name() || '', configurable: true});
+    // The name can be inferred from a property key that is no identifier. The length counts the parameters before
+    // the first default value or rest element.
+    const params = this.node.params || [], length = params.findIndex(param => param.type === 'AssignmentPattern' || param.type === 'RestElement');
+    Object.defineProperties(fn, {
+      name: {value: this.name() || '', configurable: true},
+      length: {value: length < 0 ? params.length : length, configurable: true}
+    });
     Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
       return serializeManagedFunction(fn, self, pool, snapshots, path);
     }});
@@ -1739,7 +1737,7 @@ export class Function {
       fn.displayName = optFunc.displayName;
 
     if (optFunc) {
-      fn.prototype = optFunc.prototype;
+      if (this.node.type !== 'ArrowFunctionExpression') fn.prototype = optFunc.prototype;
       this.source = optFunc.toString();
       // TODO: prepare more stuff from optFunc
     }

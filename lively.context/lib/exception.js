@@ -1,6 +1,6 @@
 /*global global, module*/
 import { Scope, Frame, Function as AcornFunction, serializeManagedFunction } from "./interpreter.js";
-import { getCurrentASTRegistry } from "lively.context";
+import { getCurrentASTRegistry, inferFunctionNames } from "lively.context";
 import { custom, query, escodegen, parseFunction, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
 import { addRecorderBindings, callAtNativeBoundary } from './stackReification.js';
 import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/src/runtime-closure.js';
@@ -79,7 +79,7 @@ export function removeRuntimeClosureAnnotations(ast) {
 }
 
 Global.__serializeDebugClosure = (func, pool, snapshots, path) => {
-  const ast = parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true});
+  const ast = inferFunctionNames(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true}));
   const bindings = func[Symbol.for('lively-debug-bindings')];
   addRecorderBindings(bindings, ast);
   const interpreted = new AcornFunction(ast, new Scope(bindings, new Scope(Global)), func);
@@ -413,9 +413,11 @@ export function isImplicitConversion(func) {
 export function __createClosure(namespace, idx, parentFrameState, f, lexical, nativeBoundary = true) {
   // FIXME: Either save idx and use __getClosure later or attach the AST here and now (code dup.)?
   var registry = getCurrentASTRegistry();
-  f._cachedAst = registry && registry[namespace] && registry[namespace][idx];
-  // parentFrameState = [computedValues, varMapping, parentParentFrameState]
-  f._cachedScopeObject = parentFrameState;
+  // The debugger's records on the closure, parentFrameState = [computedValues, varMapping, parentParentFrameState], are not enumerable.
+  Object.defineProperties(f, {
+    _cachedAst: {value: registry && registry[namespace] && registry[namespace][idx], writable: true, configurable: true},
+    _cachedScopeObject: {value: parentFrameState, writable: true, configurable: true}
+  });
   // A method or function value of an object literal is named after its key.
   if (f._cachedAst?.inferredName && !f.name) Object.defineProperty(f, 'name', {value: f._cachedAst.inferredName, configurable: true});
   if (f._cachedAst?.iteratorFrame) {
@@ -428,14 +430,24 @@ export function __createClosure(namespace, idx, parentFrameState, f, lexical, na
     if (lexical && 'arguments' in lexical) interpreted.lexicalArguments = lexical.arguments;
     return interpreted.asFunction();
   }
-  f.livelyDebuggingEnabled = true;
+  Object.defineProperty(f, 'livelyDebuggingEnabled', {value: true, writable: true, configurable: true});
   markInstrumented(f);
   const module = registerFrameClosure(f, namespace, f._cachedAst, parentFrameState, lexical);
   if (module) return module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module);
   if (!nativeBoundary) return f;
-  const proxy = markInstrumented(new Proxy(f, nativeBoundaries));
+  const proxy = adoptConstructor(f, markInstrumented(new Proxy(f, nativeBoundaries)));
   Object.defineProperty(f, boundaryProxy, {value: proxy});
   return proxy;
+}
+
+/**
+ * The `wrapper` that stands for `func`, made the constructor of the prototype of `func` that names `func`:
+ * natively `func.prototype.constructor` and the constructor of instances are the function that code refers to.
+ */
+export function adoptConstructor(func, wrapper) {
+  const prototype = func.prototype, descriptor = prototype && Object.getOwnPropertyDescriptor(prototype, 'constructor');
+  if (descriptor?.value === func && descriptor.writable) Object.defineProperty(prototype, 'constructor', {...descriptor, value: wrapper});
+  return wrapper;
 }
 
 /**
@@ -478,7 +490,7 @@ export function __lvNativeClosure(namespace, idx, parentFrameState, f, lexical) 
     [Symbol.for('lively-debug-function-source')]: {value: ast.source || escodegen.generate(ast), configurable: true}
   });
   const module = registerFrameClosure(f, namespace, ast, parentFrameState, lexical);
-  return module ? module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module) : new Proxy(f, nativeClosures);
+  return module ? module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module) : adoptConstructor(f, new Proxy(f, nativeClosures));
 }
 
 /** A native frame closure reports its source and is the native caller of the functions it calls. */

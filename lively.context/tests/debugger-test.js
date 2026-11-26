@@ -606,6 +606,12 @@ const semantics = {
     ' const old = o.n--; return [o.n, o[1], String(o.big), a, counter.down(), counter.count, old];',
   'the source of closures, as written': 'const f = v => v * 2, g = function named(x) { return x + 1; };' +
     ' const h = items => { for (const item of items) return item; }; return [String(f), `${g}`, g.toString(), String(h)];',
+  'names, lengths, prototypes and constructors of functions': 'const f = function () {}, g = () => {}; let h; h = function () {};' +
+    ' let l = null; l ??= () => {}; const o = {}; o.m = () => {}; const k = (cb = () => {}) => cb.name; const [d = () => {}] = [];' +
+    ' const {e = () => {}} = {}; function P(x) { this.x = x; } const p = new P(1); function Q() { this.q = 1; return 2; }' +
+    ' function r(a, b = 1, ...c) {} const s = (x, y) => x; return [f.name, g.name, h.name, l.name, o.m.name, k(), d.name, e.name,' +
+    ' P.prototype.constructor === P, p.constructor === P, Object.keys(p), Object.keys(new Q()), {...new P(2)}, r.length, s.length,' +
+    ' "prototype" in s];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +
