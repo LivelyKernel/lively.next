@@ -280,6 +280,8 @@ export class Rewriter {
       this.registerVars(declarations.map(([name]) => ({ name })));
       let hasLexicalScopes = declarations.length > 0;
       custom.matchNodes(ast, {
+          // A catch clause has a scope of its own, as a block with declarations.
+          'CatchClause': function(node, state, depth, type) { if (node.type == type) hasLexicalScopes = true; },
           'VariableDeclaration': function(node, state, depth, type) {
               if (node.type != type) return; // skip Expression, Statement, etc.
               if (node.kind !== 'var') { hasLexicalScopes = true; return; }
@@ -334,7 +336,8 @@ export class Rewriter {
   }
 
   createPreamble(args, decls, level) {
-      var lastFnLevel = this.lastFunctionScopeId();
+      // The scope chain of a nested function continues with the chain of the block or catch clause around it.
+      var lastFnLevel = this.closureScopeLevel();
       let mapping = this.wrapArgsAndDecls(args, decls);
       if (decls && decls.lexicalDeclarations && decls.lexicalDeclarations.length) {
           mapping = this.newNode('MemberExpression', {
@@ -444,7 +447,7 @@ export class Rewriter {
   createCatchScope(catchVar) {
       var scopeIdx = this.scopes.length - 1;
       return this.newNode('VariableDeclaration', {
-          kind: 'var',
+          kind: 'let',
           declarations: [
               this.newVariable('_' + scopeIdx, this.newNode('ObjectExpression', {
                   properties: [{
@@ -532,11 +535,17 @@ export class Rewriter {
           node.object.object.name === this.outerScopeName;
   }
 
+  /** The level of the innermost scope chain (`__N`) of the current scopes: a block or catch scope, or the function. */
+  closureScopeLevel() {
+      const scopeIdx = this.scopes.length - 1;
+      return scopeIdx >= 0 && this.scopes[scopeIdx].isBlockScope ? scopeIdx : this.lastFunctionScopeId();
+  }
+
   wrapClosure(node, namespace, idx) {
       var scopeIdx = this.scopes.length - 1,
           scopeIdentifier = scopeIdx < 0 ?
               this.newNode('Literal', {value: null}) :
-              this.newNode('Identifier', { name: '__' + (this.scopes[scopeIdx].isBlockScope ? scopeIdx : this.lastFunctionScopeId()) });
+              this.newNode('Identifier', { name: '__' + this.closureScopeLevel() });
       return this.newNode('CallExpression', {
           callee: this.newNode('Identifier', {name: '__createClosure'}),
           arguments: [
@@ -1757,9 +1766,9 @@ export class RewriteVisitor extends BaseVisitor {
       };
       if (!lexical) return result;
       const parent = '__' + (level - 1);
-      // Catch/with scopes store their environment in the function's frame chain.
+      // With scopes store their environment in the function's frame chain.
       const parentScope = rewriter.scopes[level - 1];
-      const parentRef = parentScope.isCatchScope || parentScope.isWithScope ? '__' + root : parent;
+      const parentRef = parentScope.isWithScope ? '__' + root : parent;
       const preamble = rewriter.lexicalScopeSetup(level, parentRef, n.astIndex, declarations);
       if (n.body.some(node => node.type === 'VariableDeclaration' && node.kind !== 'var' && node.declarations.some(decl => decl.id.type !== 'Identifier')))
           preamble.push(...parse('let _initialize_' + level + ' = __initializationTarget(_' + level + ');').body);
@@ -1953,7 +1962,7 @@ export class RewriteVisitor extends BaseVisitor {
       };
       if (!scoped) return result;
       const parentScope = rewriter.scopes[level - 1];
-      const parentRef = parentScope.isCatchScope || parentScope.isWithScope ? '__' + root : '__' + (level - 1);
+      const parentRef = parentScope.isWithScope ? '__' + root : '__' + (level - 1);
       const preamble = rewriter.lexicalScopeSetup(level, parentRef, n.astIndex, declarations);
       if (n.cases.some(node => node.consequent.some(node => node.type === 'VariableDeclaration' && node.kind !== 'var' &&
           node.declarations.some(decl => decl.id.type !== 'Identifier'))))
@@ -2617,8 +2626,11 @@ export class RewriteVisitor extends BaseVisitor {
       var param = named ? obj.extend({}, n.param) : rewriter.newNode('Identifier', {name: '__lvCaught'}), // manually copy param without wrapping
           paramIndex = n.param?.astIndex,
           guard = n.guard ?  this.accept(n.guard, rewriter) : guard;
-
-      var scopeIdx = rewriter.enterScope({ isCatchScope: true }) - 1,
+      // Each entry of a catch clause has its own scope (`let __N`), like a block: the catch clause that the rewriter
+      // adds to a try statement without one records none.
+      const recorded = n.astIndex !== undefined;
+      var scopeIdx = rewriter.enterScope({isCatchScope: true, isBlockScope: recorded}) - 1,
+          root = rewriter.lastFunctionScopeId(),
           catchParam = n.param ? rewriter.registerVars([n.param]) : [],
           pattern = n.param && !named ? this.accept(n.param, rewriter) : null,
           body = this.accept(n.body, rewriter);
@@ -2626,45 +2638,9 @@ export class RewriteVisitor extends BaseVisitor {
       if (pattern) body.body.unshift(rewriter.newNode('ExpressionStatement', {
           expression: rewriter.newNode('AssignmentExpression', {operator: '=', left: pattern, right: rewriter.newNode('Identifier', {name: error})})
       }));
-      // The catch clause that the rewriter adds to a try statement without one records no scope.
-      const recorded = n.astIndex !== undefined;
-      if (paramIndex !== undefined) body.body.unshift(
-          // lastNode = xx;
-          rewriter.newNode('ExpressionStatement', {
-              expression: rewriter.lastNodeExpression(paramIndex)
-          }));
-      if (recorded) body.body.unshift(
-          // __xx-1 = [_, _xx, __xx-1];
-          rewriter.newNode('ExpressionStatement', {
-              expression: rewriter.newNode('AssignmentExpression', {
-                  operator: '=',
-                  left: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
-                  right: rewriter.newNode('ArrayExpression', { elements: [
-                      rewriter.newNode('Identifier', { name: '_' }),
-                      rewriter.newNode('Identifier', { name: '_' + scopeIdx }),
-                      rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) })
-                  ]})
-              })
-          })
-      );
-      if (recorded && paramIndex !== undefined) body.body.unshift(body.body.splice(1, 1)[0]);
-      if (recorded) body.body.push(
-          // __xx-1 = __xx-1[2];
-          rewriter.newNode('ExpressionStatement', {
-              expression: rewriter.newNode('AssignmentExpression', {
-                  operator: '=',
-                  left: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
-                  right: rewriter.newNode('MemberExpression', {
-                      object: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
-                      property: rewriter.newNode('Literal', { value: 2 }),
-                      computed: true
-                  })
-              })
-          })
-      );
-      body.body.unshift(
-          // var _xx = { 'e': e.isUnwindExpression ? e.error : e };
-          ...(named ? [rewriter.createCatchScope(param.name)] : parse('var _' + scopeIdx + ' = {}, __lvCaughtError = __lvCaught && __lvCaught.isUnwindException ? __lvCaught.release() : __lvCaught;').body),
+      const statements = [
+          // let _xx = { 'e': e.isUnwindExpression ? e.error : e };
+          ...(named ? [rewriter.createCatchScope(param.name)] : parse('let _' + scopeIdx + ' = {}, __lvCaughtError = __lvCaught && __lvCaught.isUnwindException ? __lvCaught.release() : __lvCaught;').body),
           // if (_xx[x].toString() == 'Debugger' && !(lively.Config && lively.Config.loadRewrittenCode))
           //     throw e;
           rewriter.newNode('IfStatement', {
@@ -2699,15 +2675,23 @@ export class RewriteVisitor extends BaseVisitor {
                   rewriter.newNode('ThrowStatement', {argument: rewriter.newNode('Identifier', { name: param.name })})
               ]}),
               alternate: null
-          })
-      );
+          }),
+          // lastNode = xx;
+          ...(paramIndex !== undefined ? [rewriter.newNode('ExpressionStatement', {expression: rewriter.lastNodeExpression(paramIndex)})] : [])
+      ];
+      if (recorded) {
+          // let __xx = [_, _xx, __parent, astIndex]; an unwind out of the body records it as the scope of the frame.
+          const parentScope = rewriter.scopes[scopeIdx - 1];
+          statements.push(...parse('let __' + scopeIdx + ' = [_, _' + scopeIdx + ', __' + (parentScope.isWithScope ? root : scopeIdx - 1) + ', ' + n.astIndex + '];').body,
+              rewriter.lexicalScopeGuard(body, root, scopeIdx));
+      } else statements.push(...body.body);
       if (rewriter.scopes[rewriter.lastFunctionScopeId()].hasAwait) {
-          body.body.unshift(...parse('if (' + param.name + '?.isUnwindException && __isControlSignal(' + param.name + '.error) && ' + param.name + '.error.reason === "await") { debugging = true; throw ' + param.name + '; }').body);
+          statements.unshift(...parse('if (' + param.name + '?.isUnwindException && __isControlSignal(' + param.name + '.error) && ' + param.name + '.error.reason === "await") { debugging = true; throw ' + param.name + '; }').body);
       }
       rewriter.exitScope();
       return {
           start: n.start, end: n.end, type: 'CatchClause',
-          param: param, guard: guard, body: body, astIndex: n.astIndex
+          param: param, guard: guard, body: {...body, body: statements}, astIndex: n.astIndex
       };
   }
 

@@ -625,6 +625,21 @@ const semantics = {
     ' finally { out.push("finally " + i); } } catch {} } return [out, count, n, calls, decodes];',
   'thrown null and undefined, which catch clauses receive as they are': 'const out = []; try { throw null; } catch (e) { out.push(e === null); }' +
     ' try { throw undefined; } catch (e) { out.push(e === undefined); } return out;',
+  'catch clauses that continue, break and throw, also in loops with lexical declarations, and the variables after them at a stop':
+    'let n = 0, e = "outer"; const keys = []; for (let i = 0; i < 3; i++) { try { if (i === 1) throw "skip"; n++; } catch (e) { continue; } }' +
+    ' while (true) { try { throw "inner"; } catch (e) { break; } } try { try { throw "inner"; } catch (e) { throw "again"; } } catch (x) {}' +
+    ' for (const k in {a: 1, b: 2}) { try { if (k === "a") throw 1; keys.push(k); } catch (e) { continue; } }' +
+    ' for (let i = 0; i < 2; i++) { let v = i * 2; try { throw v; } catch (e) { if (e === 0) continue; keys.push(e + v); } }' +
+    ' debugger; const read = () => e; return [n, keys, e, read()];',
+  'closures created in catch clauses, which keep the error of their entry': 'const fs = [];' +
+    ' try { throw 1; } catch (e) { fs.push(() => e); } try { throw 2; } catch (e) { fs.push(() => e); }' +
+    ' try { throw 3; } catch (b) { fs.push(() => b); } for (let i = 0; i < 2; i++) { try { throw new Error("e" + i); }' +
+    ' catch (err) { fs.push(() => err.message); } } return fs.map(f => f());',
+  'nested catch clauses, loops in catch clauses and closures of blocks and catch clauses that stop': 'const out = [];' +
+    ' try { throw 1; } catch (a) { try { throw 2; } catch (b) { out.push([a, b]); } for (const k in {x: 1}) out.push(k + a); }' +
+    ' let f; try { throw 3; } catch (e) { let k = e + 1; f = x => { debugger; return [e, k, x]; }; } out.push(f(0));' +
+    ' try { throw 4; } catch (e) { const set = x => { debugger; e = 5 + x; return e; }; out.push(set(0), e); }' +
+    ' { let k = 6; const g = x => { debugger; k += 1 + x; return k; }; out.push(g(0), k); } return out;',
   'thrown objects with an error property, which catch clauses receive as they are': 'const out = [];' +
     ' try { throw {error: "x"}; } catch (e) { out.push(e.error); } function fail() { throw {error: "y"}; }' +
     ' try { fail(); } catch (e) { out.push(e.error); } try { [1].forEach(() => { throw {error: "z"}; }); } catch (e) { out.push(e.error); }' +

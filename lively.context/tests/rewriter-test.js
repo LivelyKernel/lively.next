@@ -31,7 +31,8 @@ chai.use(function(chai, utils) {
   });
 });
 
-function tryCatch(level, varMapping, inner, optOuterLevel) {
+/** The frame wrapper of rewritten code; a frame with block or catch scopes records the scope of an unwind (`scoped`). */
+function tryCatch(level, varMapping, inner, optOuterLevel, scoped) {
   level = level || 0;
   optOuterLevel = !isNaN(optOuterLevel) ? optOuterLevel : (level - 1);
   return string.format("try {\n"
@@ -40,12 +41,12 @@ function tryCatch(level, varMapping, inner, optOuterLevel) {
     + "%s"
     + "} catch (e) {\n"
     + "    var ex = e && e.isUnwindException ? e : new UnwindException(e);\n"
-    + "    ex.storeFrameInfo(this, arguments, __%s, lastNode, 'RewriteTests', %s%s);\n"
+    + "    ex.storeFrameInfo(this, arguments, %s, lastNode, 'RewriteTests', %s%s);\n"
     + "    throw ex;\n"
     + "}\n",
     level, level, generateVarMappingString(), level, level,
     optOuterLevel < 0 ? (typeof window !== "undefined" ? 'window' : 'global') : '__' + optOuterLevel,
-    inner, level, "__/[0-9]+/__", level > 0 ? ', new.target' : '');
+    inner, scoped ? '__scopeForUnwind(ex.error, __' + level + ')' : '__' + level, "__/[0-9]+/__", level > 0 ? ', new.target' : '');
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   function generateVarMappingString() {
     if (!varMapping) return '{}';
@@ -136,22 +137,25 @@ function closureWrapper(level, name, args, innerVarDecl, inner, optInnerLevel) {
   );
 }
 
+/** The start of a rewritten catch clause; one of the source (`storeResult`) has a scope chain and guards its body. */
 function catchIntro(level, catchVar, storeResult) {
   storeResult = storeResult == null ? true : !!storeResult;
   return (storeResult ? '__closeIteratorsAfterCatch(' + catchVar + ');\n' : '') +
-    string.format("var _%s = { '%s': %s && %s.isUnwindException ? %s.release() : %s };\n"
+    string.format("let _%s = { '%s': %s && %s.isUnwindException ? %s.release() : %s };\n"
     + "if (__isControlSignal(_%s['%s']) && !(lively.Config && lively.Config.loadRewrittenCode)) {\n"
     + "    debugging = true;\n"
     + "    throw %s;\n"
     + "}\n"
     + (storeResult ? pcAdvance() + ";\n"
-      + "__%s = [\n"
+      + "let __%s = [\n"
       + "    _,\n"
       + "    _%s,\n"
-      + "    __%s\n"
-      + "];\n" : ""),
+      + "    __%s,\n"
+      + "    __/[0-9]+/__\n"
+      + "];\n"
+      + "try {\n" : ""),
     level, catchVar, catchVar, catchVar, catchVar, catchVar,
-    level, catchVar, catchVar, level - 1, level, level - 1);
+    level, catchVar, catchVar, level, level, level - 1);
 }
 
 function forIn(object, body) {
@@ -164,7 +168,9 @@ function forInKey() {
 }
 
 function catchOutro(level) {
-  return "__" + (level - 1) + " = __" + (level - 1) + "[2];\n";
+  return "} catch (__scopeError) {\n" +
+    "    throw __captureLexicalScope(__scopeError, __" + (level - 1) + ", __" + level + ");\n" +
+    "}\n";
 }
 
 function debuggerThrow() {
@@ -581,7 +587,7 @@ describe('rewriting', function() {
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
           catchOutro(1) +
-          '}\n'
+          '}\n', undefined, true
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -620,7 +626,7 @@ describe('rewriting', function() {
           catchOutro(1) +
           '} finally {\n' +
           finallyWrapper('2;\n') +
-          '}\n'
+          '}\n', undefined, true
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -636,10 +642,10 @@ describe('rewriting', function() {
           debuggerThrow() +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
-          storeResult(closureWrapper(0, '', [], {},
+          storeResult(closureWrapper(1, '', [], {},
             getVar(1, 'e') + ';\n', 2)) + ';\n\n' +
           catchOutro(1) +
-          '}\n'
+          '}\n', undefined, true
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);

@@ -407,3 +407,13 @@ export function caughtNativeErrors (log) {
   while (n < 3) { n++; try { JSON.parse(++calls > 6 ? 'null' : '{'); } catch (e) {} }
   return [n, calls];
 }
+/** Leaves catch clauses with continue, break and throw, and creates closures in catch clauses and nested ones. */
+export function catchScopes (log) {
+  let n = 0, e = 'outer';
+  for (let i = 0; i < 3; i++) { try { if (i === 1) throw 'skip'; n++; } catch (e) { continue; } }
+  while (true) { try { throw 'inner'; } catch (e) { break; } }
+  const closures = [];
+  for (let i = 0; i < 2; i++) { try { throw new Error('e' + i); } catch (err) { closures.push(() => err.message); } }
+  try { throw 1; } catch (a) { try { throw 2; } catch (b) { closures.push(() => [a, b]); } }
+  return [n, e, closures.map(f => f())];
+}
