@@ -92,11 +92,14 @@ describe('debugger interception and runtime closures', function () {
       const draft = source + '\n// unsaved debugger draft';
       model.ui.sourcePane.textString = draft;
       model.rememberSourceEdits();
-      // The saved world reopens on another origin of the desktop server.
+      // The world was saved where the module had another URL, e.g. on another origin of the desktop
+      // server: the snapshot holds the draft under that URL with the module name, and the frame's
+      // source with the module name only.
       const buffer = model.sourceBuffers.get(mod.id);
       model.sourceBuffers.delete(mod.id);
       model.sourceBuffers.set('http://old-desktop.invalid/factory.js', buffer);
-      stopped.currentFrame.func.debuggerSource.url = 'http://old-desktop.invalid/factory.js';
+      expect([buffer.moduleName, stopped.currentFrame.func.debuggerSource.moduleName]).deep.equals([mod.shortName(), mod.shortName()]);
+      expect(stopped.currentFrame.func.debuggerSource).not.to.have.property('url');
       const restoredWindow = await loadMorphFromSnapshot(serializeMorph(model.view.getWindow()), { moduleManager: modules });
       expect(!!restoredWindow.master, 'the restored window keeps its master').equals(true);
       $world.addMorph(restoredWindow);
