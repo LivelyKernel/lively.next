@@ -66,6 +66,14 @@ export function unsupportedSyntax(node) {
     return found;
 }
 
+/** Whether evaluating the rewritten `node` assigns `lastNode`; closures that it creates do not run. */
+function recordsProgress(node) {
+    if (!node || typeof node !== 'object') return false;
+    if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier' && node.left.name === 'lastNode') return true;
+    if (functionExpressionTypes.includes(node.type)) return false;
+    return Object.values(node).some(value => Array.isArray(value) ? value.some(recordsProgress) : !!value?.type && recordsProgress(value));
+}
+
 export function requiresIteratorFrame(node) {
     if (!node) return false;
     if (node.generator) return true;
@@ -2248,11 +2256,21 @@ export class RewriteVisitor extends BaseVisitor {
       let callee = this.accept(n.callee, rewriter);
       if (callee.type === 'ExpressionStatement') callee = callee.expression;
       // __lvConstruct(callee, [arguments], "callee"), see __lvCall in visitCallExpression.
+      const args = this.rewriteExpressionList(n.arguments, rewriter);
       return rewriter.storeComputationResult({
           type: 'CallExpression', callee: {type: 'Identifier', name: '__lvConstruct'},
-          arguments: [callee, {type: 'ArrayExpression', elements: this.rewriteExpressionList(n.arguments, rewriter)},
-              {type: 'Literal', value: this.calleeText(n.callee)}]
+          arguments: [callee, {type: 'ArrayExpression', elements: args},
+              this.calleeTextAtCall(n, [callee, ...args], rewriter)]
       }, start, end, astIndex);
+  }
+
+  /**
+   * The callee text argument of the call or construction `n`: it records `n` as the pending node when evaluating
+   * the rewritten `operands` (callee and arguments) records other nodes before the call.
+   */
+  calleeTextAtCall(n, operands, rewriter) {
+      const text = {type: 'Literal', value: n.calleeText || this.calleeText(n.callee)};
+      return operands.some(recordsProgress) ? rewriter.newNode('SequenceExpression', {expressions: [rewriter.lastNodeExpression(n.astIndex), text]}) : text;
   }
 
   /** The callee in the message of the TypeError for a callee that is not callable, as JavaScript engines write it. */
@@ -2280,7 +2298,9 @@ export class RewriteVisitor extends BaseVisitor {
       if (lastArg !== undefined) {
           if (rewriter.isPrefixStored(lastArg))
               lastArg = lastArg.right; // unwrap
-          if (!rewriter.isPostfixStored(lastArg)) {
+          // The value of the last argument records the call as the pending node.
+          if (rewriter.isPostfixStored(lastArg)) lastArg.expressions[1] = rewriter.lastNodeExpression(astIndex);
+          else {
               const argumentIndex = arr.last(n.arguments).astIndex;
               if (argumentIndex === undefined) lastArg = rewriter.inlineAdvancePC(lastArg, astIndex);
               else {
@@ -2316,7 +2336,8 @@ export class RewriteVisitor extends BaseVisitor {
           arguments: args, astIndex: astIndex
       } : {
           type: 'CallExpression', callee: {type: 'Identifier', name: '__lvCall'},
-          arguments: [...reference, {type: 'ArrayExpression', elements: args}, {type: 'Literal', value: n.calleeText || this.calleeText(n.callee)}],
+          arguments: [...reference, {type: 'ArrayExpression', elements: args},
+              lastArg === undefined ? this.calleeTextAtCall(n, reference, rewriter) : {type: 'Literal', value: n.calleeText || this.calleeText(n.callee)}],
           astIndex: astIndex
       };
       if (lastArg === undefined)
@@ -2481,9 +2502,11 @@ export class RewriteVisitor extends BaseVisitor {
                       })
                   })
               }),
-              consequent: rewriter.newNode('ThrowStatement', {
-                  argument: rewriter.newNode('Identifier', { name: param.name })
-              }),
+              // A stop keeps the finally blocks of the frame dormant.
+              consequent: rewriter.newNode('BlockStatement', {body: [
+                  ...parse('debugging = true;').body,
+                  rewriter.newNode('ThrowStatement', {argument: rewriter.newNode('Identifier', { name: param.name })})
+              ]}),
               alternate: null
           })
       );

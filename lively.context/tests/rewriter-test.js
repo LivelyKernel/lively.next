@@ -140,8 +140,10 @@ function catchIntro(level, catchVar, storeResult) {
   storeResult = storeResult == null ? true : !!storeResult;
   return (storeResult ? '__closeIteratorsAfterCatch(' + catchVar + ');\n' : '') +
     string.format("var _%s = { '%s': %s && %s.isUnwindException ? %s.release() : %s };\n"
-    + "if (__isControlSignal(_%s['%s']) && !(lively.Config && lively.Config.loadRewrittenCode))\n"
+    + "if (__isControlSignal(_%s['%s']) && !(lively.Config && lively.Config.loadRewrittenCode)) {\n"
+    + "    debugging = true;\n"
     + "    throw %s;\n"
+    + "}\n"
     + (storeResult ? pcAdvance() + ";\n"
       + "__%s = [\n"
       + "    _,\n"

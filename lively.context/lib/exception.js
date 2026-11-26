@@ -463,7 +463,8 @@ export class UnwindException {
             pc = this.error && custom.findNodeByAstIndex(frame.getOriginalAst(),
                 this.error.astIndex != null ? this.error.astIndex : lastNodeAstIndex);
         } else {
-            if (frame.isAlreadyComputed(lastNodeAstIndex)) lastNodeAstIndex++;
+            // A caller is at the call whose callee unwound. Rewritten code keeps the value that the call had in an
+            // earlier loop iteration until the call completes again.
             pc = custom.findNodeByAstIndex(frame.getOriginalAst(), lastNodeAstIndex);
         }
         frame.setPC(pc);

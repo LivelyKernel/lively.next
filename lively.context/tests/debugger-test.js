@@ -603,6 +603,11 @@ const semantics = {
   'a function declaration of a block after a stop in that block': '{ function b() { return 1; } if (b) debugger; return b(); }',
   'a function declaration of a switch case after a stop in that case': 'switch (1) { case 1: function s() { return 3; }' +
     ' if (s) debugger; return s(); }',
+  'a callee that stops in a later iteration of the loop that calls it': 'const out = [];' +
+    ' function f(i) { if (i === 1) debugger; return i * 2; } for (let i = 0; i < 3; i++) out.push(f(i)); return out;',
+  'finally blocks of callers, which stay dormant while a callee stops': 'const log = [];' +
+    ' function child() { debugger; log.push("child"); } function caller() { try { child(); } finally { log.push("finally"); } }' +
+    ' caller(); return log;',
   'function declarations of a loop body in the iterations after a stop': 'const out = []; for (let i = 0; i < 3; i++) {' +
     ' const k = i * 10; function f() { return k; } if (i === 1) debugger; out.push(f()); } return out;'
 };
