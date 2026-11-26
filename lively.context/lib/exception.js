@@ -521,7 +521,6 @@ export function templateObject(quasi) {
 }
 
 const templateSites = debuggerState.templateSites ||= new WeakMap();
-/** The template object of the tagged template at `astIndex` of the function registered at `namespace` and `idx`. */
 /**
  * The object of an object literal with accessors, from its `[kind, key, value]` entries in source order:
  * kind 'init', 'get', 'set', 'proto' (a `__proto__: value` entry) or 'spread' (`[kind, source]`).
@@ -548,6 +547,7 @@ export function __lvToNumeric(value) { return -(-value); }
 /** The numeric `value` that `++` (`delta` 1) or `--` (`delta` -1) assigns. */
 export function __lvIncrement(value, delta) { return typeof value === 'bigint' ? value + BigInt(delta) : value + delta; }
 
+/** The template object of the tagged template at `astIndex` of the function registered at `namespace` and `idx`. */
 export function __lvTemplateObject(namespace, idx, astIndex) {
   const root = __getClosure(namespace, idx);
   let sites = templateSites.get(root);
