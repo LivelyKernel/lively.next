@@ -331,15 +331,18 @@ export function setNativeBoundaryRuntime(runtime) {
  * Call an instrumented function without module (`invoke` runs it): instrumented code continues its
  * computation in it. A native caller, or no computation, makes it the boundary of its own computation:
  * its exceptions reach the caller as they are, its stops go to the native boundary runtime, without one it
- * runs past them, and an async function returns a promise.
+ * runs past them, and an async function returns a promise. A `conversion` (see isImplicitConversion) is
+ * such a boundary for every caller.
  */
-export function callAtNativeBoundary(invoke, async = false) {
-  if (instrumentedCodeRuns()) return invoke();
+export function callAtNativeBoundary(invoke, async = false, conversion = false) {
+  if (instrumentedCodeRuns() && !conversion) return invoke();
+  // A conversion cannot wait for the debugger: it runs past its stops.
+  const runtime = conversion ? null : undefined;
   return withNativeCaller(null, () => {
     if (async) return new Promise((resolve, reject) => {
-      try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error)); } catch (error) { reject(error); } }
+      try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error, runtime)); } catch (error) { reject(error); } }
     });
-    try { return invoke(); } catch (error) { return settleAtNativeBoundary(error); }
+    try { return invoke(); } catch (error) { return settleAtNativeBoundary(error, runtime); }
   });
 }
 
@@ -907,7 +910,7 @@ export class Continuation {
           }
           computed[newNode.astIndex] = frame.alreadyComputed[oldNode.astIndex];
       }
-      const remapKey = key => key.replace(/^(__forOf_|__forInKeys_|__delegate_|__yieldValue_|__finally_)(\d+)$/, (key, prefix, index) =>
+      const remapKey = key => key.replace(/^(__forOf_|__forInKeys_|__delegate_|__yieldValue_|__finally_|__setterResult_)(\d+)$/, (key, prefix, index) =>
           indices.has(Number(index)) ? prefix + indices.get(Number(index)) : key);
       for (const [key, value] of Object.entries(frame.alreadyComputed)) {
           if (!/^\d+$/.test(key)) computed[remapKey(key)] = value;

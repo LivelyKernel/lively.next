@@ -361,6 +361,12 @@ const scenarios = [
     ' catch (e) { log.push("caught " + e.message); } function f() { state.f++; if (state.f === 1) debugger; return 5; }' +
     ' log.push(f()); return log;', 'stepOver', 'stepOver', {fn: 'task'}, 'resume', {fn: 'f'}, 'resume',
     {is: ['caught n', 5], env: {state: {n: 1, f: 1}}}],
+  ['retries a frame whose first statement throws before it records a node', {}, 'return missingBinding + 1;',
+    {exception: ReferenceError, pc: 'ReturnStatement'}, () => { globalThis.missingBinding = 2; }, 'resume', {is: 3},
+    () => { delete globalThis.missingBinding; }],
+  ['retries an exception in a member read of the first statement after a repair', {args: [{}]},
+    'function total(order) { return order.items.length * 2; }', {exception: TypeError, pc: 'MemberExpression'},
+    c => { c.currentFrame.lookup('order').items = [1, 2]; }, 'resume', {is: 4}],
   ['steps from a callee that throws into the caller that catches the exception', {},
     'const log = []; function child() { debugger; throw new Error("x"); } try { child(); } catch (error) { log.push(error.message); }' +
     ' return log;', {fn: 'child'}, 'stepOver', {fn: 'child'}, 'stepOver', {fn: 'task', frames: 1, exception: undefined},
@@ -579,7 +585,7 @@ async function outcomeOf (task) {
   try {
     let value = task();
     if (value?.isContinuation === false) value = value.returnValue;
-    for (let resumes = 0; value?.isContinuation && !value.exception && resumes < 10; resumes++) value = await value.resume();
+    for (let resumes = 0; value?.isContinuation && !value.exception && resumes < 20; resumes++) value = await value.resume();
     if (value?.isContinuation) return value.exception ? 'throws ' + value.exception.name : 'suspended';
     return JSON.stringify(value === undefined ? '<undefined>' : value);
   } catch (error) { return 'throws ' + error.name + ': ' + error.message; }
@@ -616,6 +622,18 @@ const semantics = {
     ' const o = {__proto__: base, a: 1, get b() { reads++; return this.a + 1; }, set b(value) { this.a = value; }, [k]: 2,' +
     ' ...{s: 3}, get [k + "2"]() { return 4; }, m() { return this.a; }}; o.b = 5;' +
     ' return [o.b, reads, o.dyn, o.s, o.dyn2, o.inherited, o.m(), Object.keys(o), Object.getPrototypeOf(o) === base];',
+  'a getter that stops, which runs once for each read': 'const log = [], o = {get v() { log.push("get"); debugger; return 2; }};' +
+    ' const r = o.v * 10, a = o.v; return [r, a, log];',
+  'a getter that stops in the first expression of its caller': 'const o = {get v() { debugger; return 1; }};' +
+    ' function first(object) { return object.v * 2; } return first(o);',
+  'a setter that stops, whose assignment has the assigned value': 'const log = [], o = {set v(x) { log.push("set " + x); debugger; }};' +
+    ' const r = (o.v = 5) * 10; return [r, "limit " + (o.v = 6), log];',
+  'compound assignments, updates and logical assignments of accessors that stop': 'const log = [];' +
+    ' const o = {_v: 1, get v() { log.push("get"); debugger; return this._v; }, set v(x) { log.push("set " + x); debugger; this._v = x; }};' +
+    ' o.v += 2; const old = o.v++, now = ++o.v; o.v ??= 9; o.v ||= 9; o.v &&= 7; return [old, now, o._v, log];',
+  'conversions by valueOf and toString that stop, which run past their stops, and direct calls of them': 'const log = [];' +
+    ' const o = {valueOf() { log.push("valueOf"); debugger; return 2; }, toString() { log.push("toString"); debugger; return "t"; }};' +
+    ' return [o + 1, o * 3, `${o}`, String(o), o.valueOf(), log];',
   'function declarations in blocks and switch cases, which close over the bindings of their block': 'const out = [];' +
     ' if (true) { const k = 2; function g() { return k; } out.push(g()); } { let k = "b"; function h() { return k; } out.push(h()); }' +
     ' for (let i = 0; i < 2; i++) { const k = i * 10; function f() { return k; } out.push(f()); }' +

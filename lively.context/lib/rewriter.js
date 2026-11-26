@@ -74,6 +74,19 @@ function recordsProgress(node) {
     return Object.values(node).some(value => Array.isArray(value) ? value.some(recordsProgress) : !!value?.type && recordsProgress(value));
 }
 
+/** Name the function values of object literal properties in `node` after their keys, as JavaScript does. */
+export function inferFunctionNames(node) {
+    withMozillaAstDo(node, null, (next, child) => {
+        if (child.type === 'Property' && functionExpressionTypes.includes(child.value.type) && !child.value.id) {
+            const key = child.key, symbol = key.type === 'MemberExpression' && !key.computed && key.object.name === 'Symbol';
+            const name = !child.computed ? key.name ?? String(key.value) : symbol ? '[Symbol.' + key.property.name + ']' : undefined;
+            if (name !== undefined) child.value.inferredName = child.kind === 'init' ? name : child.kind + ' ' + name;
+        }
+        next();
+    });
+    return node;
+}
+
 export function requiresIteratorFrame(node) {
     if (!node) return false;
     if (node.generator) return true;
@@ -569,6 +582,7 @@ export class Rewriter {
           throw new Error('no a valid function expression/statement? ' + acorn.printAst(node));
       const unsupported = unsupportedSyntax(node);
       if (unsupported) throw new Error('The Lively debugger cannot run ' + unsupported + ' syntax');
+      inferFunctionNames(node);
       if (!node.id) node.id = this.newNode("Identifier", {name: ""});
 
       custom.addAstIndex(node);
@@ -1531,7 +1545,9 @@ export class RewriteVisitor extends BaseVisitor {
   }
 
   visitTemplateLiteral(n, rewriter) {
-      return {...n, expressions: n.expressions.map(expr => this.patternExpression(expr, rewriter))};
+      // A substitution converts its value with toString: a resumed frame keeps the converted result.
+      const result = {...n, expressions: n.expressions.map(expr => this.patternExpression(expr, rewriter))};
+      return n.expressions.length ? rewriter.simpleStoreComputationResult(result, n.astIndex) : result;
   }
 
   visitForOfStatement(n, rewriter) {
@@ -1728,7 +1744,7 @@ export class RewriteVisitor extends BaseVisitor {
               rewriter.lexicalScopeGuard(body, root, level, '__forError')]};
           rewriter.exitScope();
       } else {
-          const target = this.accept(n.left.type === 'VariableDeclaration' ? n.left.declarations[0].id : n.left, rewriter);
+          const target = this.target(n.left.type === 'VariableDeclaration' ? n.left.declarations[0].id : n.left, rewriter);
           body.body.unshift(rewriter.newNode('ExpressionStatement', {expression: rewriter.newNode('AssignmentExpression', {
               operator: '=', left: target, right: parse(key).body[0].expression})}));
       }
@@ -2105,10 +2121,16 @@ export class RewriteVisitor extends BaseVisitor {
 
   visitAssignmentExpression(n, rewriter) {  // Set, ModifyingSet
       // n.operator is an AssignmentOperator enum:
-      // "=" | "+=" | "-=" | "*=" | "/=" | "%=" | | "<<=" | ">>=" | ">>>=" | | "|=" | "^=" | "&="
+      // "=" | "+=" | "-=" | "*=" | "/=" | "%=" | | "<<=" | ">>=" | ">>>=" | | "|=" | "^=" | "&=" | "**=" | "&&=" | "||=" | "??="
       // left is a node of type Expression
       // right is a node of type Expression
       var start = n.start, end = n.end, astIndex = n.astIndex;
+      if (n.left.type === 'MemberExpression') return rewriter.storeComputationResult(this.memberUpdate(n, n.left, rewriter, current => {
+          const right = this.patternExpression(n.right, rewriter);
+          if (n.operator === '=') return right;
+          const logical = ['&&=', '||=', '??='].includes(n.operator);
+          return logical ? right : rewriter.newNode('BinaryExpression', {operator: n.operator.slice(0, -1), left: current, right});
+      }), start, end, astIndex);
       var right = this.accept(n.right, rewriter);
       if (right.type == 'ExpressionStatement')
           right = right.expression; // unwrap
@@ -2126,11 +2148,52 @@ export class RewriteVisitor extends BaseVisitor {
       // argument is a node of type Expression
       // n.prefix has a specific type that is boolean
       var start = n.start, end = n.end, astIndex = n.astIndex;
+      if (n.argument.type === 'MemberExpression') return rewriter.storeComputationResult(
+          this.memberUpdate(n, n.argument, rewriter), start, end, astIndex);
       return rewriter.storeComputationResult({
           type: 'UpdateExpression',
           argument: this.accept(n.argument, rewriter),
           operator: n.operator, prefix: n.prefix
       }, start, end, astIndex);
+  }
+
+  /**
+   * The assignment or update `n` of the member `target`, evaluated as JavaScript does with its getter and setter
+   * as implicit calls that can stop: the object and key once, the current value as a read of `target` (except
+   * for `=`), then the assigned value `value(current)`, which is recorded with the assignment as the pending
+   * node before the setter runs. A logical assignment assigns only when its current value requires it.
+   */
+  memberUpdate(n, target, rewriter, value) {
+      const node = (type, properties) => rewriter.newNode(type, properties), sequence = expressions => node('SequenceExpression', {expressions});
+      const assign = (left, right) => node('AssignmentExpression', {operator: '=', left, right});
+      const slot = name => node('MemberExpression', {object: node('Identifier', {name: '_'}), property: node('Literal', {value: name}), computed: true});
+      const result = slot('__setterResult_' + n.astIndex), setup = [];
+      let object = this.patternExpression(target.object, rewriter), key = target.computed ? this.patternExpression(target.property, rewriter) : node('Identifier', {name: target.property.name});
+      if (n.operator !== '=') {
+          // The read and the write use the object and key that were evaluated once.
+          setup.push(assign(rewriter.computationReference(target.object.astIndex), object));
+          object = rewriter.computationReference(target.object.astIndex);
+          if (target.computed) {
+              setup.push(assign(rewriter.computationReference(target.property.astIndex), key));
+              key = rewriter.computationReference(target.property.astIndex);
+          }
+      }
+      const member = () => node('MemberExpression', {object, property: key, computed: target.computed});
+      const current = rewriter.computationReference(target.astIndex);
+      const read = assign(current, sequence([rewriter.lastNodeExpression(target.astIndex), member()]));
+      const write = (recorded, assigned = result) => assign(member(), sequence([assign(result, recorded), rewriter.lastNodeExpression(n.astIndex), assigned]));
+      if (n.type === 'UpdateExpression') {
+          // ++ and -- convert the current value to a Number or BigInt.
+          read.right.expressions[1] = node('CallExpression', {callee: node('Identifier', {name: '__lvToNumeric'}), arguments: [member()]});
+          const next = node('CallExpression', {callee: node('Identifier', {name: '__lvIncrement'}),
+              arguments: [current, node('Literal', {value: n.operator === '++' ? 1 : -1})]});
+          return sequence([...setup, read, n.prefix ? write(next) : write(current, next), result]);
+      }
+      if (n.operator === '=') return write(value());
+      const logical = {'&&=': current, '||=': node('UnaryExpression', {operator: '!', prefix: true, argument: current}),
+          '??=': node('BinaryExpression', {operator: '==', left: current, right: node('Literal', {value: null})})}[n.operator];
+      if (logical) return sequence([...setup, read, node('ConditionalExpression', {test: logical, consequent: write(value(current)), alternate: current})]);
+      return sequence([...setup, write(value(read))]);
   }
 
   visitUnaryExpression(n, rewriter) {
@@ -2140,7 +2203,8 @@ export class RewriteVisitor extends BaseVisitor {
       // argument is a node of type Expression
       const result = {
           start: n.start, end: n.end, type: 'UnaryExpression',
-          argument: this.accept(n.argument, rewriter),
+          // delete removes the member itself.
+          argument: n.operator === 'delete' ? this.target(n.argument, rewriter) : this.accept(n.argument, rewriter),
           operator: n.operator, prefix: n.prefix,
           astIndex: n.astIndex
       };
@@ -2154,12 +2218,14 @@ export class RewriteVisitor extends BaseVisitor {
       // "==" | "!=" | "===" | "!==" | | "<" | "<=" | ">" | ">=" | | "<<" | ">>" | ">>>" | | "+" | "-" | "*" | "/" | "%" | | "|" | "^" | "&" | "in" | | "instanceof" | ".."
       // left is a node of type Expression
       // right is a node of type Expression
-      return {
+      const result = {
           start: n.start, end: n.end, type: 'BinaryExpression',
           left: this.accept(n.left, rewriter),
           right: this.accept(n.right, rewriter),
           operator: n.operator, astIndex: n.astIndex
       };
+      // An operator that converts its operands, with valueOf for instance, records its result for a resumed frame.
+      return ['===', '!=='].includes(n.operator) ? result : rewriter.simpleStoreComputationResult(result, n.astIndex);
   }
 
   visitLogicalExpression(n, rewriter) {
@@ -2249,7 +2315,7 @@ export class RewriteVisitor extends BaseVisitor {
       // each of n.arguments is of type Expression
       var start = n.start, end = n.end, astIndex = n.astIndex,
           thisIsBound = n.callee.type == 'MemberExpression', // like foo.bar();
-          callee = this.accept(n.callee, rewriter);
+          callee = thisIsBound ? this.memberTarget(n.callee, rewriter) : this.accept(n.callee, rewriter);
 
       if (callee.type == 'ExpressionStatement') callee = callee.expression; // unwrap
       var args = this.rewriteExpressionList(n.arguments, rewriter),
@@ -2317,6 +2383,34 @@ export class RewriteVisitor extends BaseVisitor {
   }
 
   visitMemberExpression(n, rewriter) {
+      // A read of a member records its value for a resumed frame, which does not run its getter again.
+      const member = this.memberReference(n, rewriter);
+      return n.astIndex === undefined ? member : rewriter.simpleStoreComputationResult(member, n.astIndex);
+  }
+
+  /** The rewritten member or other target `n` of an assignment, a pattern or delete. */
+  target(n, rewriter) {
+      return n.type === 'MemberExpression' ? this.memberReference(n, rewriter) : this.accept(n, rewriter);
+  }
+
+  /**
+   * The member `n` as a reference that records itself as the pending node after its object and key: a getter
+   * or setter that stops resumes the frame with its result at the member.
+   */
+  memberReference(n, rewriter) {
+      const member = this.memberTarget(n, rewriter), pending = rewriter.lastNodeExpression(n.astIndex);
+      // A member that the rewriter generates has no source node.
+      if (n.astIndex === undefined) return member;
+      if (!n.computed) return {...member, computed: true,
+          property: rewriter.newNode('SequenceExpression', {expressions: [pending, rewriter.newNode('Literal', {value: n.property.name})]})};
+      const key = recordsProgress(member.property) ? rewriter.computationReference(n.property.astIndex) : member.property;
+      return {...member, property: rewriter.newNode('SequenceExpression', {expressions: [
+          ...(key === member.property ? [] : [rewriter.newNode('AssignmentExpression', {operator: '=', left: key, right: member.property})]),
+          pending, key]})};
+  }
+
+  /** The rewritten member `n` without recording it, as a callee or an assignment target. */
+  memberTarget(n, rewriter) {
       // object is a node of type Expression
       // property is a node of type Identifier
       // n.computed has a specific type that is boolean
@@ -2501,14 +2595,14 @@ export class RewriteVisitor extends BaseVisitor {
 
   visitObjectPattern(n, rewriter) {
       return {...n, properties: n.properties.map(prop => prop.type === 'RestElement' ? this.accept(prop, rewriter) :
-          {...prop, shorthand: false, key: prop.computed ? this.patternExpression(prop.key, rewriter) : custom.copy(prop.key), value: this.accept(prop.value, rewriter)})};
+          {...prop, shorthand: false, key: prop.computed ? this.patternExpression(prop.key, rewriter) : custom.copy(prop.key), value: this.target(prop.value, rewriter)})};
   }
 
-  visitArrayPattern(n, rewriter) { return {...n, elements: n.elements.map(node => node && this.accept(node, rewriter))}; }
+  visitArrayPattern(n, rewriter) { return {...n, elements: n.elements.map(node => node && this.target(node, rewriter))}; }
 
-  visitRestElement(n, rewriter) { return {...n, argument: this.accept(n.argument, rewriter)}; }
+  visitRestElement(n, rewriter) { return {...n, argument: this.target(n.argument, rewriter)}; }
 
-  visitAssignmentPattern(n, rewriter) { return {...n, left: this.accept(n.left, rewriter), right: this.patternExpression(n.right, rewriter)}; }
+  visitAssignmentPattern(n, rewriter) { return {...n, left: this.target(n.left, rewriter), right: this.patternExpression(n.right, rewriter)}; }
 
   patternExpression(n, rewriter) {
       const previous = this.initializingPattern;

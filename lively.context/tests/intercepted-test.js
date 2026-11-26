@@ -211,6 +211,18 @@ describe('intercepted module semantics', function () {
     await finish(stop);
   });
 
+  it('runs a valueOf that an operator calls past its stop, and stops in a direct call of it', async () => {
+    const log = [], warn = console.warn;
+    console.warn = () => {};
+    let pending;
+    try { pending = fixture.convertStoppingValue(log); } finally { console.warn = warn; }
+    const stop = await nextStop();
+    expect([log, stop.continuation.frames().map(frame => frame.func.name())]).deep.equals([['valueOf', 'sum 3', 'valueOf'],
+      ['valueOf', 'convertStoppingValue']]);
+    await finish(stop);
+    expect([await pending, log]).deep.equals([5, ['valueOf', 'sum 3', 'valueOf']]);
+  });
+
   it('continues the computation through bound methods and getters that instrumented code calls', async () => {
     const log = [], pending = fixture.stopInBoundAndGetter(log);
     const stop = await nextStop();

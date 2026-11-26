@@ -1,6 +1,6 @@
-import { stackCaptureMode, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime } from './stackReification.js';
+import { stackCaptureMode, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, isImplicitConversion } from './exception.js';
 
 // A native caller is the boundary of a captured computation: outside a computation, or inside one
 // when the caller is an uninstrumented function that instrumented code called. If it suspends,
@@ -67,6 +67,11 @@ export function installModuleDebugger (System, { open } = {}) {
         newTarget ? Reflect.construct(func, args, newTarget) : Reflect.apply(func, receiver, args));
       const call = (receiver, args, newTarget) => {
         if (preparing || !module.debuggingEnabled) return runNatively(receiver, args, newTarget);
+        // A conversion cannot wait for the debugger: an original function runs natively, a closure that
+        // instrumented code created runs past its stops.
+        if (isImplicitConversion(proxy)) return func.livelyDebuggingEnabled || func.isInterpretableFunction
+          ? callAtNativeBoundary(() => withDebugModule(module, () => Reflect.apply(func, receiver, args)), false, true)
+          : runNatively(receiver, args, newTarget);
         const compiled = prepare();
         if (nativeFallback) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => {
@@ -101,7 +106,7 @@ export function installModuleDebugger (System, { open } = {}) {
           finally { disableDebugSupport(); }
         });
       };
-      return markInstrumented(new Proxy(func, {
+      const proxy = markInstrumented(new Proxy(func, {
         get (target, key, receiver) {
           if (key === Symbol.for('lively-debug-interception')) return true;
           if (key === 'toString') return target.toString.bind(target);
@@ -114,6 +119,7 @@ export function installModuleDebugger (System, { open } = {}) {
         },
         construct (target, args, newTarget) { return call(undefined, args, newTarget); }
       }));
+      return proxy;
     }
   };
   // Instrumented functions without module that native code calls deliver their stops here, too.

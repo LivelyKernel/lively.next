@@ -1,11 +1,11 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parseFunction, query } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, withNativeCaller } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, withNativeCaller } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
-import { unsupportedSyntax } from './rewriter.js';
+import { unsupportedSyntax, inferFunctionNames } from './rewriter.js';
 
 let Global = getGlobal();
 
@@ -398,6 +398,7 @@ export class Interpreter {
       catch (error) { if (error instanceof SyntaxError) return null; throw error; }
       // A function whose syntax the debugger cannot run, or cannot parse, runs natively.
       if (unsupportedSyntax(ast)) return null;
+      inferFunctionNames(ast);
       const names = freeVariableNames(ast).filter(name => !(name in Global));
       if (names.length) throw new UnwindException({reason: 'bindings', func, names, toString() { return 'Function bindings'; }}, true);
       return new Function(ast, new Scope(Global), func).asFunction();
@@ -453,9 +454,10 @@ export class Interpreter {
     try {
       if (pendingThrow) throw pendingThrow.error;
       // A new iteration may suspend before overwriting its previous result.
-      if (node.astIndex != null && node.type.endsWith('Expression')) delete frame.alreadyComputed[node.astIndex];
+      const recorded = node.astIndex != null && (node.type.endsWith('Expression') || node.type === 'TemplateLiteral');
+      if (recorded) delete frame.alreadyComputed[node.astIndex];
       this['visit' + node.type](node, state);
-      if (node.astIndex != null && node.type.endsWith('Expression') && (typeof state.result !== 'function' || state.result.isInterpretableFunction)) frame.alreadyComputed[node.astIndex] = state.result;
+      if (recorded && (typeof state.result !== 'function' || state.result.isInterpretableFunction)) frame.alreadyComputed[node.astIndex] = state.result;
     } catch (e) {
       if (e?.isGeneratorReturn || e?.isGeneratorThrow) throw e;
       if ((this.captureErrors || lively.Config && lively.Config.loadRewrittenCode) && !(e instanceof UnwindException)) {
@@ -974,6 +976,8 @@ export class Interpreter {
 
   visitVariableDeclarator(node, state) {
     var oldResult = state.result, val;
+    // A completed declarator is recorded, as rewritten code records it: a resumed declaration does not repeat it.
+    delete state.currentFrame.alreadyComputed[node.astIndex];
     if (node.init || state.declarationKind !== 'var') {
       if (node.init) this.accept(node.init, state);
       else state.result = undefined;
@@ -987,6 +991,7 @@ export class Interpreter {
           __initializeBinding(scope.getMapping(), id.name, value);
         }
       });
+      state.currentFrame.alreadyComputed[node.astIndex] = state.result;
     }
     state.result = oldResult;
   }
@@ -1684,8 +1689,7 @@ export class Function {
         forwardSrc = forwardFn.toStringRewritten ? forwardFn.toStringRewritten() : forwardFn.toString();
     
     var fn = obj.extend(
-      // FIXME: this seems to be the only way to get the name attribute right
-      eval('(' + forwardSrc.replace('FNAME', this.name() || '') + ')'), {
+      eval('(' + forwardSrc.replace('FNAME', '') + ')'), {
       isInterpretableFunction: true,
       forInterpretation: function(interpreter, newTarget) {
         return function(/*args*/) { 'use strict'; return self.apply(this, Array.from(arguments), interpreter, newTarget); }
@@ -1709,6 +1713,8 @@ export class Function {
         return self.getSource();
       }
     });
+    // The name can be inferred from a property key that is no identifier.
+    Object.defineProperty(fn, 'name', {value: this.name() || '', configurable: true});
     Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
       return serializeManagedFunction(fn, self, pool, snapshots, path);
     }});
@@ -1736,7 +1742,8 @@ export class Function {
    */
   callFromOutside(thisObj, argValues, newTarget) {
     if (this.lexicalScope?.debugModule()) return this.apply(thisObj, argValues, undefined, newTarget);
-    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), !!this.node.async && !this.node.generator);
+    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), !!this.node.async && !this.node.generator,
+      isImplicitConversion(this._cachedFunction));
   }
 
   argNames() {
@@ -1744,7 +1751,7 @@ export class Function {
   }
 
   name() {
-    return this.node.id ? this.node.id.name : undefined;
+    return this.node.id ? this.node.id.name : this.node.inferredName;
   }
 
   getAst() {

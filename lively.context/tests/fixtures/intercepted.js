@@ -327,3 +327,10 @@ export function makeAccount () {
   return {balance: 1, get checked () { if (this.balance < 5) throw new RangeError('low'); return this.balance; },
     set limit (value) { this._limit = value; debugger; }};
 }
+/** Converts an object whose valueOf stops with an operator, and calls valueOf directly. */
+export function convertStoppingValue (log) {
+  const value = {valueOf () { log.push('valueOf'); debugger; return 2; }};
+  const sum = value + 1;
+  log.push('sum ' + sum);
+  return sum + value.valueOf();
+}

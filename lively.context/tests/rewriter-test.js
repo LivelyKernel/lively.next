@@ -291,7 +291,7 @@ describe('rewriting', function() {
         expected = tryCatch(0, {'i': 'undefined'},
           "for ("
           + postfixResult(setVar(0, 'i', '0')) + '; '
-          + getVar(0, 'i') + ' < 10; '
+          + storeResult(getVar(0, 'i') + ' < 10') + '; '
           + prefixResult(getVar(0, 'i') + '++')
           + ") {\n}\n");
     expect(result).to.matchCode(expected);
@@ -549,7 +549,8 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { 'foo': closureWrapper(0, 'foo', [], {},
           'arguments;\n' +
-          'arguments[0];\n'
+          // A member read records itself as the pending node before its getter could run, then its value.
+          storeResult('arguments[' + pcAdvance() + ', 0]') + ';\n'
         ) }, pcAdvance() + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -849,7 +850,7 @@ describe('rewriting', function() {
         postfixResult(setVar(0, 'i', '0')) + ';\n' +
         'do {\n' +
         prefixResult(getVar(0, 'i') + '++') + ';\n' +
-        '} while (' + getVar(0, 'i') + ' < 3);\n'
+        '} while (' + storeResult(getVar(0, 'i') + ' < 3') + ');\n'
       );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -862,7 +863,7 @@ describe('rewriting', function() {
       result = rewrite(ast),
       expected = tryCatch(0, { 'i': 'undefined' },
         postfixResult(setVar(0, 'i', '0')) + ';\n' +
-        'while (' + getVar(0, 'i') + ' < 3) {\n' +
+        'while (' + storeResult(getVar(0, 'i') + ' < 3') + ') {\n' +
         prefixResult(getVar(0, 'i') + '++') + ';\n' +
         '}\n'
       );

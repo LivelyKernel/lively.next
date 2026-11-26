@@ -361,13 +361,25 @@ export function __lvConstruct(func, args, text) {
 
 Object.assign(Global, { __lvCall, __lvMethod, __lvConstruct });
 
+const boundaryProxy = Symbol('native boundary');
 const nativeBoundaries = {
   get(target, key, receiver) { return key === 'toString' ? target.toString.bind(target) : Reflect.get(target, key, receiver); },
   apply(target, receiver, args) {
-    return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), !!target._cachedAst?.async && !target._cachedAst.generator);
+    return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), !!target._cachedAst?.async && !target._cachedAst.generator,
+      isImplicitConversion(target[boundaryProxy]));
   },
   construct(target, args, newTarget) { return callAtNativeBoundary(() => Reflect.construct(target, args, newTarget)); }
 };
+
+const conversionMethods = ['valueOf', 'toString', '[Symbol.toPrimitive]'];
+/**
+ * Whether a call of the instrumented `func` converts an object to a primitive value for a JavaScript
+ * operation, such as `+` or a template literal: `func` is a valueOf, toString or Symbol.toPrimitive method
+ * that instrumented code does not call directly. Such a call cannot wait for the debugger.
+ */
+export function isImplicitConversion(func) {
+  return conversionMethods.includes(func.name) && !isDirectCall(func);
+}
 
 /**
  * Register the rewritten closure `f` with its AST and the frame state that it closes over. A closure of an
@@ -380,6 +392,8 @@ export function __createClosure(namespace, idx, parentFrameState, f, lexical, na
   f._cachedAst = registry && registry[namespace] && registry[namespace][idx];
   // parentFrameState = [computedValues, varMapping, parentParentFrameState]
   f._cachedScopeObject = parentFrameState;
+  // A method or function value of an object literal is named after its key.
+  if (f._cachedAst?.inferredName && !f.name) Object.defineProperty(f, 'name', {value: f._cachedAst.inferredName, configurable: true});
   if (f._cachedAst?.iteratorFrame) {
     const original = originalFunctions.get(f._cachedAst);
     // The compiled entry belongs to its caller; only nested closures need a module boundary.
@@ -407,7 +421,10 @@ export function __createClosure(namespace, idx, parentFrameState, f, lexical, na
     });
     return module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module);
   }
-  return nativeBoundary ? markInstrumented(new Proxy(f, nativeBoundaries)) : f;
+  if (!nativeBoundary) return f;
+  const proxy = markInstrumented(new Proxy(f, nativeBoundaries));
+  Object.defineProperty(f, boundaryProxy, {value: proxy});
+  return proxy;
 }
 
 Global.__createClosure = __createClosure;
@@ -452,6 +469,12 @@ export function __lvObject(entries) {
   return object;
 }
 
+/** The Number or BigInt to which `++` and `--` convert `value`. */
+export function __lvToNumeric(value) { return -(-value); }
+
+/** The numeric `value` that `++` (`delta` 1) or `--` (`delta` -1) assigns. */
+export function __lvIncrement(value, delta) { return typeof value === 'bigint' ? value + BigInt(delta) : value + delta; }
+
 export function __lvTemplateObject(namespace, idx, astIndex) {
   const root = __getClosure(namespace, idx);
   let sites = templateSites.get(root);
@@ -460,7 +483,13 @@ export function __lvTemplateObject(namespace, idx, astIndex) {
   return sites.get(astIndex);
 }
 
-Object.assign(Global, {__lvTemplateObject, __lvObject});
+Object.assign(Global, {__lvTemplateObject, __lvObject, __lvToNumeric, __lvIncrement});
+
+/** The first statement of the function `ast` that runs: hoisted function declarations run at its start. */
+function firstStatement(ast) {
+  if (ast.body.type !== 'BlockStatement') return ast.body;
+  return ast.body.body.find(statement => statement.type !== 'FunctionDeclaration') || ast.body;
+}
 
 /**
  * Rewritten code records the scopes of catch clauses and with statements without their node. Assign
@@ -540,14 +569,15 @@ export class UnwindException {
         if (frame.func.node && frame.func.node.type != 'Program')
             frame.arguments = args;
         frame.setAlreadyComputed(alreadyComputed);
-        if (!this.top) {
-            pc = this.error && custom.findNodeByAstIndex(frame.getOriginalAst(),
-                this.error.astIndex != null ? this.error.astIndex : lastNodeAstIndex);
-        } else {
-            // A caller is at the call whose callee unwound. Rewritten code keeps the value that the call had in an
-            // earlier loop iteration until the call completes again.
-            pc = custom.findNodeByAstIndex(frame.getOriginalAst(), lastNodeAstIndex);
-        }
+        const astIndex = !this.top && this.error?.astIndex != null ? this.error.astIndex : lastNodeAstIndex;
+        // A caller is at the call, or the accessor, whose callee unwound. Rewritten code keeps the value that the
+        // call had in an earlier loop iteration until the call completes again. A frame that recorded no node yet
+        // is at its first statement.
+        pc = astIndex === undefined ? firstStatement(frame.getOriginalAst()) : custom.findNodeByAstIndex(frame.getOriginalAst(), astIndex);
+        // A setter that stopped completes its assignment with the value that the assignment recorded.
+        const setterResult = '__setterResult_' + pc?.astIndex;
+        if (this.top && Object.prototype.hasOwnProperty.call(alreadyComputed, setterResult))
+            frame.setterResult = {astIndex: pc.astIndex, value: alreadyComputed[setterResult]};
         frame.setPC(pc);
         frame.setScope(topScope);
         markCatchAndWithScopes(frame, functionScope);
