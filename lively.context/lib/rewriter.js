@@ -1,7 +1,7 @@
 /*global global, module, Global,LivelyDebuggingASTRegistry*/
 import { acorn, parse, walk, custom, query, escodegen, withMozillaAstDo } from "lively.ast";
 import { obj, arr } from "lively.lang";
-import { lexicalCaptures, lexicalDeclarations, freeIdentifiers, annexBFunctions } from "./lexical-captures.js";
+import { lexicalCaptures, lexicalDeclarations, freeIdentifiers, annexBFunctions, markStrictFunctions } from "./lexical-captures.js";
 
 const debuggerState = globalThis[Symbol.for('lively-debugger-state')] ||= {};
 export let LivelyDebuggingASTRegistry = debuggerState.astRegistry ||= {};
@@ -762,6 +762,7 @@ export class Rewriter {
 
   rewrite(node) {
       this.enterScope();
+      markStrictFunctions(node);
       custom.addAstIndex(node);
       // FIXME: make astRegistry automatically use right namespace
       node.registryId = this.registerAST(node);
@@ -781,6 +782,7 @@ export class Rewriter {
       const unsupported = unsupportedSyntax(node);
       if (unsupported) throw new Error('The Lively debugger cannot run ' + unsupported + ' syntax');
       inferFunctionNames(node);
+      markStrictFunctions(node);
       if (!node.id) node.id = this.newNode("Identifier", {name: ""});
       // The function that the caller runs is interpreted when it needs an iterator frame; nested ones may run natively.
       this.rootFunction = node;

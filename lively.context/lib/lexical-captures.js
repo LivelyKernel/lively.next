@@ -35,17 +35,44 @@ function varNames(fn) {
   return names;
 }
 
+/** Whether the body of the function or program `fn` starts with a 'use strict' directive. */
+function hasUseStrictDirective(fn) {
+  const body = fn.type === 'Program' ? fn : fn.body;
+  return (body?.type === 'BlockStatement' || body?.type === 'Program') && body.body.some(statement => statement.directive === 'use strict');
+}
+
+/**
+ * Mark the functions in `root` that a function around them with a 'use strict' directive makes strict code, as the
+ * debugger compiles them together with `root` (see isStrictFunction).
+ */
+export function markStrictFunctions(root) {
+  const visit = (node, strict) => {
+    if (!node || typeof node.type !== 'string') return;
+    if (functionTypes.includes(node.type)) {
+      if (strict) node.inStrictCode = true;
+      strict ||= hasUseStrictDirective(node);
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(child => visit(child, strict));
+      else if (value && typeof value.type === 'string') visit(value, strict);
+    }
+  };
+  visit(root, root.type === 'Program' && hasUseStrictDirective(root));
+  return root;
+}
+
+/** Whether the function `fn` is strict code: it or a function around it has a 'use strict' directive (see markStrictFunctions). */
+export function isStrictFunction(fn) { return !!fn.inStrictCode || hasUseStrictDirective(fn); }
+
 const annexBCache = new WeakMap();
 /**
  * The function declarations of the blocks and switch statements of the function `fn` that sloppy code also binds as
  * variables of `fn` (ECMAScript Annex B.3.3): plain functions whose name neither a parameter nor a let, const or
- * class declaration around them declares. Code with a 'use strict' directive binds them in their block only.
+ * class declaration around them declares. Strict code binds them in their block only.
  */
 export function annexBFunctions(fn) {
   if (annexBCache.has(fn)) return annexBCache.get(fn);
-  const found = new Set(), body = fn.type === 'Program' ? fn : fn.body;
-  const strict = body?.type === 'BlockStatement' || body?.type === 'Program'
-    ? body.body.some(statement => statement.directive === 'use strict') : false;
+  const found = new Set(), body = fn.type === 'Program' ? fn : fn.body, strict = isStrictFunction(fn);
   const lexicalNames = statements => new Set([...lexicalDeclarations(statements).map(([name]) => name),
     ...statements.filter(node => node.type === 'ClassDeclaration' && node.id).map(node => node.id.name)]);
   const visit = (node, outer) => {

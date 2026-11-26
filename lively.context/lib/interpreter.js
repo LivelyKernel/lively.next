@@ -4,7 +4,7 @@ import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __g
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
 
-import { lexicalCaptures, lexicalDeclarations, annexBFunctions } from './lexical-captures.js';
+import { lexicalCaptures, lexicalDeclarations, annexBFunctions, isStrictFunction } from './lexical-captures.js';
 import { unsupportedSyntax, inferFunctionNames, containsSyntax } from './rewriter.js';
 
 let Global = getGlobal();
@@ -1780,11 +1780,11 @@ export class Function {
   /** The scope in which the function was created, outside of the scope of its own name. */
   outerScope() { return this.lexicalScope?.isFunctionNameScope ? this.lexicalScope.getParentScope() : this.lexicalScope; }
 
-  /** Whether the function has a 'use strict' directive of its own: its receiver is not converted to an object. */
-  isStrict() {
-    const body = this.node.body;
-    return body?.type === 'BlockStatement' && body.body.some(statement => statement.directive === 'use strict');
-  }
+  /**
+   * Whether the function is strict code, with a 'use strict' directive of its own or of a function around it that the
+   * debugger compiled with it (see markStrictFunctions): its receiver is not converted to an object.
+   */
+  isStrict() { return isStrictFunction(this.node); }
 
   prepareFunction(optFunc) {
     if (this._cachedFunction)
@@ -2135,7 +2135,7 @@ export class Frame {
       ? this.thisObj : Global;
   }
 
-  /** Whether the function of the frame has a 'use strict' directive of its own. */
+  /** Whether the function of the frame is strict code (see Function.isStrict). */
   isStrict() { return !!this.func?.isStrict?.(); }
 
   /** Whether the elements of `arguments` are the parameters: in a sloppy function with simple parameters. */

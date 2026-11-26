@@ -762,6 +762,13 @@ const semantics = {
     'const before = typeof h; { function h() { return 1; } } const after = typeof h; if (true) { function k() { return 2; } }' +
     ' switch (1) { case 1: function s() { return 3; } } const shadow = (() => { let q = 0; { function q() {} } return typeof q; })();' +
     ' const late = (() => { const r = typeof g; { function g() {} } return [r, typeof g]; })(); return [before, after, h(), typeof k, typeof s, shadow, late];',
+  'functions nested in a function with a use strict directive, which are strict: block functions, receivers and undeclared names':
+    'function g() { "use strict"; const inner = function () { { function blk() {} } return typeof blk; };' +
+    ' function decl() { { function b2() {} } return typeof b2; } const arrow = () => { { function b3() {} } return typeof b3; };' +
+    ' const receiver = function () { return [this === undefined, typeof (function () { return this; }).call(5)]; };' +
+    ' const undeclared = () => { try { undeclaredNestedName = 1; return "assigned"; } catch (e) { return e.name; } };' +
+    ' function* values() { { function b4() {} } yield typeof b4; } return [inner(), decl(), arrow(), receiver(), undeclared(), [...values()]]; }' +
+    ' return g();',
   'block declarations of generators and async functions, which bind no variable of the function around them':
     'let h = "outer"; function* g() { { function* h() {} } yield typeof h; }' +
     ' const f = () => { for (const _ of [0]) {} { async function h() {} } return typeof h; }; return [[...g()], f()];',
