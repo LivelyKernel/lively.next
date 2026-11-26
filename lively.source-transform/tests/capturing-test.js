@@ -4,6 +4,7 @@ import { string, fun } from 'lively.lang';
 import { parse, nodes, stringify } from 'lively.ast';
 import { rewriteToCaptureTopLevelVariables, rewriteToRegisterModuleToCaptureSetters } from '../capturing.js';
 import { classToFunctionTransform } from 'lively.classes';
+import { initializeClass } from 'lively.classes/runtime.js';
 import objectSpreadTransform from 'lively.ast/lib/object-spread-transform.js';
 
 function _testVarTfm (descr, options, code, expected, only) {
@@ -262,6 +263,16 @@ f;`);
                                                        '    return "Foo";\n' +
                                                        '  }\n' +
                                                        '}]', '_rec', 'undefined', false, 10, 22)};`);
+
+        it('keeps the class of its methods when the class name is reassigned', () => {
+          const source = 'class Example { create() { return new Example(); } } var original = new Example(); Example = null;' +
+            ' original.create() instanceof original.constructor;';
+          const _rec = { initializeES6ClassForLively: initializeClass };
+          const transformed = stringify(rewriteToCaptureTopLevelVariables(parse(source), nodes.id('_rec'), {
+            classToFunction: { classHolder: nodes.id('_rec'), functionNode: nodes.member('_rec', 'initializeES6ClassForLively'), transform: classToFunctionTransform }
+          }));
+          expect(eval(transformed)).equals(true);
+        });
 
         testVarTfm('captures var that has same name as class expr',
           'var Foo = class Foo {}; new Foo();',

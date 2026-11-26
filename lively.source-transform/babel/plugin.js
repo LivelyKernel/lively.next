@@ -7,6 +7,7 @@ import { arr, Path } from 'lively.lang';
 import { query } from 'lively.ast';
 import { topLevelFuncDecls } from 'lively.ast/lib/visitors.js';
 import { classToFunctionTransformBabel } from 'lively.classes';
+import { bindsClassNameInBody } from 'lively.classes/class-to-function-transform.js';
 import { getGlobal } from 'lively.vm/lib/util.js';
 import { declarationWrapperCall, annotationSym, assignExpr, varDeclOrAssignment, transformPattern, generateUniqueName, varDeclAndImportCall, importCallStmt, shouldDeclBeCaptured, importCall, exportCallStmt, exportFromImport, additionalIgnoredDecls, additionalIgnoredRefs } from './helpers.js';
 
@@ -396,6 +397,15 @@ function ensureGlobalBinding (ref, options) {
 function replaceVarDeclsAndRefs (path, options) {
   const globalInitStmt = '_global = typeof globalThis !== "undefined" ? globalThis : typeof self !== "undefined" ? self : global';
   const refsToReplace = new Set(options.scope.refs.filter(ref => !options?.excludeRefs.includes(ref.name) && path.scope.bindings[ref.name]?.kind !== 'module'));
+  if (options.classToFunction?.transform) {
+    // The class transform binds the name of a class declaration inside the class, as a native class does.
+    for (const stmt of path.get('body')) {
+      const decl = stmt.isExportDeclaration() ? stmt.get('declaration') : stmt;
+      const name = decl.node?.type === 'ClassDeclaration' && decl.node.id?.name;
+      if (!name || !bindsClassNameInBody(name)) continue;
+      decl.get('body').traverse({ Identifier (ref) { if (ref.node.name === name) refsToReplace.delete(ref.node); } });
+    }
+  }
   const varDeclsToReplace = getVarDecls(path.scope);
   const declaredNames = Object.keys(path.scope.bindings);
   const currentModuleAccessor = options.classToFunction?.currentModuleAccessor;

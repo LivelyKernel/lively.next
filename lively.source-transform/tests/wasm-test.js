@@ -197,7 +197,15 @@ describe('classes in modules compiled by SWC and by Babel', function () {
 
   after(() => resource(dir).remove());
 
+  const reassign = 'export function reassign() { const original = new Example(); Example = null; return original.create() instanceof original.constructor; }' +
+    ' export const result = reassign();';
   for (const [title, source, expected] of [
+    ['keeps the class of its methods when the module reassigns the class name',
+      'class Example { create() { return new Example(); } } ' + reassign, true],
+    ['keeps the class of its methods when the module reassigns the name of an exported class',
+      'export class Example { create() { return new Example(); } } ' + reassign, true],
+    ['keeps the class of its methods when the module reassigns the name of a class it exports later',
+      'class Example { create() { return new Example(); } } export { Example }; ' + reassign, true],
     ['binds a class named superclass in its methods',
       'export class superclass { m() { return new superclass().constructor === superclass; } } export const result = new superclass().m();', true]
   ]) {
