@@ -18,11 +18,17 @@ function blockNames(statements) {
     ...statements.filter(node => node.type === 'FunctionDeclaration').map(node => node.id.name)]);
 }
 
-/** The var and function declarations of the function `body` outside of nested functions; sloppy code also var-binds those of blocks. */
-function varNames(body) {
-  const names = new Set();
+/**
+ * The var and function declarations of the function `fn` outside of nested functions: the functions of its body,
+ * and those of its blocks that sloppy code also binds as variables of `fn` (see annexBFunctions).
+ */
+function varNames(fn) {
+  const names = new Set(), body = fn.body, annexB = annexBFunctions(fn);
   withMozillaAstDo(body, null, (next, node) => {
-    if (node !== body && functionTypes.includes(node.type)) { if (node.type === 'FunctionDeclaration') names.add(node.id.name); return; }
+    if (node !== body && functionTypes.includes(node.type)) {
+      if (node.type === 'FunctionDeclaration' && (body.body.includes(node) || annexB.has(node))) names.add(node.id.name);
+      return;
+    }
     if (node.type === 'VariableDeclaration' && node.kind === 'var') declaredNames(node.declarations.map(decl => decl.id)).forEach(name => names.add(name));
     next();
   });
@@ -101,7 +107,7 @@ export function freeIdentifiers(fn) {
         const outer = [...scopes, ...node.type === 'FunctionExpression' && node.id ? [new Set([node.id.name])] : [], params];
         node.params.forEach(param => visitPattern(param, outer));
         if (node.body.type !== 'BlockStatement') return visit(node.body, outer);
-        const inner = [...outer, new Set([...varNames(node.body), ...blockNames(node.body.body)])];
+        const inner = [...outer, new Set([...varNames(node), ...blockNames(node.body.body)])];
         return node.body.body.forEach(statement => visit(statement, inner));
       }
       case 'BlockStatement': { const inner = [...scopes, blockNames(node.body)]; return node.body.forEach(statement => visit(statement, inner)); }

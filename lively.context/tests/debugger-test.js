@@ -729,6 +729,9 @@ const semantics = {
     'const before = typeof h; { function h() { return 1; } } const after = typeof h; if (true) { function k() { return 2; } }' +
     ' switch (1) { case 1: function s() { return 3; } } const shadow = (() => { let q = 0; { function q() {} } return typeof q; })();' +
     ' const late = (() => { const r = typeof g; { function g() {} } return [r, typeof g]; })(); return [before, after, h(), typeof k, typeof s, shadow, late];',
+  'block declarations of generators and async functions, which bind no variable of the function around them':
+    'let h = "outer"; function* g() { { function* h() {} } yield typeof h; }' +
+    ' const f = () => { for (const _ of [0]) {} { async function h() {} } return typeof h; }; return [[...g()], f()];',
   'a function declaration of a block after a stop in that block': '{ function b() { return 1; } if (b) debugger; return b(); }',
   'a function declaration of a switch case after a stop in that case': 'switch (1) { case 1: function s() { return 3; }' +
     ' if (s) debugger; return s(); }',
