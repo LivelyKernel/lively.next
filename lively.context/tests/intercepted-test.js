@@ -200,6 +200,17 @@ describe('intercepted module semantics', function () {
     expect([log.filter(entry => entry === 'resumed').length, stops.length, warnings.length]).deep.equals([4, 0, 1]);
   });
 
+  it('intercepts the accessors of an object that an intercepted function created when native code uses them later', async () => {
+    const account = fixture.makeAccount();
+    let caught;
+    try { account.checked; } catch (error) { caught = error; }
+    expect([caught instanceof RangeError, caught?.isUnwindException, stops.length]).deep.equals([true, undefined, 0]);
+    account.limit = 5;
+    const stop = await nextStop();
+    expect([stop.continuation.frames().length, account._limit]).deep.equals([1, 5]);
+    await finish(stop);
+  });
+
   it('continues the computation through bound methods and getters that instrumented code calls', async () => {
     const log = [], pending = fixture.stopInBoundAndGetter(log);
     const stop = await nextStop();

@@ -371,11 +371,12 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, {},
-          '({\n' +
-            'get foo() {\n' + tryCatch(1, {}, '') + '},\n' +
-            'set bar(val) {\n' + tryCatch(1, {val: 'val'},
-              prefixResult(getVar(1, 'val') + '++') + ';\n') + '}\n' +
-          '});\n');
+          // An object with accessors is built by __lvObject from its entries; the accessors are closures.
+          '__lvObject([\n' +
+            "[\n'get',\n'foo',\n" + storeResult(closureWrapper(0, '', [], {}, '')) + '\n],\n' +
+            "[\n'set',\n'bar',\n" + storeResult(closureWrapper(0, '', ['val'], {},
+              prefixResult(getVar(1, 'val') + '++') + ';\n')) + '\n]\n' +
+          ']);\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });

@@ -322,3 +322,8 @@ export function iterateStoppingGenerator (helper, log) {
   const [a, b] = stoppingValues(log);
   return [[...stoppingValues(log)], Array.from(stoppingValues(log)), [a, b], helper(stoppingValues(log))];
 }
+/** Returns an object whose accessors throw and stop, for native code to read and assign later. */
+export function makeAccount () {
+  return {balance: 1, get checked () { if (this.balance < 5) throw new RangeError('low'); return this.balance; },
+    set limit (value) { this._limit = value; debugger; }};
+}

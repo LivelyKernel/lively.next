@@ -612,6 +612,10 @@ const semantics = {
     ' const o = {}; ({x: o.x, y: o.y = 4} = {x: 3}); const matches = [];' +
     ' for (let i = 0; i < 2; i++) { const pattern = /a/g; matches.push(pattern.test("aa"), pattern.lastIndex); }' +
     ' const absent = null; return [a, b, o, matches, delete o.x, delete absent?.x, delete [1].length, o];',
+  'object literals with accessors, spread, computed keys and a prototype': 'const base = {inherited: 1}, k = "dyn"; let reads = 0;' +
+    ' const o = {__proto__: base, a: 1, get b() { reads++; return this.a + 1; }, set b(value) { this.a = value; }, [k]: 2,' +
+    ' ...{s: 3}, get [k + "2"]() { return 4; }, m() { return this.a; }}; o.b = 5;' +
+    ' return [o.b, reads, o.dyn, o.s, o.dyn2, o.inherited, o.m(), Object.keys(o), Object.getPrototypeOf(o) === base];',
   'function declarations in blocks and switch cases, which close over the bindings of their block': 'const out = [];' +
     ' if (true) { const k = 2; function g() { return k; } out.push(g()); } { let k = "b"; function h() { return k; } out.push(h()); }' +
     ' for (let i = 0; i < 2; i++) { const k = i * 10; function f() { return k; } out.push(f()); }' +
@@ -712,6 +716,16 @@ describe('native callers of computations without module', function () {
         expect(stops[0].resume()).equals(1);
       });
     }
+  });
+
+  it('keeps the accessors of an object that a computation created instrumented when native code reads them later', () => {
+    const account = run(fn('function make() { return {balance: 1, get checked() { if (this.balance < 5) throw new RangeError("low");' +
+      ' return this.balance; }}; }')).returnValue;
+    let caught;
+    try { account.checked; } catch (error) { caught = error; }
+    expect([caught instanceof RangeError, caught?.isUnwindException]).deep.equals([true, undefined]);
+    account.balance = 6;
+    expect(account.checked).equals(6);
   });
 
   it('runs generators that native iteration consumes to their next yield past their stops', async () => {

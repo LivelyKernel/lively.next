@@ -2062,15 +2062,28 @@ export class RewriteVisitor extends BaseVisitor {
       // each.key of n.properties is of type node
       // each.value of n.properties is of type node
       // each.kind of n.properties is "init" or "get" or "set"
+      if (n.properties.some(prop => prop.kind === 'get' || prop.kind === 'set')) {
+          // __lvObject([[kind, key, value], ...]) defines the properties in order. Its accessors are closures of
+          // this frame, as other function values are, so they stay debuggable after the object leaves the frame.
+          const literal = value => rewriter.newNode('Literal', {value});
+          return rewriter.newNode('CallExpression', {
+              callee: rewriter.newNode('Identifier', {name: '__lvObject'}),
+              arguments: [rewriter.newNode('ArrayExpression', {elements: n.properties.map(prop => {
+                  if (prop.type === 'SpreadElement') return rewriter.newNode('ArrayExpression', {
+                      elements: [literal('spread'), this.patternExpression(prop.argument, rewriter)]});
+                  const name = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value;
+                  const proto = prop.kind === 'init' && !prop.computed && !prop.shorthand && !prop.method && name === '__proto__';
+                  return rewriter.newNode('ArrayExpression', {elements: [literal(proto ? 'proto' : prop.kind),
+                      prop.computed ? this.patternExpression(prop.key, rewriter) : literal(name), this.patternExpression(prop.value, rewriter)]});
+              })})],
+              astIndex: n.astIndex
+          });
+      }
       return {
           start: n.start, end: n.end, type: 'ObjectExpression', astIndex: n.astIndex,
           properties: n.properties.map(function(prop) {
               if (prop.type === 'SpreadElement') return this.accept(prop, rewriter);
               var value = this.accept(prop.value, rewriter);
-              if (prop.kind != 'init') { // set or get
-                  // function cannot be replace by a closure directly
-                  value = value.right.arguments[3]; // unwrap
-              }
               var key = prop.key.type == 'Identifier' && !prop.computed ?
                   { // original identifier rule
                       start: prop.key.start, end: prop.key.end, type: 'Identifier',

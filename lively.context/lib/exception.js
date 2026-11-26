@@ -432,6 +432,26 @@ export function templateObject(quasi) {
 
 const templateSites = debuggerState.templateSites ||= new WeakMap();
 /** The template object of the tagged template at `astIndex` of the function registered at `namespace` and `idx`. */
+/**
+ * The object of an object literal with accessors, from its `[kind, key, value]` entries in source order:
+ * kind 'init', 'get', 'set', 'proto' (a `__proto__: value` entry) or 'spread' (`[kind, source]`).
+ */
+export function __lvObject(entries) {
+  const object = {};
+  for (const [kind, key, value] of entries) {
+    if (kind === 'spread') {
+      if (key != null) for (const name of Reflect.ownKeys(Object(key))) {
+        if (Object.prototype.propertyIsEnumerable.call(key, name))
+          Object.defineProperty(object, name, {value: key[name], writable: true, enumerable: true, configurable: true});
+      }
+    } else if (kind === 'proto') {
+      if (value === null || typeof value === 'object' || typeof value === 'function') Object.setPrototypeOf(object, value);
+    } else if (kind === 'init') Object.defineProperty(object, key, {value, writable: true, enumerable: true, configurable: true});
+    else Object.defineProperty(object, key, {[kind]: value, enumerable: true, configurable: true});
+  }
+  return object;
+}
+
 export function __lvTemplateObject(namespace, idx, astIndex) {
   const root = __getClosure(namespace, idx);
   let sites = templateSites.get(root);
@@ -440,7 +460,7 @@ export function __lvTemplateObject(namespace, idx, astIndex) {
   return sites.get(astIndex);
 }
 
-Global.__lvTemplateObject = __lvTemplateObject;
+Object.assign(Global, {__lvTemplateObject, __lvObject});
 
 /**
  * Rewritten code records the scopes of catch clauses and with statements without their node. Assign
