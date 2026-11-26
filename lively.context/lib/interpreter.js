@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parseFunction, query } from "lively.ast";
-import { isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions } from "./exception.js";
+import { isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, nativeCallerFor, withNativeCaller } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings } from './stackReification.js';
 
@@ -12,7 +12,7 @@ const serializedModuleSources = new WeakMap();
 const serializedLexicalArguments = new WeakMap();
 
 export function RestoredFunction() {
-  const fn = function() { return fn.interpretedFunction.asFunction().apply(this, arguments); };
+  const fn = markInstrumented(function() { return fn.interpretedFunction.asFunction().apply(this, arguments); });
   Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
     return serializeManagedFunction(this, this.interpretedFunction, pool, snapshots, path);
   }});
@@ -202,13 +202,15 @@ export class Interpreter {
         func = func.forInterpretation(new Interpreter({captureErrors: this.captureErrors}), isNew ? origFunc : undefined);
       }
     }
+    // An uninstrumented callee is the native caller of the instrumented functions it calls.
+    const caller = interpreted ? null : nativeCallerFor(func, recv, argValues);
     if (isNew) {
       // Constructors that run natively, such as ES classes, need construct semantics and their own new.target.
-      if (!interpreted) return Reflect.construct(func, argValues);
+      if (!interpreted) return withNativeCaller(caller, () => Reflect.construct(func, argValues));
       recv = this.newObject(origFunc);
     }
 
-    var result = func.apply(recv, argValues);
+    var result = withNativeCaller(caller, () => func.apply(recv, argValues));
     if (isNew && !obj.isObject(result) && typeof result !== 'function')
       return recv;
     return result;
@@ -1520,6 +1522,9 @@ export class ManagedGenerator {
   }
 }
 
+// The requests of a managed generator run its interpreted body.
+for (const method of ['next', 'throw', 'return']) markInstrumented(ManagedGenerator.prototype[method]);
+
 export class Function {
 
   get __dont_serialize__() { return ['_cachedFunction', 'originalFunction', 'capturedFrameState', '_restoredFunction', 'runtimeObjectMeta', 'lexicalArguments', 'lexicalThis']; }
@@ -1647,6 +1652,7 @@ export class Function {
     }
     if (this.runtimeObjectMeta) Object.defineProperty(fn, Symbol.for('lively-object-meta'), {value: this.runtimeObjectMeta});
     if (this.runtimeModuleMeta) Object.defineProperty(fn, Symbol.for('lively-module-meta'), {value: this.runtimeModuleMeta});
+    markInstrumented(fn);
     const module = this.lexicalScope?.debugModule();
     if (module) fn = module.System.get('@lively-env').moduleDebugger.wrapFunction(fn, module);
     this._cachedFunction = fn;
@@ -1720,7 +1726,8 @@ export class Function {
       // important: lively.ast.Interpreter.Frame.top is only valid
       // during the native VM-execution time. When the execution
       // of the interpreter is stopped, there is no top frame anymore.
-      return interpreter.runWithFrame(this.node, frame);
+      // Interpreted code is instrumented: the functions it calls have no native caller.
+      return withNativeCaller(null, () => interpreter.runWithFrame(this.node, frame));
     } catch (ex) {
       if (lively.Config && lively.Config.loadRewrittenCode && ex.unwindException)
         ex = ex.unwindException;

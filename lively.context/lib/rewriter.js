@@ -1,5 +1,5 @@
 /*global global, module, Global,LivelyDebuggingASTRegistry*/
-import { acorn, parse, walk, custom, query } from "lively.ast";
+import { acorn, parse, walk, custom, query, escodegen } from "lively.ast";
 import { obj, arr } from "lively.lang";
 import { lexicalCaptures, lexicalDeclarations } from "./lexical-captures.js";
 
@@ -1476,7 +1476,7 @@ export class RewriteVisitor extends BaseVisitor {
           });
           if (node.type === 'CallExpression') return chain(node.callee, (value, receiver) => {
               const ref = rewriter.computationReference(node.callee.astIndex);
-              const call = this.visitCallExpression({...node, optional: false,
+              const call = this.visitCallExpression({...node, optional: false, calleeText: this.calleeText(node.callee),
                   callee: rewriter.newNode('MemberExpression', {object: ref, computed: false, property: rewriter.newNode('Identifier', {name: 'call'})}),
                   arguments: [receiver || rewriter.newNode('Identifier', {name: typeof window !== 'undefined' ? 'window' : 'global'}), ...node.arguments]
               }, rewriter);
@@ -2205,11 +2205,23 @@ export class RewriteVisitor extends BaseVisitor {
       // callee is a node of type Expression
       // each of n.arguments is of type Expression
       var start = n.start, end = n.end, astIndex = n.astIndex;
+      let callee = this.accept(n.callee, rewriter);
+      if (callee.type === 'ExpressionStatement') callee = callee.expression;
+      // __lvConstruct(callee, [arguments], "callee"), see __lvCall in visitCallExpression.
       return rewriter.storeComputationResult({
-          type: 'NewExpression',
-          callee: this.accept(n.callee, rewriter),
-          arguments: this.rewriteExpressionList(n.arguments, rewriter)
+          type: 'CallExpression', callee: {type: 'Identifier', name: '__lvConstruct'},
+          arguments: [callee, {type: 'ArrayExpression', elements: this.rewriteExpressionList(n.arguments, rewriter)},
+              {type: 'Literal', value: this.calleeText(n.callee)}]
       }, start, end, astIndex);
+  }
+
+  /** The callee in the message of the TypeError for a callee that is not callable, as JavaScript engines write it. */
+  calleeText(node) {
+      if (node.type === 'Identifier') return node.name;
+      if (node.type === 'ThisExpression') return 'this';
+      if (node.type !== 'MemberExpression') return '(intermediate value)';
+      const property = node.computed ? '[' + escodegen.generate(node.property, {format: {compact: true}}) + ']' : '.' + node.property.name;
+      return property.length > 40 ? '(intermediate value)' : this.calleeText(node.object) + property;
   }
 
   visitCallExpression(n, rewriter) {
@@ -2249,26 +2261,23 @@ export class RewriteVisitor extends BaseVisitor {
           callee.object = receiver;
       }
 
-      if (!thisIsBound && rewriter.isWrappedVar(callee)) {
-          // something like "foo();" when foo is in rewrite scope.
-          // we can't just rewrite it as _123['foo']()
-          // as this would bind this to the scope object. Instead we ensure
-          // that .call is used for invocation
-          callee = {
-              type: 'MemberExpression',
-              computed: false,
-              property: {name: "call", type: "Identifier"},
-              object: callee
-          }
-          args.unshift({
-              type: 'Identifier',
-              name: (typeof window !== "undefined" ? 'window' : 'global')
-          });
-      }
-
-      var callNode = {
+      // Calls run through __lvCall(receiver, function, [arguments], "callee"), which records whether an
+      // uninstrumented function runs (see __lvCall in exception.js). __lvMethod(object, key) reads a method
+      // before the arguments. A variable of the rewrite scope is called with the global object as receiver,
+      // not with the scope object.
+      const reference = thisIsBound ? [{type: 'SpreadElement', argument: {type: 'CallExpression',
+          callee: {type: 'Identifier', name: '__lvMethod'},
+          arguments: [callee.object, callee.computed ? callee.property : {type: 'Literal', value: callee.property.name}]}}]
+        : [rewriter.isWrappedVar(callee) ? {type: 'Identifier', name: typeof window !== "undefined" ? 'window' : 'global'}
+          : {type: 'UnaryExpression', operator: 'void', prefix: true, argument: {type: 'Literal', value: 0}}, callee];
+      // A direct eval keeps its call.
+      var callNode = callee.type === 'Identifier' && callee.name === 'eval' ? {
           type: 'CallExpression', callee: callee,
           arguments: args, astIndex: astIndex
+      } : {
+          type: 'CallExpression', callee: {type: 'Identifier', name: '__lvCall'},
+          arguments: [...reference, {type: 'ArrayExpression', elements: args}, {type: 'Literal', value: n.calleeText || this.calleeText(n.callee)}],
+          astIndex: astIndex
       };
       if (lastArg === undefined)
           return rewriter.storeComputationResult(callNode, start, end, astIndex);

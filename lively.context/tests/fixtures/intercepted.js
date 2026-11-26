@@ -258,3 +258,36 @@ export function resumedSyncCaller (promise, log) {
   debugger;
   return syncCaller(promise, log);
 }
+
+/** Passes a callback that fails to the uninstrumented `helper`. */
+export function failThroughNative (helper) { return helper(() => failing()); }
+function failing () { return null.boom; }
+/** Passes a callback that stops to the uninstrumented `helper` and returns its result. */
+export function stopThroughNative (helper, log) {
+  log.push('start');
+  const result = helper(() => { log.push('callback'); debugger; return 1; });
+  log.push('after');
+  return result;
+}
+/** Stops in callbacks of built-ins without debug replacements. */
+export function stopInBuiltinCallbacks (log) {
+  const found = [1, 2, 3].find(value => { log.push(value); if (value === 2) debugger; return false; });
+  new Map([[1, 'a'], [2, 'b']]).forEach((value, key) => { log.push(value); if (key === 1) debugger; });
+  log.push('found ' + found);
+  return log.length;
+}
+function readTotal () { debugger; return 2; }
+/** Stops in a bound method and in an intercepted getter that instrumented code calls. */
+export function stopInBoundAndGetter (log) {
+  const object = {k: 5, method () { debugger; return this.k; }};
+  Object.defineProperty(object, 'total', {get: readTotal});
+  const result = object.method.bind(object)() + object.total;
+  log.push(result);
+  return result;
+}
+function stopForRun () { debugger; return 3; }
+/** Captures an intercepted function that stops with the core `run` from intercepted code and resumes it. */
+export function captureWithRun (run) {
+  const result = run(stopForRun);
+  return result.isContinuation ? result.resume() : 'no continuation';
+}

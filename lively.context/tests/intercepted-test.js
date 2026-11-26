@@ -2,6 +2,7 @@
 import { expect } from 'mocha-es6';
 import { resource } from 'lively.resources';
 import { installModuleDebugger } from '../lib/module-debugger.js';
+import { run } from '../lib/stackReification.js';
 
 const nativeMethods = Object.fromEntries(['sort', 'filter', 'forEach', 'some', 'every', 'map', 'reduce', 'reduceRight']
   .map(name => [name, Array.prototype[name]]));
@@ -135,6 +136,44 @@ describe('intercepted module semantics', function () {
       expect(await pending, `${method} preserves its result across pause/resume`).deep.equals(expected);
     });
   }
+
+  it('passes an exception of an intercepted callback to the catch clause of its native caller', () => {
+    const caught = fixture.failThroughNative(callback => { try { return callback(); } catch (error) { return error; } });
+    expect([caught instanceof TypeError, caught.isUnwindException, stops.length]).deep.equals([true, undefined, 0]);
+  });
+
+  it('stops at a callback called by a native function, which continues with a promise of the result', async () => {
+    const log = [];
+    const helper = callback => { const value = callback(); log.push(value instanceof Promise ? 'helper got a promise' : value); return value; };
+    const result = fixture.stopThroughNative(helper, log);
+    expect(log, 'the native caller and its caller continue').deep.equals(['start', 'callback', 'helper got a promise', 'after']);
+    const stop = await nextStop();
+    expect(stop.continuation.frames(), 'the computation starts at the callback').length(1);
+    await finish(stop);
+    expect(await result).equals(1);
+  });
+
+  it('stops at callbacks of built-ins without debug replacements, which continue with the promise of the stopped callback', async () => {
+    const log = [];
+    expect(fixture.stopInBuiltinCallbacks(log), 'the caller completes synchronously').equals(5);
+    expect(log, 'find takes the promise of the stopped callback as a match; forEach visits every entry')
+      .deep.equals([1, 2, 'a', 'b', 'found 2']);
+    for (let i = 0; i < 100 && stops.length < 2; i++) await Promise.resolve();
+    expect(stops.map(stop => stop.continuation.frames().length), 'each callback stops on its own').deep.equals([1, 1]);
+    for (const stop of stops.splice(0)) await finish(stop);
+  });
+
+  it('continues the computation through bound methods and getters that instrumented code calls', async () => {
+    const log = [], pending = fixture.stopInBoundAndGetter(log);
+    const stop = await nextStop();
+    expect(stop.continuation.frames(), 'the bound method stops with its caller').length(2);
+    expect(await finish(stop), 'the getter stops in the same computation').equals(2);
+    expect([await pending, log]).deep.equals([7, [7]]);
+  });
+
+  it('returns the continuation of a stop to the run call of intercepted code', () => {
+    expect([fixture.captureWithRun(run), stops.length]).deep.equals([3, 0]);
+  });
 
   it('keeps async boundaries when resuming a synchronous caller', async () => {
     let resolve;

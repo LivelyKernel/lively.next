@@ -1,8 +1,9 @@
 import { stackCaptureMode, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller } from './exception.js';
 
-// A native caller is the boundary of a captured computation. If it suspends,
+// A native caller is the boundary of a captured computation: outside a computation, or inside one
+// when the caller is an uninstrumented function that instrumented code called. If it suspends,
 // return a promise so awaiters receive the eventual result, not a continuation.
 export function installModuleDebugger (System, { open } = {}) {
   const env = System.get('@lively-env');
@@ -59,9 +60,13 @@ export function installModuleDebugger (System, { open } = {}) {
         const ast = compiled._cachedAst || (compiled.isInterpretableFunction && compiled.ast());
         return !!ast?.async && !ast.generator;
       };
+      // The original function runs uninstrumented: it is the native caller of the functions it calls.
+      const runNatively = (receiver, args, newTarget) => withNativeCaller(func, () =>
+        newTarget ? Reflect.construct(func, args, newTarget) : Reflect.apply(func, receiver, args));
       const call = (receiver, args, newTarget) => {
-        if (preparing || !module.debuggingEnabled) return newTarget ? Reflect.construct(func, args, newTarget) : Reflect.apply(func, receiver, args);
+        if (preparing || !module.debuggingEnabled) return runNatively(receiver, args, newTarget);
         const compiled = prepare();
+        if (nativeFallback) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => {
           try {
             const result = newTarget ? Reflect.construct(compiled, args, newTarget) : Reflect.apply(compiled, receiver, args);
@@ -77,21 +82,24 @@ export function installModuleDebugger (System, { open } = {}) {
           }
         });
         const async = isAsync(compiled);
-        if (debugSupportEnabled() && !async) return invoke();
-        // An async call owns its suspension. Never unwind its synchronous caller.
-        if (async) return new Promise((resolve, reject) => {
+        // A call from instrumented code continues the captured computation.
+        if (debugSupportEnabled() && !async && !nativeCaller()) return invoke();
+        return withNativeCaller(null, () => {
+          // An async call owns its suspension. Never unwind its synchronous caller.
+          if (async) return new Promise((resolve, reject) => {
+            enableDebugSupport();
+            try { resolve(invoke()); }
+            catch (error) {
+              try { resolve(runtime.capture(error)); } catch (error) { reject(error); }
+            } finally { disableDebugSupport(); }
+          });
           enableDebugSupport();
-          try { resolve(invoke()); }
-          catch (error) {
-            try { resolve(runtime.capture(error)); } catch (error) { reject(error); }
-          } finally { disableDebugSupport(); }
+          try { return invoke(); }
+          catch (error) { return runtime.capture(error); }
+          finally { disableDebugSupport(); }
         });
-        enableDebugSupport();
-        try { return invoke(); }
-        catch (error) { return runtime.capture(error); }
-        finally { disableDebugSupport(); }
       };
-      return new Proxy(func, {
+      return markInstrumented(new Proxy(func, {
         get (target, key, receiver) {
           if (key === Symbol.for('lively-debug-interception')) return true;
           if (key === 'toString') return target.toString.bind(target);
@@ -103,7 +111,7 @@ export function installModuleDebugger (System, { open } = {}) {
           return call(receiver, args);
         },
         construct (target, args, newTarget) { return call(undefined, args, newTarget); }
-      });
+      }));
     }
   };
   return runtime;

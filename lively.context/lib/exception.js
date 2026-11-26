@@ -250,6 +250,69 @@ export function __closeIteratorsAfterCatch(error) {
 
 Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializationTarget, __cloneLexicalScope, __captureLexicalScope, __scopeForUnwind, __awaitValue, __forOf, __closeIteratorsAfterCatch });
 
+// Native boundaries: an instrumented function that native, uninstrumented code calls inside a
+// captured computation is the boundary of that computation. Instrumented calls record the
+// uninstrumented function they call as the native caller while it runs.
+const instrumentedFunctions = debuggerState.instrumentedFunctions ||= new WeakSet();
+const {call: functionCall, apply: functionApply} = Function.prototype, functionSource = Function.prototype.toString;
+
+/** Record `func` as a function whose code reports its calls: rewritten, interpreted or intercepted. */
+export function markInstrumented(func) {
+  instrumentedFunctions.add(func);
+  return func;
+}
+
+/** The uninstrumented function that runs on top of instrumented code, or null. */
+export function nativeCaller() { return debuggerState.nativeCaller || null; }
+
+/** Run `body` with `caller` as the native caller (null: instrumented code runs). */
+export function withNativeCaller(caller, body) {
+  const previous = debuggerState.nativeCaller;
+  debuggerState.nativeCaller = caller;
+  try { return body(); } finally { debuggerState.nativeCaller = previous; }
+}
+
+/**
+ * The native caller for a call of `func` with `thisArg` and `args`: null when the call reaches an
+ * instrumented function directly or through a forwarding built-in (call, apply, Reflect.apply,
+ * Reflect.construct or a bound function), else `func`.
+ */
+export function nativeCallerFor(func, thisArg, args) {
+  let target = func;
+  if (func === functionCall || func === functionApply) target = thisArg;
+  else if (func === Reflect.apply || func === Reflect.construct) target = args[0];
+  if (instrumentedFunctions.has(target)) return null;
+  const bound = typeof target === 'function' && functionSource.call(target) === 'function () { [native code] }' &&
+    typeof target.name === 'string' && target.name.startsWith('bound ');
+  return bound ? null : func;
+}
+
+/** Call `func` (described by `text`) with `thisArg` and `args` from rewritten code. */
+export function __lvCall(thisArg, func, args, text) {
+  if (typeof func !== 'function') throw new TypeError(text + ' is not a function');
+  const previous = debuggerState.nativeCaller;
+  debuggerState.nativeCaller = nativeCallerFor(func, thisArg, args);
+  try { return Reflect.apply(func, thisArg, args); } finally { debuggerState.nativeCaller = previous; }
+}
+
+/** The receiver and the method `key` of `object`, read before the arguments of a method call. */
+export function __lvMethod(object, key) { return [object, object[key]]; }
+
+/** Whether `func` can be called with new; String construction only reads the prototype of a new target. */
+function isConstructor(func) {
+  try { return typeof func === 'function' && !!Reflect.construct(String, [], func); } catch (error) { return false; }
+}
+
+/** Construct `func` (described by `text`) with `args` from rewritten code. */
+export function __lvConstruct(func, args, text) {
+  if (!isConstructor(func)) throw new TypeError(text + ' is not a constructor');
+  const previous = debuggerState.nativeCaller;
+  debuggerState.nativeCaller = nativeCallerFor(func, undefined, args);
+  try { return Reflect.construct(func, args); } finally { debuggerState.nativeCaller = previous; }
+}
+
+Object.assign(Global, { __lvCall, __lvMethod, __lvConstruct });
+
 export function __createClosure(namespace, idx, parentFrameState, f, lexical) {
   // FIXME: Either save idx and use __getClosure later or attach the AST here and now (code dup.)?
   var registry = getCurrentASTRegistry();
@@ -267,6 +330,7 @@ export function __createClosure(namespace, idx, parentFrameState, f, lexical) {
     return interpreted.asFunction();
   }
   f.livelyDebuggingEnabled = true;
+  markInstrumented(f);
 
   if (lexical) defineLexicalCaptures(f, {this: 'this' in lexical, arguments: 'arguments' in lexical}, lexical.this, lexical.arguments);
   const module = findInFrameStates(parentFrameState, state => state[1]?.[Symbol.for('lively-debug-module')]) || debuggerState.executingDebugModule;

@@ -2,7 +2,7 @@
 import { Path, arr, Closure } from "lively.lang";
 import { ReplaceVisitor, escodegen, parseFunction, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
-import { __createClosure, __closeIteratorsAfterCatch, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 
 import { lexicalCaptures } from './lexical-captures.js';
@@ -309,7 +309,8 @@ export function run(func, astRegistry, args, optMapping) {
   try {
       if (!func.livelyDebuggingEnabled)
           func = stackCaptureMode(func, optMapping, astRegistry);
-      return { isContinuation: false, returnValue: func.apply(optMapping && optMapping.this, args || []) };
+      // run captures the computation it starts, also when intercepted code calls it.
+      return { isContinuation: false, returnValue: withNativeCaller(null, () => func.apply(optMapping && optMapping.this, args || [])) };
   } catch (e) {
       // e will not be an UnwindException in rewritten system (gets unwrapped)
       if (!e.isUnwindException && !e.unwindException) throw e;
