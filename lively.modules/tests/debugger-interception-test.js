@@ -43,10 +43,14 @@ describe('module debugger interception', function () {
     }
   };
   const record = (continuation, callbacks) => stops.push({continuation, callbacks});
-  beforeEach(() => {
+  /** Prepares the intercepting system, also as a later session of the same page. */
+  const prepareInterceptingSystem = () => {
     S = prepareSystem('debugger-interception', dir);
     S.debuggerInterception = true;
     installModuleDebugger(S, {open: record});
+  };
+  beforeEach(() => {
+    prepareInterceptingSystem();
     warnings = []; warn = console.warn; console.warn = (...args) => warnings.push(args);
   });
   afterEach(async () => {
@@ -177,18 +181,40 @@ describe('module debugger interception', function () {
     expect([new A().get(), S.get(id).A === A, warnings.length]).deep.equals([10, true, 0]);
   });
 
-  it('compiles a module with a debugger statement natively, with one warning, when compiling it for debugging fails', async function () {
-    // Babel compiles modules for debugging; this preset rejects the module, which SWC compiles.
-    if (System.transpiler !== 'lively.transpiler.swc') this.skip();
+  /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
+  const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';
     const reject = {plugins: [() => ({visitor: {Identifier (path) { if (path.node.name === rejected) throw path.buildCodeFrameError('rejected'); }}})]};
     // The Babel compilation of the SWC loader reads the options of the default loader.
     S.babelOptions = System.babelOptions = {...options, presets: [...options.presets, reject]};
-    try {
-      const {task} = await load(`const ${rejected} = 3; export function task(pause) { if (pause) debugger; return ${rejected}; }`);
-      expect([task(true), stops.length, module(S, id).debuggingEnabled, warnings.length]).deep.equals([3, 0, false, 1]);
-      expect(warnings[0][0]).includes(id);
-    } finally { S.babelOptions = System.babelOptions = options; }
+    try { return await load(`const ${rejected} = 3; export function task(pause) { if (pause) debugger; return ${rejected}; }`); }
+    finally { S.babelOptions = System.babelOptions = options; }
+  };
+
+  it('compiles a module with a debugger statement natively, with one warning, when compiling it for debugging fails', async function () {
+    if (System.transpiler !== 'lively.transpiler.swc') this.skip();
+    const {task} = await loadRejectedByBabel();
+    expect([task(true), stops.length, module(S, id).debuggingEnabled, warnings.length]).deep.equals([3, 0, false, 1]);
+    expect(warnings[0][0]).includes(id);
+  });
+
+  it('compiles such a module natively, with a warning, also in a later session with the translation cache', async function () {
+    if (System.transpiler !== 'lively.transpiler.swc') this.skip();
+    const stored = new Map(), cache = {
+      async fetchStoredModuleSource (name) { return stored.get(name); },
+      async deleteCachedData (name) { stored.delete(name); },
+      async cacheModuleSource (name, hash, source) { stored.set(name, {hash, source, timestamp: Date.now()}); }
+    };
+    const useCache = () => { S.useModuleTranslationCache = true; S._livelyModulesTranslationCache = cache; };
+    useCache();
+    await loadRejectedByBabel();
+    expect(stored.has(id), 'the translation is cached').equals(true);
+    // A new system with the same cache loads the module like a reloaded page.
+    removeSystem('debugger-interception');
+    prepareInterceptingSystem();
+    useCache();
+    const {task} = await loadRejectedByBabel();
+    expect([task(true), stops.length, module(S, id).debuggingEnabled, warnings.length]).deep.equals([3, 0, false, 2]);
   });
 
   it('keeps Mocha suite registration native when fixtures contain debugger statements', async () => {

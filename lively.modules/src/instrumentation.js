@@ -341,9 +341,15 @@ export async function customTranslate (load) {
   try {
     useCache = System.useModuleTranslationCache;
     indexdb = System.global.indexedDB;
-    hashForCache = meta.hashForCache = useCache && translationCacheKey(string.hashCode(load.source), {
-      mentionsDebugger, debuggingEnabled: mod.debuggingEnabled, retainRuntimeClosures: mod.retainRuntimeClosures, embedOriginalCode: mod._embedOriginalCode
-    });
+    if (useCache) {
+      const sourceHash = string.hashCode(load.source);
+      // The key with the module's current options. A translator can change them while it
+      // compiles the module, such as debugging of a module it cannot compile for debugging.
+      meta.currentTranslationCacheKey = () => translationCacheKey(sourceHash, {
+        mentionsDebugger, debuggingEnabled: mod.debuggingEnabled, retainRuntimeClosures: mod.retainRuntimeClosures, embedOriginalCode: mod._embedOriginalCode
+      });
+      hashForCache = meta.currentTranslationCacheKey();
+    }
     if (useCache && indexdb && isEsm) {
       let cache = System._livelyModulesTranslationCache ||
                (System._livelyModulesTranslationCache = new BrowserModuleTranslationCache());
@@ -424,11 +430,12 @@ export async function postCustomTranslate (load) {
   let translated = load.source;
   const debug = System.debug;
   const indexdb = System.global.indexedDB;
-  const { hashForCache, compileOptions: options, sourceMap = {} } = load.metadata;
+  const { currentTranslationCacheKey, compileOptions: options, sourceMap = {} } = load.metadata;
   // Hashing is skipped per load when the cache was disabled during translate.
-  // Do not later write that boolean marker as filesystem cache content.
-  const useCache = System.useModuleTranslationCache && typeof hashForCache === 'string';
+  const useCache = System.useModuleTranslationCache && typeof currentTranslationCacheKey === 'function';
   const mod = load.metadata.module;
+  // The translation is stored under the options it was compiled with.
+  const hashForCache = useCache && currentTranslationCacheKey();
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   // cache experiment part 2
