@@ -603,6 +603,20 @@ const semantics = {
   'a function declaration of a block after a stop in that block': '{ function b() { return 1; } if (b) debugger; return b(); }',
   'a function declaration of a switch case after a stop in that case': 'switch (1) { case 1: function s() { return 3; }' +
     ' if (s) debugger; return s(); }',
+  'for-in loops over call results, inherited keys and keys that the loop deletes': 'let calls = 0, keys = [];' +
+    ' const source = () => (calls++, {a: 1, b: 2}); for (const key in source()) keys.push(key); for (var name in source()) keys.push(name);' +
+    ' const object = Object.create({inherited: 1}); object.own = 2; for (const key in object) keys.push(key);' +
+    ' const o = {a: 1, b: 2, c: 3}; for (const key in o) { keys.push(key); delete o.b; } for (const key in null) keys.push(key);' +
+    ' return [keys, calls];',
+  'a for-in loop whose body reassigns its variable after stops': 'const out = []; for (var k in {a: 1, b: 2}) { k += "!";' +
+    ' debugger; out.push(k); } return out;',
+  'a for-in loop whose body reassigns its lexical binding after stops': 'const out = []; for (let k in {a: 1, b: 2}) { k += "?";' +
+    ' debugger; out.push(k); } return out;',
+  'a for-in loop that assigns a member after stops': 'const out = [], o = {}; for (o.k in {a: 1, b: 2}) {' +
+    ' debugger; out.push(o.k); } return out;',
+  'a for-in loop that runs again after an exception left it': 'const out = []; function source(round) {' +
+    ' if (round === 2) debugger; return round === 1 ? {a: 1, b: 2} : {c: 3, d: 4}; } for (let round = 1; round < 3; round++) {' +
+    ' try { for (const k in source(round)) { out.push(k); if (round === 1) throw new Error("x"); } } catch (e) {} } return out;',
   'a callee that stops in a later iteration of the loop that calls it': 'const out = [];' +
     ' function f(i) { if (i === 1) debugger; return i * 2; } for (let i = 0; i < 3; i++) out.push(f(i)); return out;',
   'finally blocks of callers, which stay dormant while a callee stops': 'const log = [];' +

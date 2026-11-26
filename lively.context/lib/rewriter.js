@@ -1711,81 +1711,30 @@ export class RewriteVisitor extends BaseVisitor {
       // right is a node of type Expression
       // body is a node of type Statement
       // n.each has a specific type that is boolean
+      // The loop visits the keys that __forIn collects from the object, which is evaluated once. Both engines
+      // record the keys with the index of the current one under __forInKeys_<astIndex>.
       const lexical = n.left.type === 'VariableDeclaration' && n.left.kind !== 'var';
       const root = rewriter.lastFunctionScopeId(), parent = rewriter.scopes.length - 1;
       const right = this.accept(n.right, rewriter);
       if (lexical) { rewriter.enterScope({isBlockScope: true}); rewriter.registerVars(n.left.declarations.map(decl => decl.id)); }
       const level = rewriter.scopes.length - 1;
-      const keyName = '__forKey_' + n.astIndex;
-      var left, body = this.accept(n.body, rewriter),
-          start = n.start, end = n.end, astIndex = n.right.astIndex;
-      if (lexical) left = parse('var ' + keyName).body[0];
-      else if (n.left.type == 'VariableDeclaration') {
-          left = this.accept(n.left.declarations[0].id, rewriter);
-          // fake astIndex for source mapping
-          left.astIndex = n.left.astIndex;
-          left.object.astIndex = n.left.declarations[0].astIndex;
-          left.property.astIndex = n.left.declarations[0].id.astIndex;
-      } else
-          left = this.accept(n.left, rewriter);
-      if (body.type !== 'BlockStatement') {
-          body = rewriter.newNode('BlockStatement', {body: [body]})
-      }
-      // add expression like _[lastNode = x] = _[x] || Object.keys(b); to the top of the loop body
-      body.body.unshift({
-          type: 'ExpressionStatement',
-          expression: rewriter.storeComputationResult({
-              type: 'LogicalExpression',
-              operator: '||',
-              left: {
-                  type: 'MemberExpression',
-                  object: { type: 'Identifier', name: '_' },
-                  property: { type: 'Literal', value: astIndex },
-                  computed: true
-              },
-              right: {
-                  type: 'CallExpression',
-                  callee: {
-                      type: 'MemberExpression',
-                      object: { type: 'Identifier', name: 'Object' },
-                      property: { type: 'Identifier', name: 'keys' },
-                      computed: false
-                  },
-                  arguments: [ right ]
-              }
-          }, start, end, astIndex)
-      });
-      // add expression like _[x].shift(); to the bottom of the loop body
-      body.body.push({
-          type: 'ExpressionStatement',
-          expression: {
-              type: 'CallExpression',
-              callee: {
-                  type: 'MemberExpression',
-                  object: {
-                      type: 'MemberExpression',
-                      object: { type: 'Identifier', name: '_' },
-                      property: { type: 'Literal', value: astIndex },
-                      computed: true
-                  },
-                  property: { type: 'Identifier', name: 'shift' },
-                  computed: false
-              },
-              arguments: [ ]
-          }
-      });
+      const iteration = '__forIn_' + n.astIndex, key = iteration + '.keys[' + iteration + '.index]';
+      let body = this.accept(n.body, rewriter);
+      if (body.type !== 'BlockStatement') body = rewriter.newNode('BlockStatement', {body: [body]});
       if (lexical) {
           const declarations = lexicalDeclarations([n.left]);
           body = {type: 'BlockStatement', body: [...rewriter.lexicalScopeSetup(level, '__' + parent, n.astIndex, declarations),
-              ...parse('__initializeBinding(_' + level + ', ' + JSON.stringify(declarations[0][0]) + ', ' + keyName + ');').body,
+              ...parse('__initializeBinding(_' + level + ', ' + JSON.stringify(declarations[0][0]) + ', ' + key + ');').body,
               rewriter.lexicalScopeGuard(body, root, level, '__forError')]};
           rewriter.exitScope();
+      } else {
+          const target = this.accept(n.left.type === 'VariableDeclaration' ? n.left.declarations[0].id : n.left, rewriter);
+          body.body.unshift(rewriter.newNode('ExpressionStatement', {expression: rewriter.newNode('AssignmentExpression', {
+              operator: '=', left: target, right: parse(key).body[0].expression})}));
       }
-      return {
-          start: n.start, end: n.end, type: 'ForInStatement',
-          left: left, right: right, body: body,
-          each: n.each, astIndex: n.astIndex
-      };
+      const loop = parse('for (var ' + iteration + ' = __forIn(null, _, ' + n.astIndex + '); __forInNext(' + iteration + ');) {}').body[0];
+      loop.init.declarations[0].init.arguments[0] = right;
+      return {...loop, body, start: n.start, end: n.end, astIndex: n.astIndex};
   }
 
   visitDoWhileStatement(n, rewriter) {

@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parseFunction, query } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, nativeCallerFor, withNativeCaller } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, nativeCallerFor, withNativeCaller } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings } from './stackReification.js';
 
@@ -808,16 +808,15 @@ export class Interpreter {
   visitForInStatement(node, state) {
     var result = state.result,
         frame = state.currentFrame,
-        keysKey = '__forInKeys_' + node.astIndex,
-        keys, left;
-
+        left;
     const pc = frame.getPC(), inRight = pc && node.right.start <= pc.start && pc.end <= node.right.end;
-    if (frame.isResuming() && frame.isAlreadyComputed(keysKey)) keys = frame.alreadyComputed[keysKey];
-    // Rewritten code keeps the property names still to visit, the current one first, under the object's astIndex.
-    else if (frame.isResuming() && !inRight && Array.isArray(frame.alreadyComputed[node.right.astIndex])) keys = frame.alreadyComputed[node.right.astIndex];
-    else {
+    // Both engines record the keys and the index of the current one; a resumed loop continues its current
+    // iteration with the binding that the iteration has.
+    let iteration = frame.isResuming() && !inRight ? frame.alreadyComputed['__forInKeys_' + node.astIndex] : undefined;
+    let resumed = iteration?.index >= 0;
+    if (!iteration) {
       this.accept(node.right, state);
-      keys = frame.alreadyComputed[keysKey] = Object.keys(state.result); // collect enumerable properties (like for-in)
+      iteration = __forIn(state.result, frame.alreadyComputed, node.astIndex);
     }
     const declaration = node.left.type === 'VariableDeclaration' ? node.left : null;
     const lexical = declaration && declaration.kind !== 'var';
@@ -828,24 +827,23 @@ export class Interpreter {
       left = node.left;
     state.result = result;
 
-    for (var i = 0; i < keys.length; i++) {
-      state.result = keys[i];
+    while (resumed || __forInNext(iteration)) {
+      const key = iteration.keys[iteration.index];
       let loopScope;
       if (lexical) {
-        if (!frame.isResuming()) {
+        if (!resumed) {
           const mapping = __declareLexicalBindings({}, [[left.name, declaration.kind]]);
-          __initializeBinding(mapping, left.name, keys[i]);
+          __initializeBinding(mapping, left.name, key);
           loopScope = frame.enterLexicalScope(node.astIndex, mapping);
         } else if (!(loopScope = frame.recordedLexicalScope(node.astIndex))) throw new Error('Missing recorded for-in scope');
-        else if (loopScope.get(left.name) !== keys[i]) continue;
         frame.setScope(loopScope);
-      } else if (left.type == 'Identifier') {
-        if (frame.isResuming() && frame.lookup(left.name) !== state.result)
-          continue;
-        this.setVariable(left.name, state);
-      } else if (left.type == 'MemberExpression') {
-        this.setSlot(left, state);
+      } else if (!resumed) {
+        state.result = key;
+        if (left.type == 'Identifier') this.setVariable(left.name, state);
+        else if (left.type == 'MemberExpression') this.setSlot(left, state);
       }
+      resumed = false;
+      state.result = result;
 
       this.accept(node.body, state);
       if (lexical) frame.setScope(loopScope.getParentScope());
@@ -861,7 +859,7 @@ export class Interpreter {
       }
       if (frame.returnTriggered) break;
     }
-    delete frame.alreadyComputed[keysKey];
+    delete frame.alreadyComputed['__forInKeys_' + node.astIndex];
   }
 
   visitForOfStatement(node, state) {

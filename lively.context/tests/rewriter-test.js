@@ -154,6 +154,15 @@ function catchIntro(level, catchVar, storeResult) {
     level, catchVar, catchVar, level - 1, level, level - 1);
 }
 
+function forIn(object, body) {
+  // like for (var __forIn_7 = __forIn(obj, _, 7); __forInNext(__forIn_7);) {...} <-- the keys with the current index
+  return 'for (var __forIn___/[0-9]+/__ = __forIn(' + object + ', _, __/[0-9]+/__); __forInNext(__forIn___/[0-9]+/__);) {\n' + body + '}\n';
+}
+
+function forInKey() {
+  return '__forIn___/[0-9]+/__.keys[__forIn___/[0-9]+/__.index]';
+}
+
 function catchOutro(level) {
   return "__" + (level - 1) + " = __" + (level - 1) + "[2];\n";
 }
@@ -294,13 +303,7 @@ describe('rewriting', function() {
         ast = parser.parse(src),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
-        expected = tryCatch(0, {'key': 'undefined'},
-          "for ("
-          + getVar(0, 'key') + ' in obj'
-          + ") {\n"
-          + prefixResult(intermediateReference() + ' || Object.keys(obj)') + ';\n'
-          + intermediateReference() + '.shift();\n'
-          + "}\n");
+        expected = tryCatch(0, {'key': 'undefined'}, forIn('obj', setVar(0, 'key', forInKey()) + ';\n'));
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -310,14 +313,7 @@ describe('rewriting', function() {
         ast = parser.parse(src),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
-        expected = tryCatch(0, {'key': 'undefined'},
-          "for ("
-          + getVar(0, 'key') + ' in obj'
-          + ") {\n"
-          + prefixResult(intermediateReference() + ' || Object.keys(obj)') + ';\n'
-          + "1;\n"
-          + intermediateReference() + '.shift();\n'
-          + "}\n");
+        expected = tryCatch(0, {'key': 'undefined'}, forIn('obj', setVar(0, 'key', forInKey()) + ';\n1;\n'));
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });

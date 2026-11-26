@@ -232,6 +232,19 @@ export function __forOf(iterable, computed, astIndex, async = false) {
   return state;
 }
 
+/** Record at `astIndex` of `computed` the iteration of a for-in loop over `object`: the keys it visits and the current index. */
+export function __forIn(object, computed, astIndex) {
+  const keys = [];
+  if (object != null) for (const key in object) keys.push(key);
+  return computed['__forInKeys_' + astIndex] = {object, keys, index: -1};
+}
+
+/** Advance the for-in `iteration` to its next key that its object still has, or return false at its end. */
+export function __forInNext(iteration) {
+  while (++iteration.index < iteration.keys.length) if (iteration.keys[iteration.index] in Object(iteration.object)) return true;
+  return false;
+}
+
 /**
  * Settle an error that a catch clause takes: drop the block scopes captured for it and close the
  * iterators that its unwind left open. Control signals pass through catch clauses and keep both.
@@ -248,7 +261,7 @@ export function __closeIteratorsAfterCatch(error) {
   delete error.iteratorsToClose;
 }
 
-Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializationTarget, __cloneLexicalScope, __captureLexicalScope, __scopeForUnwind, __awaitValue, __forOf, __closeIteratorsAfterCatch });
+Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializationTarget, __cloneLexicalScope, __captureLexicalScope, __scopeForUnwind, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch });
 
 // Native boundaries: an instrumented function that native, uninstrumented code calls inside a
 // captured computation is the boundary of that computation. Instrumented calls record the
