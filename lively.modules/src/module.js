@@ -718,31 +718,47 @@ class ModuleInterface {
 
   async setDebuggingEnabled (enabled) {
     if (typeof enabled !== 'boolean') throw new TypeError('Expected a boolean debugger interception setting');
-    this._debuggingEnabled = enabled;
-    if (enabled) {
-      await this.ensureModuleDebugger();
-      const source = await this.source();
-      for (const [name, value] of Object.entries(this.recorder)) {
-        if (typeof value !== 'function') continue;
-        const meta = value[Symbol.for('lively-object-meta')];
-        if (!meta || meta.moduleSource !== source) continue;
-        if (meta.kind === 'class' || value[Symbol.for('__LivelyClassName__')]) this.recordDebugClass(value, meta);
-        else {
+    if (!enabled) {
+      this._debuggingEnabled = false;
+      return this.debuggingEnabled;
+    }
+    await this.ensureModuleDebugger();
+    const source = await this.source();
+    // Every class and function is read before the first one changes, so a failure leaves the module as it was.
+    const changes = [];
+    for (const [name, value] of Object.entries(this.recorder)) {
+      if (typeof value !== 'function') continue;
+      const meta = value[Symbol.for('lively-object-meta')];
+      if (!meta || meta.moduleSource !== source) continue;
+      if (meta.kind === 'class' || value[Symbol.for('__LivelyClassName__')]) changes.push(...this.debugClassChanges(value, meta));
+      else {
+        changes.push(() => {
           const bindings = value[Symbol.for('lively-debug-bindings')];
           if (bindings && !bindings[Symbol.for('lively-debug-module')]) Object.defineProperty(bindings, Symbol.for('lively-debug-module'), {value: this});
           const wrapped = this.System.get('@lively-env').moduleDebugger.wrapFunction(value, this);
           this.define(name, wrapped, true, {...meta, kind: 'var'});
-        }
+        });
       }
     }
+    this._debuggingEnabled = true;
+    for (const change of changes) change();
     return this.debuggingEnabled;
   }
 
   recordDebugClass (klass, meta) {
-    if (!meta?.moduleSource) return;
+    for (const change of this.debugClassChanges(klass, meta)) change();
+  }
+
+  /**
+   * Reads the methods of `klass` from its declaration in the module source and answers
+   * functions that record each method for debugging.
+   */
+  debugClassChanges (klass, meta) {
+    if (!meta?.moduleSource) return [];
     const source = meta.moduleSource;
     const ast = parse(source.slice(meta.start, meta.end));
     const declaration = ast.body[0];
+    const changes = [];
     for (const method of declaration.body?.body || []) {
       if (method.type !== 'MethodDefinition' || method.computed) continue;
       const holder = method.static ? klass : klass.prototype;
@@ -752,7 +768,6 @@ class ModuleInterface {
       const kind = method.kind === 'get' || method.kind === 'set' ? method.kind : 'value';
       const func = descriptor[kind];
       if (typeof func !== 'function') continue;
-      if (method.kind === 'constructor') Object.defineProperty(func, Symbol.for('lively-debug-constructor'), {value: klass, configurable: true});
       let functionSource = func.toString();
       const cells = {__lively_class__: declaringClassCell(klass)};
       // The class system already lowers super to a declaring-class parameter.
@@ -765,10 +780,14 @@ class ModuleInterface {
           functionSource = escodegen.generate(ast);
         }
       }
-      Object.defineProperty(func, Symbol.for('lively-debug-function-source'), {value: functionSource, configurable: true});
-      descriptor[kind] = this.recordDebugClosure(func, cells, meta.start + method.start, meta.start + method.end, source, String(key));
-      Object.defineProperty(holder, key, descriptor);
+      changes.push(() => {
+        if (method.kind === 'constructor') Object.defineProperty(func, Symbol.for('lively-debug-constructor'), {value: klass, configurable: true});
+        Object.defineProperty(func, Symbol.for('lively-debug-function-source'), {value: functionSource, configurable: true});
+        descriptor[kind] = this.recordDebugClosure(func, cells, meta.start + method.start, meta.start + method.end, source, String(key));
+        Object.defineProperty(holder, key, descriptor);
+      });
     }
+    return changes;
   }
 
   debugPropertyKey(value) { return Reflect.ownKeys({[value]: null})[0]; }

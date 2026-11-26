@@ -139,6 +139,16 @@ describe('module loading', () => {
     expect([module(S, dependency).debuggingEnabled, make(3)[Symbol.for('lively-debug-bindings')]]).deep.equals([false, undefined]);
   });
 
+  it('leaves a module unchanged when enabling debugging fails to read one of its classes', async () => {
+    await resource(module1).write('export function f() { return 2; }\nexport class A { m() { return 1; } }');
+    const {f, A} = await S.import(module1), mod = module(S, module1), meta = A[Symbol.for('lively-object-meta')];
+    // The class location starts inside its declaration, which cannot be parsed from there.
+    A[Symbol.for('lively-object-meta')] = {...meta, start: meta.start + 1};
+    let error;
+    try { await mod.setDebuggingEnabled(true); } catch (e) { error = e; }
+    expect([error instanceof SyntaxError, mod.debuggingEnabled, mod.recorder.f === f, S.get(module1).f === f]).deep.equals([true, false, true, true]);
+  });
+
   it('preserves declaring-class super references in property descriptors', async () => {
     await resource(module1).write('export class Parent { get value() { return 3; } } export class Child extends Parent {' +
       ' static get properties() { return {value: {get() { return super.prototype.value + 1; }}}; } }');
