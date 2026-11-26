@@ -141,17 +141,26 @@ describe('module debugger interception', function () {
     expect(recorded, 'getter/setter accesses create no new captured functions').equals(before);
   });
 
-  it('loads JSX that merely mentions debugger without enabling interception', async () => {
+  /** Loads `source` as module view.jsx, compiled with the React JSX transform by both loaders. */
+  const loadJsx = async source => {
     let babel = await System.import('@babel/standalone');
     while (!babel.availablePlugins && babel.default) babel = babel.default;
     const options = System.babelOptions, name = dir + 'view.jsx', jsx = babel.availablePlugins['transform-react-jsx'];
-    System.babelOptions = {...options, presets: [...options.presets, {plugins: [[jsx, {pragma: '__lvVarRecorder.React.createElement'}]]}]};
+    S.babelOptions = System.babelOptions = {...options, presets: [...options.presets, {plugins: [[jsx, {pragma: '__lvVarRecorder.React.createElement'}]]}]};
     try {
-      const {view} = await load('const React = {createElement: (tag, props, ...children) => ({tag, children})};' +
-        ' export const view = <div>debugger</div>;', {name});
-      expect([view.children, module(S, name).debuggingEnabled], 'JSX text renders and is no debugger statement')
-        .deep.equals([['debugger'], false]);
-    } finally { System.babelOptions = options; }
+      return {exports: await load('const React = {createElement: (tag, props, ...children) => ({tag, children})};' + source, {name}), mod: module(S, name)};
+    } finally { S.babelOptions = System.babelOptions = options; }
+  };
+
+  it('loads JSX that merely mentions debugger without enabling interception', async () => {
+    const {exports: {view}, mod} = await loadJsx(' export const view = <div>debugger</div>;');
+    expect([view.children, mod.debuggingEnabled], 'JSX text renders and is no debugger statement').deep.equals([['debugger'], false]);
+  });
+
+  it('intercepts a debugger statement of a JSX module', async () => {
+    const {exports: {tagOf}, mod} = await loadJsx(' export const view = <div>x</div>; export function tagOf() { debugger; return view.tag; }');
+    expect(mod.debuggingEnabled).equals(true);
+    await expectStop(tagOf(), 'div');
   });
 
   // Each case loads `source` (with `options`) and runs `script` with the module exports.

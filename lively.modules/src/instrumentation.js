@@ -224,6 +224,20 @@ async function addNodejsWrapperSource (System, load, markedPackageName) {
   return false;
 }
 
+function containsDebuggerStatement (System, load) {
+  try {
+    let found = false;
+    walk.full(parse(load.source), node => { if (node.type === 'DebuggerStatement') found = true; });
+    return found;
+  } catch (error) {
+    // Syntax lively.ast cannot read, such as JSX, is read by the transpiler.
+    const Transpiler = System.get(System.transpiler)?.default;
+    if (typeof Transpiler?.prototype?.containsDebuggerStatement !== 'function') return false;
+    // Source that no parser reads fails to compile, which reports the syntax error.
+    try { return new Transpiler(System, load.name, {}).containsDebuggerStatement(load.source); } catch (error) { return false; }
+  }
+}
+
 export async function customTranslate (load) {
   // load like
   // {
@@ -279,14 +293,9 @@ export async function customTranslate (load) {
 
   // Instrument only modules with an actual stop, or modules explicitly enabled
   // by the user. Strings/comments mentioning debugger do not activate it.
-  const automatic = System.debuggerInterception && !/^esm:|\/node_modules\//.test(load.name);
-  if (isEsm && automatic && /\bdebugger\b/.test(load.source) && !mod.isMochaTest()) {
-    let found = false;
-    try {
-      walk.full(parse(load.source, {plugins: {jsx: true}}), node => { if (node.type === 'DebuggerStatement') found = true; });
-    } catch (error) { /* Let the configured transpiler handle syntax this parser cannot read. */ }
-    mod._automaticDebugging = found;
-  } else mod._automaticDebugging = false;
+  const automatic = !!System.debuggerInterception && !/^esm:|\/node_modules\//.test(load.name);
+  mod._automaticDebugging = isEsm && automatic && /\bdebugger\b/.test(load.source) && !mod.isMochaTest() &&
+    containsDebuggerStatement(System, load);
   if (mod.debuggingEnabled) await mod.ensureModuleDebugger();
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-

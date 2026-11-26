@@ -1594,12 +1594,26 @@ export function livelyModuleLoadTranspile (api, options) {
   };
 }
 
+/**
+ * Whether module `source` contains a debugger statement. The source is parsed with the
+ * syntax plugins of `System.babelOptions`, such as JSX.
+ */
+export function containsDebuggerStatement (System, source) {
+  let found = false;
+  babel.traverse(babel.parse(source, { ...System.babelOptions, sourceType: 'module' }), {
+    DebuggerStatement (path) { found = true; path.stop(); }
+  });
+  return found;
+}
+
 class BabelTranspiler {
   constructor (System, moduleId, env) {
     this.System = System;
     this.moduleId = moduleId;
     this.env = env;
   }
+
+  containsDebuggerStatement (source) { return containsDebuggerStatement(this.System, source); }
 
   transpileDoit (source) {
     // wrap in async function so we can use await top-level
