@@ -90,7 +90,7 @@ if [ ! -f bun.lock ]; then
   error "bun.lock is required for a reproducible install"
   exit 1
 fi
-# The Puppeteer browser is installed below, where a failed download does not stop the installation.
+# The Puppeteer browser is installed below, where a failed download stops only CI installations.
 if ! PUPPETEER_SKIP_DOWNLOAD=true "$BUN_PATH" install --frozen-lockfile; then
   error "Package installation failed"
   exit 1
@@ -153,6 +153,10 @@ if (cd "$lv_next_dir/lively.headless" &&
     node "$(node -p "require.resolve('puppeteer/install.mjs')")" &&
     node -e "if (!require('fs').existsSync(require('puppeteer').executablePath())) process.exit(1)"); then
   step "Chrome for headless tests is ready"
+elif [ -n "${CI}" ]; then
+  # CI retries a failed installation and caches the browser directory it leaves.
+  error "Chrome for headless tests could not be installed"
+  exit 1
 else
   warn "Chrome for headless tests is unavailable. Install it before running tests with: (cd lively.headless && npx puppeteer browsers install chrome)"
 fi

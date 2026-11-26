@@ -1,5 +1,6 @@
 // Runs the Puppeteer browser step of install.sh in a fixture checkout and checks that
-// a missing or failing browser installation warns without stopping the installation.
+// a missing or failing browser installation warns in a local installation and stops
+// a CI installation.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,14 +20,17 @@ const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'lively puppeteer install-
 const dependency = path.join(fixture, 'lively.headless', 'node_modules', 'puppeteer');
 const executable = path.join(fixture, 'test chrome');
 
-function runBrowserStep () {
-  const result = spawnSync('bash', ['-c', `step() { echo "$1"; }\nwarn() { echo "[!] $1"; }\n${browserStep}`], {
+/** Run the browser step, in CI when `ci` is set; returns its exit status and output. */
+function runBrowserStep ({ ci = false } = {}) {
+  const { CI, ...env } = process.env;
+  const result = spawnSync('bash', ['-c', `step() { echo "$1"; }\nwarn() { echo "[!] $1"; }\nerror() { echo "[ERROR] $1"; }\n${browserStep}`], {
     cwd: fixture,
     encoding: 'utf8',
     input: '',
     timeout: 20000,
     env: {
-      ...process.env,
+      ...env,
+      ...(ci && { CI: 'true' }),
       PATH: path.dirname(process.execPath) + path.delimiter + process.env.PATH,
       lv_next_dir: fixture,
       PUPPETEER_SKIP_DOWNLOAD: 'true',
@@ -34,8 +38,21 @@ function runBrowserStep () {
     }
   });
   assert.equal(result.error, undefined);
-  assert.equal(result.status, 0, 'the browser step never stops the installation\n' + result.stderr);
-  return result.stdout;
+  return { status: result.status, output: result.stdout + result.stderr };
+}
+
+/** Run the browser step in a local and a CI installation, expecting `ready` or a failure. */
+function checkBrowserStep (ready, label) {
+  const local = runBrowserStep(), ci = runBrowserStep({ ci: true });
+  assert.equal(local.status, 0, label + ' never stops a local installation\n' + local.output);
+  if (ready) {
+    assert.match(local.output, /Chrome for headless tests is ready/, label);
+    assert.equal(ci.status, 0, label + ' lets a CI installation continue\n' + ci.output);
+    return;
+  }
+  assert.match(local.output, /\[!\] Chrome for headless tests is unavailable/, label + ' warns in a local installation');
+  assert.equal(ci.status, 1, label + ' stops a CI installation\n' + ci.output);
+  assert.match(ci.output, /\[ERROR\] Chrome for headless tests could not be installed/, label + ' reports the failure in CI');
 }
 
 try {
@@ -43,18 +60,18 @@ try {
   fs.writeFileSync(path.join(fixture, 'lively.headless', 'package.json'), '{}');
   fs.symlinkSync(puppeteerDirectory, dependency, process.platform === 'win32' ? 'junction' : 'dir');
   fs.writeFileSync(executable, '');
-  assert.match(runBrowserStep(), /Chrome for headless tests is ready/);
+  checkBrowserStep(true, 'an installed browser');
 
   fs.rmSync(executable);
-  assert.match(runBrowserStep(), /\[!\] Chrome for headless tests is unavailable/, 'a missing browser warns');
+  checkBrowserStep(false, 'a missing browser');
 
   fs.rmSync(dependency);
-  assert.match(runBrowserStep(), /\[!\] Chrome for headless tests is unavailable/, 'a missing Puppeteer warns');
+  checkBrowserStep(false, 'a missing Puppeteer');
 
   fs.mkdirSync(dependency);
   fs.writeFileSync(path.join(dependency, 'package.json'), JSON.stringify({ name: 'puppeteer', main: 'index.cjs' }));
   fs.writeFileSync(path.join(dependency, 'install.mjs'), 'throw new Error("download failed");');
-  assert.match(runBrowserStep(), /\[!\] Chrome for headless tests is unavailable/, 'a failed download warns');
+  checkBrowserStep(false, 'a failed download');
   console.log('Puppeteer browser installation checks passed.');
 } finally {
   fs.rmSync(fixture, { recursive: true, force: true });
