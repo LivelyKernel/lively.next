@@ -37,7 +37,10 @@ the original module source and a workspace, while the world keeps running.
 - Interception applies to function bodies, not to module top-level statements. References to
   native functions taken before interception was enabled stay native. Computed class member
   keys are not intercepted. A function whose syntax the rewriter does not support runs natively
-  and warns once.
+  and warns once. So do the methods of a class whose source neither lively.ast nor the module's
+  transpiler parses, and methods whose property cannot be redefined, such as those of a frozen
+  prototype. Babel compiles intercepted modules; a module with a `debugger;` statement that
+  Babel cannot compile for debugging is compiled by SWC, runs without interception and warns.
 
 A native caller, an uninstrumented function or a built-in, is the boundary of a captured
 computation. Calls that instrumented code makes through `call`, `apply`, `Reflect.apply`,
