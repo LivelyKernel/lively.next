@@ -1097,10 +1097,14 @@ export class Interpreter {
       return;
     }
     if (node.type === 'ArrayPattern') {
-      // The destructuring iterates natively (see withNativeIteration).
+      // The destructuring iterates natively (see withNativeIteration). It closes an iterator that is not done, as
+      // JavaScript's IteratorClose: after an exception of its own, which an exception of return() does not replace,
+      // and at its end, where the result of return() must be an object. An iterator whose next method threw is done.
       const iterator = withNativeIteration(() => __forOf(value, state.currentFrame.alreadyComputed, node.astIndex));
-      const next = () => withNativeIteration(() => iterator.next());
       let done = false;
+      const next = () => {
+        try { return withNativeIteration(() => iterator.next()); } catch (error) { done = true; throw error; }
+      };
       try {
         for (const element of node.elements) {
           if (element?.type === 'RestElement') {
@@ -1113,7 +1117,14 @@ export class Interpreter {
             if (element) this.bindPattern(element, done ? undefined : step.value, state, bind);
           }
         }
-      } finally { if (!done && iterator.return) withNativeIteration(() => iterator.return()); }
+      } catch (error) {
+        if (!done) try { withNativeIteration(() => iterator.return()); } catch (closeError) { /* the exception of the destructuring stays */ }
+        throw error;
+      }
+      if (!done) {
+        const result = withNativeIteration(() => iterator.return());
+        if (result === null || typeof result !== 'object' && typeof result !== 'function') throw new TypeError('Iterator result ' + String(result) + ' is not an object');
+      }
       return;
     }
     throw new Error('Cannot bind pattern ' + node.type);

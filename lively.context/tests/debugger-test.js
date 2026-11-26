@@ -711,6 +711,14 @@ const semantics = {
     ' const it = {[Symbol.iterator]() { return {next(...args) { log.push("next " + args.length); return {done: false, value: 5}; },' +
     ' return(...args) { log.push("return " + args.length); return {}; }}; }}; const [w] = it, {p: [v]} = {p: it};' +
     ' return [x, y, z, rest, c, w, v, log];',
+  'array destructurings that close their iterator, keeping their own exception, and leave an iterator open whose next throws':
+    'const log = [], out = [];' +
+    ' const make = (next, close) => ({[Symbol.iterator]() { return {next, return: close}; }});' +
+    ' try { const [a = (() => { throw "body"; })()] = make(() => ({done: false}), () => { log.push("return"); throw "ret"; }); }' +
+    ' catch (e) { out.push(e); } try { const [b] = make(() => ({done: false, value: 1}), () => 1); out.push(b); } catch (e) { out.push(e.name); }' +
+    ' try { const [c] = make(() => { throw "next"; }, () => { log.push("closed"); return {}; }); } catch (e) { out.push(e); }' +
+    ' try { const [d] = make(() => 5, () => { log.push("closed again"); return {}; }); } catch (e) { out.push(e.name); }' +
+    ' let x; try { [x] = make(() => ({done: false, value: 2}), () => null); } catch (e) { out.push(e.name, x); } return [out, log];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +
