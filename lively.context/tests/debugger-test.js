@@ -726,6 +726,22 @@ describe('native semantics of rewritten, interpreted and resumed frames', functi
     });
   }
 
+  it('returns the promise of an async closure to its caller, which continues at the first await of the closure', async () => {
+    const body = 'const log = [], f = async () => { log.push("f1"); await 0; log.push("f2"); return 5; }; const p = f(); log.push("after");' +
+      ' const order = log.slice(), g = async () => { await Promise.reject(new TypeError("t")); };' +
+      ' return Promise.all([p, g().catch(e => e instanceof TypeError)]).then(values => [order, p instanceof Promise, values, log]);';
+    const source = prefix => 'function task() { ' + prefix + body + ' }';
+    const outcome = async task => {
+      let value = task();
+      if (value?.isContinuation === false) value = value.returnValue;
+      for (let resumes = 0; value?.isContinuation && resumes < 5; resumes++) value = await value.resume();
+      return JSON.stringify(await value);
+    };
+    const native = await outcome(() => fn(source(''))());
+    for (const [mode, prefix] of Object.entries({rewritten: '', interpreted: 'for (const _ of [0]) {} ', resumed: 'debugger; '}))
+      expect(await outcome(() => run(fn(source(prefix)))), mode).equals(native);
+  });
+
   it('runs nested generators and functions with for…of loops natively, sharing the variables of their frame', async () => {
     const body = 'let total = 0, last; const add = items => { for (const item of items) total += item; };' +
       ' function* pairs(items) { for (const item of items) yield [item, total]; } const proxy = new Proxy({}, {get: (t, key) => "trap " + key});' +

@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, parseFunction, query } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, withNativeCaller, nativeFrameClosure } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, withNativeCaller, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
 
@@ -250,7 +250,7 @@ export class Interpreter {
     }
     // Async module calls must keep their own Promise/suspension boundary even
     // when their caller is being resumed by the interpreter.
-    if (!isNew && func[Symbol.for('lively-debug-async')]) return Reflect.apply(func, recv, argValues);
+    if (!isNew && func[Symbol.for('lively-debug-async')]) return this.callAsInstrumentedCode(func, recv, argValues, () => Reflect.apply(func, recv, argValues));
     var origFunc = func;
 
     if (this.shouldHaltAtNextCall() || !this.isNative(func) && func.livelyDebuggingEnabled || this.functionHasDebugger(func))
@@ -1741,6 +1741,8 @@ export class Function {
       this.source = optFunc.toString();
       // TODO: prepare more stuff from optFunc
     }
+    // An interpreted caller calls an async function, which owns its suspension, without interpreting it.
+    if (isAsyncFunction(this.node)) Object.defineProperty(fn, Symbol.for('lively-debug-async'), {value: true});
     if (this.runtimeObjectMeta) Object.defineProperty(fn, Symbol.for('lively-object-meta'), {value: this.runtimeObjectMeta});
     if (this.runtimeModuleMeta) Object.defineProperty(fn, Symbol.for('lively-module-meta'), {value: this.runtimeModuleMeta});
     markInstrumented(fn);
@@ -1755,8 +1757,8 @@ export class Function {
    */
   callFromOutside(thisObj, argValues, newTarget) {
     if (this.lexicalScope?.debugModule()) return this.apply(thisObj, argValues, undefined, newTarget);
-    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), !!this.node.async && !this.node.generator,
-      isImplicitConversion(this._cachedFunction));
+    const {direct, conversion} = callOf(this._cachedFunction);
+    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), isAsyncFunction(this.node), conversion, direct);
   }
 
   argNames() {

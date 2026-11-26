@@ -336,10 +336,11 @@ export function setNativeBoundaryRuntime(runtime) {
  * computation in it. A native caller, or no computation, makes it the boundary of its own computation:
  * its exceptions reach the caller as they are, its stops go to the native boundary runtime, without one it
  * runs past them, and an async function returns a promise. A `conversion` (see isImplicitConversion) is
- * such a boundary for every caller.
+ * such a boundary for every caller, and so is a `direct` call of an async function by instrumented code: as
+ * natively, its caller continues at its first await with the promise of its result.
  */
-export function callAtNativeBoundary(invoke, async = false, conversion = false) {
-  if (instrumentedCodeRuns() && !conversion) return invoke();
+export function callAtNativeBoundary(invoke, async = false, conversion = false, direct = false) {
+  if (instrumentedCodeRuns() && !conversion && !(async && direct)) return invoke();
   // A conversion cannot wait for the debugger: it runs past its stops.
   const runtime = conversion ? null : undefined;
   return withNativeCaller(null, () => {

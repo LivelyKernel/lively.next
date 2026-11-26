@@ -386,11 +386,19 @@ export function writtenToString(target) {
 }
 
 const boundaryProxy = Symbol('native boundary');
+/** Whether the function `ast` is async and no generator: a call returns a promise. */
+export function isAsyncFunction(ast) { return !!ast?.async && !ast.generator; }
+
 const nativeBoundaries = {
-  get(target, key, receiver) { return key === 'toString' ? writtenToString(target) : Reflect.get(target, key, receiver); },
+  get(target, key, receiver) {
+    if (key === 'toString') return writtenToString(target);
+    // An interpreted caller calls an async function, which owns its suspension, without interpreting it.
+    if (key === Symbol.for('lively-debug-async')) return isAsyncFunction(target._cachedAst);
+    return Reflect.get(target, key, receiver);
+  },
   apply(target, receiver, args) {
-    return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), !!target._cachedAst?.async && !target._cachedAst.generator,
-      isImplicitConversion(target[boundaryProxy]));
+    const {direct, conversion} = callOf(target[boundaryProxy]);
+    return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), isAsyncFunction(target._cachedAst), conversion, direct);
   },
   construct(target, args, newTarget) { return callAtNativeBoundary(() => Reflect.construct(target, args, newTarget)); }
 };
@@ -401,8 +409,12 @@ const conversionMethods = ['valueOf', 'toString', '[Symbol.toPrimitive]'];
  * operation, such as `+` or a template literal: `func` is a valueOf, toString or Symbol.toPrimitive method
  * that instrumented code does not call directly. Such a call cannot wait for the debugger.
  */
-export function isImplicitConversion(func) {
-  return conversionMethods.includes(func.name) && !isDirectCall(func);
+export function isImplicitConversion(func) { return callOf(func).conversion; }
+
+/** Whether instrumented code calls the instrumented `func` directly (consuming the direct call), and whether the call is an implicit conversion. */
+export function callOf(func) {
+  const direct = isDirectCall(func);
+  return {direct, conversion: !direct && conversionMethods.includes(func.name)};
 }
 
 /**
