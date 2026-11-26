@@ -168,6 +168,15 @@ describe('lively debugger', function () {
     expect(() => evaluateInDebuggerScopes('amount = 4', [constant])).to.throw(TypeError);
   });
 
+  it('records workspace declarations in the workspace where the frame binds the same names', async () => {
+    const model = await debuggerFor(run(fn('function declaring () { let amount = 2; const receiver = this; debugger; let total = amount * 10; return [amount, total]; }'), null, [], { this: {} }));
+    for (const [source, value] of [['let amount = 50; amount', 50], ['var receiver = 1; receiver', 1], ['let total = 7; total', 7]]) {
+      expect(await model.evaluateWorkspaceSource(source), source).deep.equals({ value, isError: false });
+    }
+    expect(model.workspaceBindings).to.include({ amount: 50, receiver: 1, total: 7 });
+    expect(await model.proceed(), 'the suspended frame keeps its bindings').deep.equals([2, 20]);
+  });
+
   it('shows, resizes and hides a highlighted workspace whose editor commands evaluate in the frame', async () => {
     const model = await debuggerFor(run(fn('function workspaceLayout () { var amount = 2; debugger; return amount; }')));
     const view = model.view, input = model.ui.workspaceInput, scopes = view.get('scope/value pane');
