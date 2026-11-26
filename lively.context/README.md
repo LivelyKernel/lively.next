@@ -9,11 +9,11 @@ version of `fn` natively. The rewritten code records scopes, the current AST nod
 computed expression results; a `debugger` statement or an exception unwinds through
 `UnwindException`, and `Continuation.fromUnwindException` turns the recorded state into
 interpreter `Frame`s. A `Continuation` continues in the AST interpreter (`lib/interpreter.js`):
-`resume()`, `stepOver()`, `stepInto()`, `stepOut()`, `runToLine(line)`, `returnFrom(value)`,
-`restartFrame()` and `applySavedMethod()` take an optional `{frame}` and return a suspended
-`Continuation`, the completion value, or a Promise of either. `mapping` supplies closure
-bindings (`mapping.this` the receiver); `runWithCapturedBindings` supplies the missing ones
-itself. The debugger window (`lively.ide/js/debugger/ui.cp.js`,
+`resume()` takes no arguments; `stepOver()`, `stepInto()`, `stepOut()`, `runToLine(line)`,
+`returnFrom(value)`, `restartFrame()` and `applySavedMethod()` take an optional `{frame}`. Each
+returns a suspended `Continuation`, the completion value, or a Promise of either. `mapping`
+supplies closure bindings (`mapping.this` the receiver); `runWithCapturedBindings` supplies the
+missing ones itself. The debugger window (`lively.ide/js/debugger/ui.cp.js`,
 `openForContinuation(continuation, world, {onComplete, onCancel})`) shows the stack, the scopes,
 the original module source and a workspace, while the world keeps running.
 
