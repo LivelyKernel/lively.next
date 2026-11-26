@@ -8,6 +8,7 @@ import { isURL } from './url-helpers.js';
 import { emit, subscribe } from 'lively.notifications';
 import { defaultClassToFunctionConverterName } from 'lively.vm';
 import { runtime as classRuntime } from 'lively.classes';
+import { privateKeyName } from 'lively.classes/class-to-function-transform.js';
 import { ImportInjector, GlobalInjector, ImportRemover } from './import-modification.js';
 import { _require, _resolve } from './nodejs.js';
 import { classHolder } from './cycle-breaker.js';
@@ -98,6 +99,11 @@ export async function updateBundledModules (system, modulesToUpdate) {
 }
 
 const globalProps = { initialized: false, descriptors: {} };
+
+/** The property of a class method with the key node `key`; a private name `#m` is lowered to `_m`. */
+function methodKey (key) {
+  return privateKeyName(key) ?? key.name ?? key.value;
+}
 
 /** The class expression or declaration in `ast` that no other class of `ast` contains. */
 function outermostClass (ast) {
@@ -794,7 +800,7 @@ class ModuleInterface {
     for (const method of classNode.body.body) {
       if (!['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type) || method.computed) continue;
       const holder = method.static ? klass : klass.prototype;
-      const key = method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : method.key.name || method.key.value;
+      const key = method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : methodKey(method.key);
       const descriptor = Object.getOwnPropertyDescriptor(holder, key);
       if (!descriptor) continue;
       const kind = method.kind === 'get' || method.kind === 'set' ? method.kind : 'value';

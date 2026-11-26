@@ -124,6 +124,20 @@ describe('module debugger interception', function () {
     expect([A.x, new A().value()]).deep.equals([3, 2]);
   });
 
+  for (const automatic of [true, false]) {
+    it(`records private methods under their lowered names with ${automatic ? 'automatic interception' : 'the module toggle'}`, async () => {
+      const methods = ['m() { return this.#m() + 1; }', '#m() { debugger; return 1; }'];
+      S.debuggerInterception = automatic;
+      const {A} = await load(`export class A { ${methods.join(' ')} }`);
+      if (!automatic) await module(S, id).setDebuggingEnabled(true);
+      const location = func => { const { moduleSource, start, end } = func[Symbol.for('lively-object-meta')]; return moduleSource.slice(start, end); };
+      const intercepted = func => !!func[Symbol.for('lively-debug-interception')];
+      const {m, _m} = A.prototype;
+      expect([[intercepted(m), location(m)], [intercepted(_m), location(_m)]]).deep.equals(methods.map(method => [true, method]));
+      await expectStop(new A().m(), 2);
+    });
+  }
+
   it('compiles private fields of an edit after the module toggle', async () => {
     const {A} = await load('export class A { #x = 2; get() { return this.#x; } }'), mod = module(S, id);
     await mod.setDebuggingEnabled(true);

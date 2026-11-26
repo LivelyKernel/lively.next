@@ -62,7 +62,7 @@ function ensureIdentifier (name) {
  * The property that stands for the private name `key` (`#x` of acorn or Babel): `_x`, as the SWC class transform
  * lowers private names. Answers undefined for other keys.
  */
-function privateKeyName (key) {
+export function privateKeyName (key) {
   if (key.type === 'PrivateIdentifier') return '_' + key.name;
   if (key.type === 'PrivateName') return '_' + key.id.name;
 }
