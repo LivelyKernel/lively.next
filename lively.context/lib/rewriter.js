@@ -1711,9 +1711,10 @@ export class RewriteVisitor extends BaseVisitor {
 
   /**
    * The optional chain `n` lowered link by link. With `deleting`, `n` is the operand of delete, which deletes its
-   * last member unless the chain short-circuits and is true then.
+   * last member unless the chain short-circuits and is true then. With `calling`, `n` ends with a member that a
+   * call calls: its value is the pair [object, member], or undefined when the chain short-circuits.
    */
-  visitChainExpression(n, rewriter, deleting = false) {
+  visitChainExpression(n, rewriter, deleting = false, calling = false) {
       const sequence = expressions => rewriter.newNode('SequenceExpression', {expressions});
       const missing = rewriter.newNode('UnaryExpression', {operator: 'void', prefix: true, argument: rewriter.newNode('Literal', {value: 0})});
       const optional = (node, ref, result) => node.optional ? rewriter.newNode('ConditionalExpression', {
@@ -1739,14 +1740,15 @@ export class RewriteVisitor extends BaseVisitor {
               const ref = rewriter.computationReference(node.callee.astIndex);
               const call = this.visitCallExpression({...node, optional: false, calleeText: this.calleeText(node.callee),
                   callee: rewriter.newNode('MemberExpression', {object: ref, computed: false, property: rewriter.newNode('Identifier', {name: 'call'})}),
-                  arguments: [receiver || rewriter.newNode('Identifier', {name: typeof window !== 'undefined' ? 'window' : 'global'}), ...node.arguments]
+                  arguments: [receiver || rewriter.newNode('UnaryExpression', {operator: 'void', prefix: true, argument: rewriter.newNode('Literal', {value: 0})}),
+                      ...node.arguments]
               }, rewriter);
               return sequence([rewriter.storeComputationResult(value, node.callee.start, node.callee.end, node.callee.astIndex, true),
                   optional(node, ref, next(call))]);
           });
           return next(this.patternExpression(node, rewriter));
       };
-      const lowered = chain(n.expression, result => result);
+      const lowered = chain(n.expression, calling ? (member, object) => rewriter.newNode('ArrayExpression', {elements: [object, member]}) : result => result);
       return deleting ? rewriter.newNode('BinaryExpression', {operator: '!==', left: lowered, right: rewriter.newNode('Literal', {value: false})}) : lowered;
   }
 
@@ -2524,9 +2526,12 @@ export class RewriteVisitor extends BaseVisitor {
   visitCallExpression(n, rewriter) {
       // callee is a node of type Expression
       // each of n.arguments is of type Expression
+      // A member at the end of an optional chain in parentheses, like (foo?.bar)(), is called with its object as receiver.
+      const chainedMember = n.callee.type === 'ChainExpression' && n.callee.expression.type === 'MemberExpression';
       var start = n.start, end = n.end, astIndex = n.astIndex,
           thisIsBound = n.callee.type == 'MemberExpression', // like foo.bar();
-          callee = thisIsBound ? this.memberTarget(n.callee, rewriter) : this.accept(n.callee, rewriter);
+          callee = chainedMember ? this.visitChainExpression(n.callee, rewriter, false, true)
+            : thisIsBound ? this.memberTarget(n.callee, rewriter) : this.accept(n.callee, rewriter);
 
       if (callee.type == 'ExpressionStatement') callee = callee.expression; // unwrap
       var args = this.rewriteExpressionList(n.arguments, rewriter),
@@ -2564,7 +2569,10 @@ export class RewriteVisitor extends BaseVisitor {
       // uninstrumented function runs (see __lvCall in exception.js). __lvMethod(object, key) reads a method
       // before the arguments. A function called by its name, also a variable of the rewrite scope, receives
       // undefined as receiver, not the scope object: a sloppy function takes the global object for it.
-      const reference = thisIsBound ? [{type: 'SpreadElement', argument: {type: 'CallExpression',
+      // The chain of a chained member is [object, member], or undefined when it short-circuits, which no call takes.
+      const reference = chainedMember ? [{type: 'SpreadElement', argument: {type: 'LogicalExpression', operator: '||', left: callee,
+          right: parse('[void 0, void 0]').body[0].expression}}]
+        : thisIsBound ? [{type: 'SpreadElement', argument: {type: 'CallExpression',
           callee: {type: 'Identifier', name: '__lvMethod'},
           arguments: [callee.object, callee.computed ? callee.property : {type: 'Literal', value: callee.property.name}]}}]
         : [{type: 'UnaryExpression', operator: 'void', prefix: true, argument: {type: 'Literal', value: 0}}, callee];

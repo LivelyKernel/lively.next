@@ -1378,19 +1378,29 @@ export class Interpreter {
       ({recv, fn, args} = frame.pendingCall);
       delete frame.pendingCall;
     } else {
-    if (callee.type == 'MemberExpression') {
+    // A member at the end of an optional chain in parentheses, like (foo?.bar)(), is called with its object as
+    // receiver; a short-circuit of that chain leaves no function to call.
+    const chainedMember = callee.type === 'ChainExpression' && callee.expression.type === 'MemberExpression';
+    if (callee.type == 'MemberExpression' || chainedMember) {
       // send
-      this.accept(callee.object, state);
-      recv = state.result;
-      if (this.shortCircuitChain(callee, recv, state)) return;
-
-      if ((callee.property.type == 'Identifier') && !callee.computed)
-        prop = callee.property.name;
-      else {
-        this.accept(callee.property, state);
-        prop = state.result;
-      }
-      fn = frame.isResuming() && frame.isAlreadyComputed(callee.astIndex) ? frame.alreadyComputed[callee.astIndex] : recv[prop];
+      const member = chainedMember ? callee.expression : callee, chain = state.optionalChain;
+      if (chainedMember) state.optionalChain = {shortCircuited: false};
+      try {
+        this.accept(member.object, state);
+        recv = state.result;
+        if (this.shortCircuitChain(member, recv, state)) {
+          if (!chainedMember) return;
+          recv = undefined;
+        } else {
+          if ((member.property.type == 'Identifier') && !member.computed)
+            prop = member.property.name;
+          else {
+            this.accept(member.property, state);
+            prop = state.result;
+          }
+          fn = frame.isResuming() && frame.isAlreadyComputed(member.astIndex) ? frame.alreadyComputed[member.astIndex] : recv[prop];
+        }
+      } finally { if (chainedMember) state.optionalChain = chain; }
     } else {
       // simple call
       this.accept(callee, state);

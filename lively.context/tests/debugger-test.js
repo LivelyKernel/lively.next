@@ -627,6 +627,11 @@ const semantics = {
     ' while (n < 3) { n++; try { JSON.parse(++calls > 6 ? "null" : "{"); } catch (e) {} }' +
     ' for (let i = 0; i < 2; i++) { out.push("try " + i); try { try { decodeURIComponent(++decodes > 6 ? "a" : "%"); }' +
     ' finally { out.push("finally " + i); } } catch {} } return [out, count, n, calls, decodes];',
+  'calls of members at the end of optional chains in parentheses, which receive the object of the member':
+    'const o = {f() { return this === o; }, n: null, a: {g() { return this === o.a; }}}, s = {f() { debugger; return this === s; }};' +
+    ' const out = [(o?.f)(), o?.f(), (o.f)(), o?.["f"](), (o?.["f"])(), (o?.a.g)(), (o.a?.g)(), (s?.f)()]; try { out.push((o.n?.f)()); }' +
+    ' catch (e) { out.push(e.name); } const u = undefined, strict = function () { "use strict"; return this; };' +
+    ' return [out, (u?.f)?.(), strict?.(), (0, strict)?.()];',
   'thrown null and undefined, which catch clauses receive as they are': 'const out = []; try { throw null; } catch (e) { out.push(e === null); }' +
     ' try { throw undefined; } catch (e) { out.push(e === undefined); } return out;',
   'catch clauses that continue, break and throw, also in loops with lexical declarations, and the variables after them at a stop':
