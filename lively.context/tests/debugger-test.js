@@ -567,7 +567,14 @@ async function outcomeOf (task) {
 /** Function bodies whose result is the same natively, rewritten, interpreted (a for-of makes the frame interpreted) and resumed. */
 const semantics = {
   'operators applied to function expressions': 'return [typeof function () {}, typeof (() => 1), typeof (async () => 1),' +
-    ' void (() => 1), !(() => 1), (() => 1) ? 2 : 3, (0, () => 4)(), (function () { return 5; }) instanceof Function];'
+    ' void (() => 1), !(() => 1), (() => 1) ? 2 : 3, (0, () => 4)(), (function () { return 5; }) instanceof Function];',
+  'assignments to computed members, evaluating object and key once and before the value': 'const log = [], o = {a: 1};' +
+    ' const target = () => (log.push("target"), o), key = () => (log.push("key"), "a");' +
+    ' target()[key()] += 1; target()[key()]++; target()[key()] = (log.push("value"), o.a * 2); return [o.a, log];',
+  'updates of BigInts, strings and objects with valueOf': 'let big = 10n, text = "5", box = {valueOf() { return 4; }};' +
+    ' big++; const previous = text--; const old = box++; return [String(big), text, previous, box, old];',
+  'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
+    ' let power = 2; power **= 3; return [map.x, map.y, power];'
 };
 
 describe('native semantics of rewritten, interpreted and resumed frames', function () {

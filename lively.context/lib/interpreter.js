@@ -33,6 +33,34 @@ export function serializeManagedFunction(fn, interpreted, pool, snapshots, path)
   return ref.asRefForSerializedObjMap(ref.currentRev);
 }
 
+const binaryOperators = {
+  '==': (a, b) => a == b, '!=': (a, b) => a != b, '===': (a, b) => a === b, '!==': (a, b) => a !== b,
+  '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b,
+  '<<': (a, b) => a << b, '>>': (a, b) => a >> b, '>>>': (a, b) => a >>> b,
+  '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '/': (a, b) => a / b, '%': (a, b) => a % b,
+  '**': (a, b) => a ** b, '|': (a, b) => a | b, '^': (a, b) => a ^ b, '&': (a, b) => a & b,
+  'in': (a, b) => a in b, 'instanceof': (a, b) => a instanceof b
+};
+
+/** Apply the binary `operator` to `left` and `right`. */
+function binaryOperation(operator, left, right) {
+  const operation = binaryOperators[operator];
+  if (!operation) throw new Error('No semantics for BinaryExpression with ' + operator + ' operator!');
+  return operation(left, right);
+}
+
+/** The Number or BigInt that `++` and `--` convert `value` to. */
+function toNumeric(value) { return -(-value); }
+
+/** The getter or setter (`kind`) of the property `key` that `object` owns or inherits, as __lookupGetter__ finds it. */
+function lookupAccessor(object, key, kind) {
+  if (key !== null && (typeof key === 'object' || typeof key === 'function')) key = Reflect.ownKeys({[key]: undefined})[0];
+  for (let owner = Object(object); owner; owner = Reflect.getPrototypeOf(owner)) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(owner, key);
+    if (descriptor) return descriptor[kind];
+  }
+}
+
 export class Interpreter {
 
   constructor({captureErrors = false} = {}) {
@@ -108,23 +136,34 @@ export class Interpreter {
   }
 
   /**
-   * Assign `state.result` to the member `node`. A setter runs as an implicit call of `site`, the
-   * expression whose value is `siteValue`.
+   * The object and the key of the member expression `node`, each evaluated once: a read of `node` that
+   * follows uses them instead of evaluating them again.
    */
-  setSlot(node, state, site = node, siteValue = state.result) {
+  memberReference(node, state) {
+    this.accept(node.object, state);
+    const object = state.result;
+    let key = node.property.name;
+    if (node.property.type !== 'Identifier' || node.computed) {
+      this.accept(node.property, state);
+      key = state.result;
+    }
+    return state.memberReference = {node, object, key};
+  }
+
+  /**
+   * Assign `value` to the member `node` of `reference` (evaluated now if absent) and make it the result.
+   * A setter runs as an implicit call of `site`, the expression whose value is `siteValue`.
+   */
+  setSlot(node, state, site = node, siteValue = state.result, reference) {
     if (node.type != 'MemberExpression')
       throw new Error('setSlot can only be called with a MemberExpression node');
     var value = state.result;
-    this.accept(node.object, state);
-    var obj = state.result, prop;
-    if (node.property.type == 'Identifier' && !node.computed) {
-      prop = node.property.name;
-    } else {
-      this.accept(node.property, state);
-      prop = state.result;
+    if (!reference) {
+      reference = this.memberReference(node, state);
+      delete state.memberReference;
     }
-
-    var setter = obj.__lookupSetter__(prop);
+    var {object: obj, key: prop} = reference;
+    var setter = obj != null && lookupAccessor(obj, prop, 'set');
     if (setter) {
       const frame = state.currentFrame;
       // A resumed setter completes the expression with its value instead of the setter result.
@@ -139,7 +178,7 @@ export class Interpreter {
     }
     state.result = value;
   }
-  
+
   evaluateDeclarations(node, frame) {
     // lookup all the declarations but stop at new function scopes
     var self = this;
@@ -1140,84 +1179,47 @@ export class Interpreter {
     this.accept(node.left, state);
     var left = state.result;
     this.accept(node.right, state);
-    var right = state.result;
+    state.result = binaryOperation(node.operator, left, state.result);
+  }
 
-    switch (node.operator) {
-      case '==':  state.result = left == right; break;
-      case '!=':  state.result = left != right; break;
-      case '===': state.result = left === right; break;
-      case '!==': state.result = left !== right; break;
-      case '<':   state.result = left < right; break;
-      case '<=':  state.result = left <= right; break;
-      case '>':   state.result = left > right; break;
-      case '>=':  state.result = left >= right; break;
-      case '<<':  state.result = left << right; break;
-      case '>>':  state.result = left >> right; break;
-      case '>>>': state.result = left >>> right; break;
-      case '+':   state.result = left + right; break;
-      case '-':   state.result = left - right; break;
-      case '*':   state.result = left * right; break;
-      case '/':   state.result = left / right; break;
-      case '%':   state.result = left % right; break;
-      case '|':   state.result = left | right; break;
-      case '^':   state.result = left ^ right; break;
-      case '&':   state.result = left & right; break;
-      case 'in':  state.result = left in right; break;
-      case 'instanceof': state.result = left instanceof right; break;
-      // case '..': // E4X-specific
-      default: throw new Error('No semantics for BinaryExpression with ' + node.operator + ' operator!');
+  /**
+   * Evaluate the target of the assignment or update `node` before its value, as JavaScript does: the
+   * object and key of a member once, then `value(current)` with the current value of the target when
+   * `read` is set, and assign the result. The expression's value is `result(assigned)`.
+   */
+  assign(node, target, state, read, value, result = assigned => assigned) {
+    const reference = target.type === 'MemberExpression' && this.memberReference(target, state);
+    let current;
+    if (read) {
+      this.accept(target, state);
+      current = state.result;
     }
+    delete state.memberReference;
+    const assigned = value(current);
+    if (target.type === 'Identifier') {
+      state.result = assigned;
+      this.setVariable(target.name, state);
+    } else if (target.type === 'MemberExpression') {
+      state.result = assigned;
+      this.setSlot(target, state, node, result(assigned), reference);
+    } else throw new Error('Invalid left-hand in AssigmentExpression!');
+    state.result = result(assigned);
   }
 
   visitAssignmentExpression(node, state) {
-    if (node.operator == '=') {
+    const operator = node.operator.slice(0, -1);
+    this.assign(node, node.left, state, node.operator !== '=', current => {
       this.accept(node.right, state);
-    } else {
-      this.accept(node.left, state);
-      var oldVal = state.result;
-      this.accept(node.right, state);
-      switch (node.operator) {
-        case '+=':  state.result = oldVal + state.result; break;
-        case '-=':  state.result = oldVal - state.result; break;
-        case '*=':  state.result = oldVal * state.result; break;
-        case '/=':  state.result = oldVal / state.result; break;
-        case '%=':  state.result = oldVal % state.result; break;
-        case '<<=':   state.result = oldVal << state.result; break;
-        case '>>=':   state.result = oldVal >> state.result; break;
-        case '>>>=':  state.result = oldVal >>> state.result; break;
-        case '|=':  state.result = oldVal | state.result; break;
-        case '^=':  state.result = oldVal ^ state.result; break;
-        case '&=':  state.result = oldVal & state.result; break;
-        default: throw new Error('No semantics for AssignmentExpression with ' + node.operator + ' operator!');
-      }
-    }
-    if (node.left.type == 'Identifier')
-      this.setVariable(node.left.name, state);
-    else if (node.left.type == 'MemberExpression')
-      this.setSlot(node.left, state, node);
-    else
-      throw new Error('Invalid left-hand in AssigmentExpression!');
+      return node.operator === '=' ? state.result : binaryOperation(operator, current, state.result);
+    });
   }
 
   visitUpdateExpression(node, state) {
-    this.accept(node.argument, state);
-    var oldVal = state.result,
-        newVal;
-
-    switch (node.operator) {
-    case '++': newVal = oldVal + 1; break;
-    case '--': newVal = oldVal - 1; break;
-    default: throw new Error('No semantics for UpdateExpression with ' + node.operator + ' operator!');
-    }
-    state.result = newVal;
-    if (node.argument.type == 'Identifier')
-      this.setVariable(node.argument.name, state);
-    else if (node.argument.type == 'MemberExpression')
-      this.setSlot(node.argument, state, node, node.prefix ? newVal : oldVal);
-    else
-      throw new Error('Invalid argument in UpdateExpression!');
-    if (!node.prefix)
-      state.result = oldVal;
+    let previous;
+    this.assign(node, node.argument, state, true, current => {
+      previous = toNumeric(current);
+      return binaryOperation(node.operator[0], previous, typeof previous === 'bigint' ? BigInt(1) : 1);
+    }, assigned => node.prefix ? assigned : previous);
   }
 
   visitLogicalExpression(node, state) {
@@ -1303,17 +1305,20 @@ export class Interpreter {
   }
 
   visitMemberExpression(node, state) {
-    this.accept(node.object, state);
-    var object = state.result,
-        property;
-    if (this.shortCircuitChain(node, object, state)) return;
-    if ((node.property.type == 'Identifier') && !node.computed)
-      property = node.property.name;
+    var object, property;
+    if (state.memberReference?.node === node) ({object, key: property} = state.memberReference);
     else {
-      this.accept(node.property, state);
-      property = state.result;
+      this.accept(node.object, state);
+      object = state.result;
+      if (this.shortCircuitChain(node, object, state)) return;
+      if ((node.property.type == 'Identifier') && !node.computed)
+        property = node.property.name;
+      else {
+        this.accept(node.property, state);
+        property = state.result;
+      }
     }
-    var getter = object != null ? object.__lookupGetter__(property) : false;
+    var getter = object != null && lookupAccessor(object, property, 'get');
     if (getter) {
       state.result = this.invokeImplicitly(node, object, getter, [], state);
     } else {
