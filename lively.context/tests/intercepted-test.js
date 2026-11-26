@@ -260,6 +260,21 @@ describe('intercepted module semantics', function () {
     expect([warnings.length, String(warnings[0]?.[0]).includes('classInLoop'), stops.length]).deep.equals([1, true, 0]);
   });
 
+  it('passes the exceptions of closures created during interception to their callers as they are after it is turned off', async () => {
+    const closuresId = 'local://intercepted-closures/closures.js', log = [];
+    await resource(closuresId).write('export function make(log) { return {fail: () => { throw new RangeError("boom"); },' +
+      ' stop: () => { log.push("stop"); debugger; return 1; }, later: async () => { await null; throw new RangeError("later"); }}; }');
+    try {
+      const closures = (await System.import(closuresId)).make(log);
+      await moduleEnv(closuresId).setDebuggingEnabled(false);
+      let caught, rejected;
+      try { closures.fail(); } catch (error) { caught = error; }
+      try { await closures.later(); } catch (error) { rejected = error; }
+      expect([caught instanceof RangeError, caught?.isUnwindException, rejected instanceof RangeError, closures.stop(), log, stops.length])
+        .deep.equals([true, undefined, true, 1, ['stop'], 0]);
+    } finally { await moduleEnv(closuresId).unload(); await resource(closuresId).remove(); }
+  });
+
   it('returns the continuation of a stop to the run call of intercepted code', () => {
     expect([fixture.captureWithRun(run), stops.length]).deep.equals([3, 0]);
   });

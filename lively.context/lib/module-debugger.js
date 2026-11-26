@@ -66,13 +66,16 @@ export function installModuleDebugger (System, { open } = {}) {
       // The original function runs uninstrumented: it is the native caller of the functions it calls.
       const runNatively = (receiver, args, newTarget) => withNativeCaller(func, () =>
         newTarget ? Reflect.construct(func, args, newTarget) : Reflect.apply(func, receiver, args));
+      // Without the debugger, an original function runs natively; a closure that instrumented code created runs
+      // past its stops, and its exceptions reach the caller as they are.
+      const runWithoutDebugger = (receiver, args, newTarget, async) => func.livelyDebuggingEnabled || func.isInterpretableFunction
+        ? callAtNativeBoundary(() => withDebugModule(module, () => newTarget ? Reflect.construct(func, args, newTarget)
+          : Reflect.apply(func, receiver, args)), async, true)
+        : runNatively(receiver, args, newTarget);
       const call = (receiver, args, newTarget) => {
-        if (preparing || !module.debuggingEnabled) return runNatively(receiver, args, newTarget);
-        // A conversion cannot wait for the debugger: an original function runs natively, a closure that
-        // instrumented code created runs past its stops.
-        if (isImplicitConversion(proxy)) return func.livelyDebuggingEnabled || func.isInterpretableFunction
-          ? callAtNativeBoundary(() => withDebugModule(module, () => Reflect.apply(func, receiver, args)), false, true)
-          : runNatively(receiver, args, newTarget);
+        if (preparing || !module.debuggingEnabled) return runWithoutDebugger(receiver, args, newTarget, isAsync(func));
+        // A conversion cannot wait for the debugger.
+        if (isImplicitConversion(proxy)) return runWithoutDebugger(receiver, args, newTarget, false);
         const compiled = prepare();
         if (native) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => {
