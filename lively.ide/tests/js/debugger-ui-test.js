@@ -1,6 +1,7 @@
 /* global describe, it, afterEach, $world */
 import { expect } from 'mocha-es6';
 import { pt, Color } from 'lively.graphics';
+import { promise } from 'lively.lang';
 import { serialize, deserialize } from 'lively.serializer2';
 import * as modules from 'lively.modules';
 import { serializeMorph, loadMorphFromSnapshot } from 'lively.morphic/serialization.js';
@@ -71,6 +72,22 @@ describe('lively debugger', function () {
       expect(counter.submorphs.map(morph => morph.name)).deep.equals(['title', 'count', 'Increment', 'Reset', 'Edit source', 'Lessons']);
       expect(counter.get('Lessons').position.x).equals(390);
     } finally { await counter.getWindow().close(); }
+  });
+
+  it('reports the result of a lesson that stops after an await once its debugger completes it', async () => {
+    const counter = openLiveCounter($world), windows = $world.getWindows(), messages = [], setStatusMessage = $world.setStatusMessage;
+    $world.setStatusMessage = message => { messages.push(message); };
+    try {
+      const lesson = counter.debugLesson('awaitLesson');
+      const win = await promise.waitFor(5000, () => $world.getWindows().find(win => !windows.includes(win) && win.targetMorph?.viewModel?.continuation));
+      expect(messages, 'the lesson runs while its debugger is open').deep.equals([]);
+      expect(await win.targetMorph.viewModel.proceed()).equals(counter.count);
+      expect([await lesson, messages]).deep.equals([counter.count, ['Lesson result: ' + counter.count]]);
+    } finally {
+      $world.setStatusMessage = setStatusMessage;
+      for (const win of $world.getWindows().filter(win => !windows.includes(win))) await win.close(false);
+      await counter.getWindow().close();
+    }
   });
 
   it('shows the original module with syntax colors and an accurate statement highlight', async () => {

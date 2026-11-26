@@ -118,8 +118,11 @@ export class LiveCounter extends Morph {
   async debugLesson (name) {
     const result = await debugMethod(this, name, [], this.world());
     if (result.isMorph) return result;
-    this.world().setStatusMessage('Lesson result: ' + String(result.returnValue));
-    return result.returnValue;
+    // An async lesson owns its suspension: it returns a promise, and a stop after its await opens
+    // a debugger of its own. The promise settles once that computation completes.
+    const value = await result.returnValue;
+    this.world().setStatusMessage('Lesson result: ' + String(value));
+    return value;
   }
 
   updateCount () {
