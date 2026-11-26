@@ -1057,18 +1057,16 @@ export class Interpreter {
         throw new Error('Delete not yet implemented for ' + node.type + '!');
       return;
     } else if (node.operator == 'typeof') {
-      try {
-        this.accept(node.argument, state);
-        state.result = typeof state.result;
-      } catch(e) {
-        var ex = e instanceof UnwindException ?
-              e.error : e;
-        if (ex instanceof ReferenceError && node.argument.type === 'Identifier' &&
-            !state.currentFrame.getScope().hasInChain(node.argument.name))
-          state.result = 'undefined';
-        else
-          throw e;
+      // An unresolvable name is 'undefined' without being evaluated: evaluating it records a ReferenceError.
+      const frame = state.currentFrame, name = node.argument.type === 'Identifier' && node.argument.name;
+      if (name && !frame.getScope().hasInChain(name)) {
+        if (name !== 'arguments') state.result = 'undefined';
+        else try { state.result = typeof frame.getArguments(); }
+        catch (error) { if (!(error instanceof ReferenceError)) throw error; state.result = 'undefined'; }
+        return;
       }
+      this.accept(node.argument, state);
+      state.result = typeof state.result;
       return;
     }
 

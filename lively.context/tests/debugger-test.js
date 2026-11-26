@@ -275,6 +275,9 @@ const scenarios = [
   ['lets hoisted function declarations of an interpreted frame read its body let and const bindings', {},
     'const k = 2; let m = 1; function read() { return k + m; } const before = read(); for (const value of [1]) debugger;' +
     ' m = 3; return before + read();', 'resume', {is: 8}],
+  ['evaluates typeof of undeclared names after suspension and continues with the following expressions', {},
+    'debugger; const log = []; if (typeof undeclaredDebuggerName === "undefined") log.push("guard");' +
+    ' return [typeof undeclaredDebuggerName, 2 * 3, log];', 'resume', {is: ['undefined', 6, ['guard']]}],
   ['preserves template literals before and after suspension', {},
     'const before = `before ${2 + 1}`; debugger; return `${before}: after ${4}`;',
     {lookup: {before: 'before 3'}}, 'resume', {is: 'before 3: after 4'}],
