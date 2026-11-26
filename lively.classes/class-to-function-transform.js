@@ -193,6 +193,11 @@ function replaceSuper (node, state, path, options) {
   return methodHolder;
 }
 
+/** The key of the `super` member expression `node`: its computed expression, or its name. */
+function superPropertyKey ({ property, computed }, options) {
+  return computed ? property : options.nodes.literal(property.name);
+}
+
 function replaceSuperMethodCall (node, state, path, options) {
   if (state.currentMethod === null) return node;
   // like super.foo()
@@ -204,7 +209,7 @@ function replaceSuperMethodCall (node, state, path, options) {
       n.funcCall(
         n.member(options.functionNode, n.id('_get')),
         [replaceSuper(node.callee.object, state, path.concat(['callee', 'object']), options),
-          n.literal(node.callee.property.value || node.callee.property.name),
+          superPropertyKey(node.callee, options),
           n.id('this')]),
       n.id('call')),
     [n.id('this'), ...node.arguments]);
@@ -236,7 +241,7 @@ function replaceSuperGetter (node, state, path, options) {
   return n.funcCall(
     n.member(options.functionNode, n.id('_get')),
     [replaceSuper(node.object, state, path.concat(['object']), options),
-      n.literal(node.property.value || node.property.name),
+      superPropertyKey(node, options),
       n.id('this')]);
 }
 
@@ -248,7 +253,7 @@ function replaceSuperSetter (node, state, path, options) {
   return n.funcCall(
     n.member(options.functionNode, n.id('_set')),
     [replaceSuper(node.left.object, state, path.concat(['left', 'object']), options),
-      n.literal(node.left.property.value || node.left.property.name),
+      superPropertyKey(node.left, options),
       node.right,
       n.id('this')]);
 }
@@ -284,7 +289,7 @@ function replaceClass (node, state, options) {
   let evalId = options.evalId;
   let sourceAccessorName = options.sourceAccessorName;
   let loc = { start, end, ...node['x-lively-object-meta'] || {} };
-  const validMemberIdentifiers = ['Literal', 'StringLiteral', 'Identifier', 'PrivateIdentifier', 'PrivateName', 'MemberExpression', 'CallExpression'];
+  const validMemberIdentifiers = ['Literal', 'StringLiteral', 'NumericLiteral', 'Identifier', 'PrivateIdentifier', 'PrivateName'];
 
   let { inst, clazz, fields, statics } = body.reduce((props, propNode) => {
     if (propNode.type === 'StaticBlock') {
@@ -294,10 +299,12 @@ function replaceClass (node, state, options) {
     let decl; let { key, kind, value, static: classSide, type, computed } = propNode;
     if (!value) value = propNode;
 
-    if (!validMemberIdentifiers.includes(key.type)) {
+    if (!computed && !validMemberIdentifiers.includes(key.type)) {
       console.warn(`Unexpected key in classToFunctionTransform! ${JSON.stringify(key)} -> ${stringify(propNode)}`);
     }
     const privateName = privateKeyName(key);
+    // A computed key is the expression whose value names the member.
+    const keyNode = computed ? key : n.literal(privateName ?? key.name ?? key.value);
 
     // all of the cases below may contain code blocks, that potentially reference private identifiers
     // which we translate to underscore vars. These need to be transformed as well.
@@ -306,22 +313,20 @@ function replaceClass (node, state, options) {
       // native debuggers. We have to be careful about it b/c it shadows
       // outer functions / vars, something that is totally not apparent for a user
       // of the class syntax. That's the reason for making it a little cryptic
-      const isMemberExpr = key.type === 'MemberExpression';
-      let methodName = privateName || key.name || key.value || Path('property.name').get(key);
       let methodId;
-      if (isMemberExpr) {
+      if (key.type === 'MemberExpression') {
         methodId = n.id(className + '_' + stringify(key.property).replaceAll('.', '_') + '_');
-      } else methodId = n.id(className + '_' + ensureIdentifier(methodName || Path('arguments.0.value').get(key)) + '_');
+      } else methodId = n.id(className + '_' + ensureIdentifier(String(privateName ?? key.name ?? key.value ?? Path('arguments.0.value').get(key) ?? 'computed')) + '_');
 
       let props = [
-        n.property('init', n.id('key'), !isMemberExpr && methodName ? n.literal(methodName) : key),
+        n.property('init', n.id('key'), keyNode),
 
         n.property('init', n.id('value'), (value = n.funcExpr(methodId, value.params, value.body, value.generator, value.async), value[methodKindSymbol] = classSide ? 'static' : 'proto', value))];
 
       decl = n.objectLiteral(props);
     } else if (kind === 'get' || kind === 'set') {
       decl = n.objectLiteral([
-        n.property('init', n.id('key'), computed ? key : n.literal(privateName ?? key.name ?? key.value)),
+        n.property('init', n.id('key'), keyNode),
         n.property('init', n.id(kind), (value = n.funcExpr(n.id(kind), value.params, value.body, value.generator, value.async), value[methodKindSymbol] = classSide ? 'static' : 'proto', value))]);
     } else if (kind === 'constructor') {
       let props = [
@@ -340,7 +345,7 @@ function replaceClass (node, state, options) {
       console.warn(`[lively.classes] classToFunctionTransform encountered unknown class property with kind ${kind}, ignoring it, ${JSON.stringify(propNode)} -> ${stringify(propNode)}`);
     }
     if (decl) {
-      if (classSide && kind === 'get' && (key.name || key.value) === 'properties') value[propertiesGetterSymbol] = true;
+      if (classSide && kind === 'get' && !computed && (key.name || key.value) === 'properties') value[propertiesGetterSymbol] = true;
       (classSide ? props.clazz : props.inst).push(decl);
     }
     return props;

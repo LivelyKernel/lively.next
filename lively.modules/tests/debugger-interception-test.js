@@ -108,9 +108,17 @@ describe('module debugger interception', function () {
       ' static y = this.x + 1; static { A.z = this.y * 2 + super.base(); } }', ({A}) => [A.x, A.y, A.z, Object.hasOwn(new A(), 'x')],
     [3, 4, 9, false]],
     ['computed accessor keys', 'const key = Symbol.for("lively-test-key"); export class A { get [key]() { return 5; } }',
-      ({A}) => new A()[Symbol.for('lively-test-key')], 5]
+      ({A}) => new A()[Symbol.for('lively-test-key')], 5],
+    ['computed method keys', 'import { sym, name } from "./keys.js"; export class A { [sym]() { return 1; } static [name]() { return 2; } }',
+      ({A}) => [typeof A.prototype[Symbol.for('lively-test-key')], Object.hasOwn(A.prototype, 'sym'), A.dyn(), A.name], ['function', false, 2, 'A']],
+    ['computed generator keys of a block-scoped variable', 'export let A; { const s = Symbol.iterator; A = class { *[s]() { yield 1; } }; }',
+      ({A}) => [...new A()], [1]],
+    ['computed super member keys', 'class B { v() { return 2; } get w() { return 3; } set w(x) { this.x = x; } }' +
+      ' export class A extends B { m(k, j) { super[j] = 4; return [super[k](), super[j], super[Symbol.for("lively-test-key")], this.x]; } }',
+    ({A}) => new A().m('v', 'w'), [2, 3, undefined, 4]]
   ]) {
     it(`compiles ${shape} of a module with a debugger statement`, async () => {
+      await resource(dir + 'keys.js').write('export const sym = Symbol.for("lively-test-key"); export const name = "dyn";');
       const exports = await load(source + stop);
       expect([read(exports), module(S, id).debuggingEnabled, warnings.length]).deep.equals([expected, true, 0]);
     });
