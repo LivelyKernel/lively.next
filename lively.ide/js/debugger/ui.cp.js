@@ -179,7 +179,12 @@ export class LivelyDebuggerModel extends ViewModel {
       ({ isListItem: true, value: frame, string: '#' + index + '  ' + sourceNameForFrame(frame) }));
     this.ui.stackList.selection = frames[0] || null;
     this.selectFrame(frames[0] || null);
-    if (this.continuation?.exception) this.view.showError(this.continuation.exception);
+    this.showException();
+  }
+
+  /** Show the exception the computation stopped at; called again once the view is in a window. */
+  showException () {
+    if (this.continuation?.exception && this.view.world()) this.view.showError(this.continuation.exception);
   }
 
   /** Name the window after the selected frame's module; called again once the view is in a window. */
@@ -507,6 +512,7 @@ export function openForContinuation (continuation, world = $world, { onComplete,
   const view = part(LivelyDebugger, { viewModel: { continuation, onComplete, onCancel } });
   const win = view.openInWindow({ title: 'debugger', world: world || $world });
   view.viewModel.updateTitle();
+  view.viewModel.showException();
   win.activate();
   win.ensureToBeInWorldBounds();
   return view;

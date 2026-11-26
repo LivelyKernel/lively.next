@@ -376,6 +376,15 @@ describe('lively debugger', function () {
     expect(pane.selection.range.start.row).equals(row);
   });
 
+  it('shows the exception of an exception stop once its debugger opens', async () => {
+    const stopped = run(fn('function failing () { debugger; throw new Error("boom"); }')).resume(), shown = [];
+    const showErrorFor = $world.showErrorFor;
+    $world.showErrorFor = (morph, error) => { shown.push([morph, String(error)]); };
+    let model;
+    try { model = await debuggerFor(stopped); } finally { $world.showErrorFor = showErrorFor; }
+    expect(shown.map(([morph, error]) => [morph === model.view, error])).deep.equals([[true, 'Error: boom']]);
+  });
+
   it('asks for a return value and for the result of a saved await', async () => {
     const completed = [];
     const nested = await debuggerFor(run(fn('function outer () { function inner () { return 1; } debugger; return inner() + 1; }')));
