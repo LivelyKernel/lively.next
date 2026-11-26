@@ -2,7 +2,7 @@
 import { Path, arr, Closure } from "lively.lang";
 import { ReplaceVisitor, escodegen, parseFunction, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
-import { __createClosure, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 
 import { lexicalCaptures } from './lexical-captures.js';
@@ -514,6 +514,23 @@ function returnFromFrame(continuation, frame, value, iteratorResult = false) {
   return new Continuation(parent);
 }
 
+/**
+ * Continue an exception stop in the caller of the frame that threw when a catch clause of that caller,
+ * or of one of its callers, receives the exception: the caller throws it at its call.
+ */
+function throwToCaller(stopped) {
+  const [frame, caller] = stopped?.reason === 'exception' ? stopped.frames() : [];
+  if (!caller?.catchesExceptionAt(caller.getPC())) return stopped;
+  if (frame.generator) {
+      frame.generator.state = 'done';
+      frame.setParentFrame(null);
+  }
+  caller.pendingThrow = {error: stopped.exception};
+  const continuation = new Continuation(caller);
+  continuation.onSuspend = stopped.onSuspend;
+  return continuation;
+}
+
 /** Suspend the generator of `frame` at the yield that stopped it and continue in its caller with the iterator result. */
 function yieldToCaller(continuation, frame, stopped) {
   frame.generator.state = 'yield';
@@ -538,7 +555,7 @@ function step(continuation, action, frame) {
   const next = continuationFromStepResult(result, continuation);
   if (next?.reason === 'yield' && current.generator) return yieldToCaller(continuation, current, next);
   if (!next?.isContinuation) return returnFromFrame(continuation, current, next);
-  return settleAndContinue(next, stopped => step(stopped, action));
+  return throwToCaller(settleAndContinue(next, stopped => step(stopped, action)));
 }
 
 /**
@@ -607,21 +624,30 @@ export class Continuation {
       if (!this.currentFrame.getPC())
           throw new Error('Cannot resume because frame has no pc!');
 
-      var interpreter = new Interpreter({captureErrors: true});
+      var interpreter = new Interpreter({captureErrors: true}), frames = this.frames();
 
-      // go through all frames on the stack. beginning with the top most,
-      // resume each of them
-      var result = this.frames().reduce(function(result, frame, i) {
+      // Go through all frames on the stack, beginning with the top most, and resume each of them.
+      // A resumed frame is disconnected from its caller, which its try statements still consult.
+      frames.forEach((frame, i) => { frame.resumeCaller = frames[i + 1]; });
+      try {
+        var result = frames.reduce(function(result, frame) {
           if (result.error) {
-              if (!(frame.pendingIterator || frame.pendingDelegate) || isControlSignal(result.error.error)) {
-                  result.error.shiftFrame(frame);
+              const unwind = result.error, iteratorRequest = frame.pendingIterator || frame.pendingDelegate;
+              if (isControlSignal(unwind.error) || !iteratorRequest && !frame.catchesExceptionAt(frame.getPC())) {
+                  unwind.shiftFrame(frame);
                   return result;
               }
-              // A resumed iterator request rejects at its consumer's loop/yield.
-              if (result.error.top?.generator) result.error.top.generator.state = 'done';
-              frame.awaitRejection = result.error.release();
-              delete frame.pendingIterator;
-              delete frame.pendingDelegate;
+              if (unwind.top?.generator) unwind.top.generator.state = 'done';
+              if (iteratorRequest) {
+                  // A resumed iterator request rejects at its consumer's loop/yield.
+                  frame.awaitRejection = unwind.release();
+                  delete frame.pendingIterator;
+                  delete frame.pendingDelegate;
+              } else {
+                  // A caller whose catch clause receives the exception throws it at its call.
+                  __closeIteratorsAfterCatch(unwind);
+                  frame.pendingThrow = {error: unwind.release()};
+              }
           }
 
           // disconnect frames to ensure correct reconnection later
@@ -638,7 +664,8 @@ export class Continuation {
                   throw ex;
               return { error: ex };
           }
-      }, {});
+        }, {});
+      } finally { frames.forEach(frame => { delete frame.resumeCaller; }); }
 
       if (result.error) {
           const continuation = Continuation.fromUnwindException(result.error);
@@ -670,7 +697,7 @@ export class Continuation {
       }
       result = continuationFromStepResult(result, this);
       if (result?.reason === 'await') return settleAndContinue(result, stopped => stopped.stepOut());
-      if (result?.isContinuation || !parent) return result;
+      if (result?.isContinuation || !parent) return throwToCaller(result);
       if (parent.getPC()?.astIndex !== undefined) parent.supplyCallResult(result);
       return new Continuation(parent);
   }
@@ -696,7 +723,7 @@ export class Continuation {
           const result = continuationFromStepResult(error, this);
           if (!result?.isContinuation) throw error;
           if (result.reason === 'yield' && frame.generator) return yieldToCaller(this, frame, result);
-          return settleAndContinue(result, stopped => stopped.runToLine(line));
+          return throwToCaller(settleAndContinue(result, stopped => stopped.runToLine(line)));
       }
   }
 

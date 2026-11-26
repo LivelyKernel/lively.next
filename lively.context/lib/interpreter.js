@@ -322,7 +322,7 @@ export class Interpreter {
       }, true);
     }
 
-    var frame = state.currentFrame;
+    var frame = state.currentFrame, pendingThrow;
 
     if (!this.wantsInterpretation(node, frame)) return;
 
@@ -336,6 +336,11 @@ export class Interpreter {
         if (this.breakOnResume) {
           this.breakOnResume = false;
           throw throwableBreak();
+        }
+        // The call at the pc throws the exception of its callee.
+        if (Object.prototype.hasOwnProperty.call(frame, 'pendingThrow')) {
+          pendingThrow = frame.pendingThrow;
+          delete frame.pendingThrow;
         }
       }
       if (!enclosesPC && frame.isAlreadyComputed(node.astIndex)) {
@@ -352,6 +357,7 @@ export class Interpreter {
     }
 
     try {
+      if (pendingThrow) throw pendingThrow.error;
       // A new iteration may suspend before overwriting its previous result.
       if (node.astIndex != null && node.type.endsWith('Expression')) delete frame.alreadyComputed[node.astIndex];
       this['visit' + node.type](node, state);
@@ -453,8 +459,7 @@ export class Interpreter {
     this.accept(node.object, state);
     var lexicalObj = state.result;
     state.result = oldResult;
-    var withScope = frame.newScope(lexicalObj);
-    state.currentFrame.setScope(withScope);
+    var withScope = frame.enterLexicalScope(node.astIndex, lexicalObj);
     this.accept(node.body, state);
     state.currentFrame.setScope(withScope.getParentScope());
   }
@@ -536,6 +541,8 @@ export class Interpreter {
     const pc = frame.getPC();
     const inHandler = pc && node.handler && node.handler.start <= pc.start && pc.end <= node.handler.end;
     if (!completion) {
+      // The handler and the finalizer of a thrown exception run in the scope of the try statement.
+      const scope = frame.isResuming() ? frame.scopeAt(node) : frame.getScope();
       completion = {};
       try {
         try { if (!inHandler) this.accept(node.block, state); }
@@ -544,19 +551,22 @@ export class Interpreter {
           const unwind = error?.isUnwindException ? error : error?.unwindException;
           if (unwind) {
             if (isControlSignal(unwind.error)) throw unwind;
-            __closeIteratorsAfterCatch(unwind);
-            error = unwind.release();
-            frame.setPC(null);
+            error = this.releaseCaughtUnwind(unwind, frame);
           }
+          frame.setScope(scope);
           state.error = error?.isGeneratorThrow ? error.value : error;
           this.accept(node.handler, state);
           delete state.error;
         }
         if (inHandler) this.accept(node.handler, state);
       } catch (error) {
-        if (error?.isUnwindException || error?.unwindException) throw error;
-        completion.error = error;
+        const unwind = error?.isUnwindException ? error : error?.unwindException;
+        // The finalizer runs before a catch clause of this frame or of a caller receives the exception;
+        // other unwinds keep the frame at the stop or throw.
+        if (unwind && (isControlSignal(unwind.error) || !node.finalizer || !frame.catchesExceptionAt(node))) throw error;
+        completion.error = unwind ? this.releaseCaughtUnwind(unwind, frame) : error;
         completion.hasError = true;
+        frame.setScope(scope);
       }
       Object.assign(completion, {value: state.result, returning: frame.returnTriggered, breaking: frame.breakTriggered, continuing: frame.continueTriggered});
       if (node.finalizer) frame.alreadyComputed[key] = completion;
@@ -576,19 +586,19 @@ export class Interpreter {
     if (completion.hasError) throw completion.error;
   }
 
+  /** The error of `unwind`, which a try statement of `frame` handles: the frame continues without a pc. */
+  releaseCaughtUnwind(unwind, frame) {
+    __closeIteratorsAfterCatch(unwind);
+    frame.setPC(null);
+    return unwind.release();
+  }
+
   visitCatchClause(node, state) {
     var frame = state.currentFrame;
-    if (!frame.isResuming() || state.hasOwnProperty('error')) {
-      var catchScope = frame.newScope();
-      catchScope.set(node.param.name, state.error);
-      frame.setScope(catchScope);
-    }
-    try { this.accept(node.body, state); }
-    catch (error) {
-      if (error.isGeneratorReturn || error.isGeneratorThrow) frame.setScope(frame.getScope().getParentScope());
-      throw error;
-    }
-    state.currentFrame.setScope(frame.getScope().getParentScope()); // restore original scope
+    if (!frame.isResuming() || state.hasOwnProperty('error'))
+      frame.enterLexicalScope(node.astIndex, {}).set(node.param.name, state.error);
+    this.accept(node.body, state);
+    frame.setScope(frame.getScope().getParentScope()); // restore original scope
   }
 
   visitThrowStatement(node, state) {
@@ -1245,6 +1255,7 @@ export class Interpreter {
     }
     }
     try {
+      frame.callSite = node;
       state.result = this.invoke(recv, fn, args, state.currentFrame, node.type === 'NewExpression');
     } catch (e) {
       if (e?.isUnwindException && e.error?.reason === 'bindings') frame.pendingCall = {node, recv, fn, args};
@@ -1720,7 +1731,7 @@ export class Function {
 
 export class Frame {
 
-  get __dont_serialize__() { return ['alreadyComputed', 'pc', 'pcStatement']; }
+  get __dont_serialize__() { return ['alreadyComputed', 'pc', 'pcStatement', 'callSite', 'resumeCaller']; }
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     const computed = Object.fromEntries(Object.entries(this.alreadyComputed)
@@ -1878,6 +1889,31 @@ export class Frame {
       if (node.handler && node.block.start <= pc.start && pc.end <= node.block.end) handled = true;
     }}, custom.visitors.stopAtFunctions);
     return handled;
+  }
+
+  /**
+   * Whether a catch clause of this frame around `node`, or of a calling frame around its call, receives
+   * an exception thrown at `node`. A running caller is at its `callSite`, a suspended one at its pc.
+   */
+  catchesExceptionAt(node) {
+    for (let frame = this; frame && node; ) {
+      if (frame.canCatchAt(node)) return true;
+      frame = frame.getParentFrame() || frame.resumeCaller;
+      node = frame && (frame.getPC() || frame.callSite);
+    }
+    return false;
+  }
+
+  /** The scope in effect at `node`: the current scope without the scopes of the lexical nodes inside `node`. */
+  scopeAt(node) {
+    const functionScope = this.getFunctionScope(), ast = this.getOriginalAst();
+    let scope = this.scope;
+    while (scope !== functionScope && scope.lexicalNodeIndex !== undefined) {
+      const owner = custom.findNodeByAstIndex(ast, scope.lexicalNodeIndex);
+      if (!owner || owner.start < node.start || node.end < owner.end) break;
+      scope = scope.getParentScope();
+    }
+    return scope;
   }
 
  // control flow

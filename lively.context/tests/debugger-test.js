@@ -298,6 +298,45 @@ const scenarios = [
   ['resumes labeled loops and blocks after a suspension before them', {}, 'let n = 0; debugger; outer: for (let i = 0; i < 3; i++) {' +
     ' for (let j = 0; j < 3; j++) { if (j === 1) continue outer; if (i === 2) break outer; n++; } } block: { n += 10; break block; }' +
     ' return n;', 'resume', {is: 12}],
+  // Exceptions after a suspension
+  ['leaves the block and loop scopes of a statement that throws into a catch clause or finally block', {},
+    'let x = "outer"; debugger; const log = []; try { { let x = "inner"; null.missing; } } catch (error) { log.push(x); }' +
+    ' try { for (let x = 0; x < 2; x++) throw new Error("loop"); } catch (error) { log.push(x); }' +
+    ' try { for (let x in {a: 1}) throw new Error("keys"); } catch (error) { log.push(x); }' +
+    ' try { try { const x = "try"; JSON.parse("{"); } finally { log.push(x); } } catch (error) {} return log;',
+  'resume', {is: ['outer', 'outer', 'outer', 'outer']}],
+  ['leaves the block scopes inside a try statement when the frame resumed inside them throws', {},
+    'let x = "outer"; try { { let x = "inner"; debugger; null.missing; } } catch (error) { return x; } return "none";',
+    {lookup: {x: 'inner'}},
+    'resume', {is: 'outer'}],
+  ['runs a finally block in the scope of its try statement when the resumed catch clause throws', {},
+    'const e = "outer", log = []; try { try { throw new Error("first"); } catch (e) { debugger; null.missing; } finally {' +
+    ' log.push(e); } } catch (error) { log.push(error instanceof TypeError); } return log;',
+  c => expect(c.currentFrame.lookup('e').message).equals('first'),
+  'resume', {is: ['outer', true]}],
+  ['runs finally blocks before an outer catch clause of the same frame receives the exception', {},
+    'debugger; const log = []; try { try { null.missing; } finally { log.push("finally"); } } catch (error) { log.push("catch"); }' +
+    ' return log;', 'resume', {is: ['finally', 'catch']}],
+  ['lets the return of a finally block replace an exception that an outer catch clause would receive', {},
+    'debugger; try { try { throw new Error("a"); } finally { return "finally"; } } catch (error) { return "catch"; } return "none";',
+    'resume', {is: 'finally'}],
+  ['runs the finally block of a callee before its caller catches the exception', {log: []},
+    'function child() { try { null.missing; } finally { log.push("finally"); } } debugger; try { child(); } catch (error) {' +
+    ' log.push("catch"); } return log;', 'resume', {is: ['finally', 'catch']}],
+  ['keeps an uncaught exception at its throw without running the finally block', {log: []},
+    'debugger; try { null.missing; } finally { log.push("finally"); } return log;', 'resume', {exception: TypeError, env: {log: []}}],
+  ['delivers the exception of a resumed callee to the catch clause of its caller', {},
+    'const log = []; function child() { debugger; throw new Error("x"); } try { child(); } catch (error) {' +
+    ' log.push("caught " + error.message); } return log;', {fn: 'child'}, 'resume', {is: ['caught x']}],
+  ['runs the finally block of an intermediate caller before the exception of a resumed callee reaches an outer catch', {},
+    'const log = []; function grandchild() { debugger; null.missing; } function child() { try { grandchild(); } finally {' +
+    ' log.push("finally"); } } try { child(); } catch (error) { log.push("caught"); } return log;', {frames: 3},
+  'resume', {is: ['finally', 'caught']}],
+  ['steps from a callee that throws into the caller that catches the exception', {},
+    'const log = []; function child() { debugger; throw new Error("x"); } try { child(); } catch (error) { log.push(error.message); }' +
+    ' return log;', {fn: 'child'}, 'stepOver', {fn: 'child'}, 'stepOver', {fn: 'task', frames: 1, exception: undefined},
+  'stepOver', {fn: 'task'},
+  'resume', {is: ['x']}],
   ['preserves template literals before and after suspension', {},
     'const before = `before ${2 + 1}`; debugger; return `${before}: after ${4}`;',
     {lookup: {before: 'before 3'}}, 'resume', {is: 'before 3: after 4'}],

@@ -293,6 +293,25 @@ export function __getClosure(namespace, idx) {
   return (subRegistry != null ? subRegistry[idx] : null); // ast
 }
 
+/**
+ * Rewritten code records the scopes of catch clauses and with statements without their node. Assign
+ * the catch clauses and with statements around the pc of `frame`, innermost first, to these scopes,
+ * as the interpreter records them, when they match one to one.
+ */
+function markCatchAndWithScopes(frame, functionScope) {
+  const unmarked = [], owners = [], pc = frame.getPC();
+  for (let scope = frame.getScope(); scope && scope !== functionScope; scope = scope.getParentScope())
+    if (scope.lexicalNodeIndex === undefined) unmarked.push(scope);
+  if (!unmarked.length || !pc) return;
+  withMozillaAstDo(frame.getOriginalAst().body, null, (next, node) => {
+    if (!node || node.end < pc.start || pc.end < node.start) return;
+    if ((node.type === 'CatchClause' || node.type === 'WithStatement') && node.body.start <= pc.start && pc.end <= node.body.end)
+      owners.unshift(node);
+    next();
+  });
+  if (owners.length === unmarked.length) unmarked.forEach((scope, i) => { scope.lexicalNodeIndex = owners[i].astIndex; });
+}
+
 export class UnwindException {
 
     constructor(error, control = false) {
@@ -361,6 +380,7 @@ export class UnwindException {
         }
         frame.setPC(pc);
         frame.setScope(topScope);
+        markCatchAndWithScopes(frame, functionScope);
 
         return this.shiftFrame(frame, true);
     }
