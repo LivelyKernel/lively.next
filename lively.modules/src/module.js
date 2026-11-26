@@ -821,8 +821,10 @@ class ModuleInterface {
       changes.push(() => {
         if (method.kind === 'constructor') Object.defineProperty(func, Symbol.for('lively-debug-constructor'), {value: klass, configurable: true});
         Object.defineProperty(func, Symbol.for('lively-debug-function-source'), {value: functionSource, configurable: true});
-        descriptor[kind] = this.recordDebugClosure(func, cells, offset + method.start, offset + method.end, source, String(key));
-        Object.defineProperty(holder, key, descriptor);
+        // The getter and the setter of a property change it one after the other.
+        const current = Object.getOwnPropertyDescriptor(holder, key);
+        current[kind] = this.recordDebugClosure(func, cells, offset + method.start, offset + method.end, source, String(key));
+        Object.defineProperty(holder, key, current);
       });
     }
     return changes;

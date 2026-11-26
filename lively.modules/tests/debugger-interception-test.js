@@ -138,6 +138,19 @@ describe('module debugger interception', function () {
     });
   }
 
+  for (const automatic of [true, false]) {
+    it(`intercepts both accessors of a getter and setter pair with ${automatic ? 'automatic interception' : 'the module toggle'}`, async () => {
+      S.debuggerInterception = automatic;
+      const {A} = await load('export class A { get value() { debugger; return this.stored; } set value(value) { this.stored = value; } }');
+      if (!automatic) await module(S, id).setDebuggingEnabled(true);
+      const {get, set} = Object.getOwnPropertyDescriptor(A.prototype, 'value');
+      expect([get, set].map(func => !!func[Symbol.for('lively-debug-interception')])).deep.equals([true, true]);
+      const instance = new A();
+      instance.value = 4;
+      await expectStop(instance.value, 4);
+    });
+  }
+
   it('compiles private fields of an edit after the module toggle', async () => {
     const {A} = await load('export class A { #x = 2; get() { return this.#x; } }'), mod = module(S, id);
     await mod.setDebuggingEnabled(true);
