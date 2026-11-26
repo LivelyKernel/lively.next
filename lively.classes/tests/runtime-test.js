@@ -173,6 +173,14 @@ describe('create or extend classes', function () {
     expect(Foo.m).to.be.undefined;
   });
 
+  it('keeps methods with numeric keys and removes them with their definition', async function () {
+    varRecorder.n = 5;
+    const Foo = await evalClass('class Foo { 7() { return 1; } [n]() { return 2; } static 1() { return 3; } }');
+    expect([new Foo()[7](), new Foo()[5](), Foo[1]()]).deep.equals([1, 2, 3]);
+    await evalClass('class Foo { [n]() { return 2; } }');
+    expect([Foo.prototype[7], typeof Foo.prototype[5], Foo[1]]).deep.equals([undefined, 'function', undefined]);
+  });
+
   describe('compat with conventional class function', () => {
     it('constructor of base class is used', async () => {
       varRecorder.A = function A (x) { this.y = x + 1; };

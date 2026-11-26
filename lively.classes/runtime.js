@@ -161,6 +161,11 @@ function installGetterSetterDescriptor (klass, descr) {
   Object.defineProperty(klass, descr.key, descr);
 }
 
+/** The property key that the method key `key`, such as the number of `1() {}`, names. */
+function propertyKey (key) {
+  return typeof key === 'symbol' ? key : String(key);
+}
+
 function installMethods (klass, instanceMethods, classMethods, removesUndeclaredClassProperties = true) {
   // install methods from two lists (static + instance) of {key, value} or
   // {key, get/set} descriptors
@@ -213,7 +218,7 @@ function installMethods (klass, instanceMethods, classMethods, removesUndeclared
   }
 
   // 5. undefine properties that were removed form class definition
-  let instanceMethodsInClass = instanceMethods.map(m => m.key)
+  let instanceMethodsInClass = instanceMethods.map(m => propertyKey(m.key))
     .concat(['constructor', 'arguments', 'caller']);
   let instanceAttributes = Object.getOwnPropertyNames(klass.prototype);
   for (let i = 0; i < instanceAttributes.length; i++) {
@@ -222,7 +227,7 @@ function installMethods (klass, instanceMethods, classMethods, removesUndeclared
   }
 
   if (!removesUndeclaredClassProperties) return;
-  let classMethodsInClass = classMethods.map(m => m.key)
+  let classMethodsInClass = classMethods.map(m => propertyKey(m.key))
     .concat(['length', 'name', 'prototype', 'arguments', 'caller']);
   let classAttributes = Object.getOwnPropertyNames(klass);
   for (let i = 0; i < classAttributes.length; i++) {
