@@ -224,6 +224,43 @@ async function addNodejsWrapperSource (System, load, markedPackageName) {
   return false;
 }
 
+/** Whether `System` compiles module `id` for debugging when its source has a debugger statement. */
+function interceptsDebuggerStatements (System, id) {
+  return !!System.debuggerInterception && !/^esm:|\/node_modules\//.test(id);
+}
+
+/**
+ * The key of a module translation in the translation cache: the hash of the module source,
+ * followed by the compile options that differ from the defaults. The key of a translation with
+ * the default options is the source hash the server lists in `__JS_FILE_HASHES__`. Sources that
+ * mention `debugger` are marked, since `System.debuggerInterception` decides whether they are
+ * compiled for debugging.
+ */
+function translationCacheKey (sourceHash, { mentionsDebugger, debuggingEnabled, retainRuntimeClosures, embedOriginalCode }) {
+  return [String(sourceHash), mentionsDebugger && 'debugger', debuggingEnabled && 'debugging',
+    retainRuntimeClosures && 'closures', embedOriginalCode !== undefined && 'embed-' + embedOriginalCode]
+    .filter(Boolean).join(':');
+}
+
+/**
+ * Whether the translation stored under `key` compiles the source of module `id` that the server
+ * hashes as `sourceHash` with the module's current options. Before the source is read it is
+ * unknown whether a source that mentions `debugger` has a debugger statement, so the translation
+ * of such a module is current only where debugger statements are not intercepted or debugging is
+ * set explicitly.
+ */
+export function isCachedTranslationCurrent (System, id, key, sourceHash) {
+  if (sourceHash === undefined || typeof key !== 'string') return false;
+  const mod = System.get('@lively-env')?.loadedModules?.[id];
+  const mentionsDebugger = key.split(':').includes('debugger');
+  const debuggingEnabled = mod?._debuggingEnabled ??
+    (mentionsDebugger && interceptsDebuggerStatements(System, id) ? undefined : false);
+  if (debuggingEnabled === undefined) return false;
+  return key === translationCacheKey(sourceHash, {
+    mentionsDebugger, debuggingEnabled, retainRuntimeClosures: mod?.retainRuntimeClosures, embedOriginalCode: mod?._embedOriginalCode
+  });
+}
+
 function containsDebuggerStatement (System, load) {
   try {
     let found = false;
@@ -293,9 +330,9 @@ export async function customTranslate (load) {
 
   // Instrument only modules with an actual stop, or modules explicitly enabled
   // by the user. Strings/comments mentioning debugger do not activate it.
-  const automatic = !!System.debuggerInterception && !/^esm:|\/node_modules\//.test(load.name);
-  mod._automaticDebugging = isEsm && automatic && /\bdebugger\b/.test(load.source) && !mod.isMochaTest() &&
-    containsDebuggerStatement(System, load);
+  const mentionsDebugger = /\bdebugger\b/.test(load.source);
+  mod._automaticDebugging = isEsm && interceptsDebuggerStatements(System, load.name) && mentionsDebugger &&
+    !mod.isMochaTest() && containsDebuggerStatement(System, load);
   if (mod.debuggingEnabled) await mod.ensureModuleDebugger();
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -304,7 +341,9 @@ export async function customTranslate (load) {
   try {
     useCache = System.useModuleTranslationCache;
     indexdb = System.global.indexedDB;
-    hashForCache = meta.hashForCache = useCache && String(string.hashCode('module-debugger:' + mod.debuggingEnabled + ':' + mod.retainRuntimeClosures + ':' + mod.embedOriginalCode + ':' + load.source));
+    hashForCache = meta.hashForCache = useCache && translationCacheKey(string.hashCode(load.source), {
+      mentionsDebugger, debuggingEnabled: mod.debuggingEnabled, retainRuntimeClosures: mod.retainRuntimeClosures, embedOriginalCode: mod._embedOriginalCode
+    });
     if (useCache && indexdb && isEsm) {
       let cache = System._livelyModulesTranslationCache ||
                (System._livelyModulesTranslationCache = new BrowserModuleTranslationCache());

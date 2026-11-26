@@ -1,7 +1,7 @@
 /* global beforeEach, afterEach, describe, it */
 
 import { expect } from 'mocha-es6';
-import { promise } from 'lively.lang';
+import { promise, string } from 'lively.lang';
 import { prepareSystem } from './helpers.js';
 
 import module, { isModuleLoaded, doesModuleExist } from '../src/module.js';
@@ -70,6 +70,43 @@ describe('module loading', () => {
   it('loads files', async () => {
     let exports = await S.import(testDir + 'file1.js');
     expect(exports).to.have.property('x', 3);
+  });
+
+  describe('stored translations', function () {
+    let stored;
+    beforeEach(function () {
+      // The browser fetches a module only when its server hash differs from its stored translation.
+      if (S.get('@system-env').node) this.skip();
+      stored = {};
+      S.useModuleTranslationCache = true;
+      S._livelyModulesTranslationCache = {
+        cacheModuleSource: async (id, hash, source) => { stored[id] = { hash, source, timestamp: Date.now() }; },
+        fetchStoredModuleSource: async id => stored[id]
+      };
+    });
+    const fetch = () => {
+      S.METADATA[module1] = {};
+      return fetchResource.call(S, () => {}, { name: module1, metadata: {} });
+    };
+    /** Loads `source` as file1.js, then changes the file and answers what is fetched while the server lists the hash of `source`. */
+    async function fetchAfterChange (source) {
+      await resource(module1).write(source);
+      S._livelyModulesSourceHashes = { [module1.replace(S.baseURL, '/')]: string.hashCode(source) };
+      await S.import(module1);
+      await resource(module1).write('export var changed = true;');
+      const fetched = await fetch();
+      return fetched === stored[module1].source ? 'stored translation' : fetched;
+    }
+
+    it('serves the stored translation of a module the server hashes like its source', async () => {
+      expect(await fetchAfterChange('export var x = 1;')).equals('stored translation');
+    });
+
+    it('serves a translation without debugging of a module mentioning debugger only while its stops are not intercepted', async () => {
+      expect(await fetchAfterChange('export function stop() { debugger; }')).equals('stored translation');
+      S.debuggerInterception = true;
+      expect(await fetch()).equals('export var changed = true;');
+    });
   });
 
   it('loads anonymous default functions with runtime closure recording enabled', async () => {
