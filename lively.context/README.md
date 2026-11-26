@@ -33,12 +33,18 @@ the original module source and a workspace, while the world keeps running.
   keys are not intercepted. A function whose syntax the rewriter does not support runs natively
   and warns once.
 
-A native, uninstrumented caller is the boundary of a captured computation. A call that
-completes keeps its synchronous result; a call that stops returns a promise of the result the
-debugger eventually completes with. Closing the debugger abandons the computation and resolves
-that promise to `undefined`. While an action runs the computation, e.g. a Proceed waiting for an
-`await`, the debugger ignores other actions; closed meanwhile, it still delivers a completion and
-cancels only a new stop.
+A native caller, an uninstrumented function or a built-in, is the boundary of a captured
+computation. Calls that instrumented code makes through `call`, `apply`, `Reflect.apply`,
+`Reflect.construct` or a bound function, its implicit calls such as getters, and the callbacks
+of the Array methods `sort`, `filter`, `forEach`, `some`, `every`, `map`, `reduce` and
+`reduceRight`, which have rewritten versions while a captured computation runs, stay in the
+computation; other built-ins are native callers. A function that a native caller calls and that
+completes keeps its synchronous result; one that stops returns a promise of the result the
+debugger eventually completes with, and the native caller continues with that promise: `find`
+takes it as a match, `Map#forEach` visits the next entry. Closing the debugger abandons the
+computation and resolves that promise to `undefined`. While an action runs the computation,
+e.g. a Proceed waiting for an `await`, the debugger ignores other actions; closed meanwhile, it
+still delivers a completion, and a new stop or a failure resolves the promise to `undefined`.
 
 ### Retained runtime closures
 
