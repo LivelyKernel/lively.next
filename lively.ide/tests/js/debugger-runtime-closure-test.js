@@ -3,7 +3,8 @@ import { expect } from 'mocha-es6';
 import { resource } from 'lively.resources';
 import * as modules from 'lively.modules';
 import { serialize, deserialize } from 'lively.serializer2';
-import { runWithCapturedBindings } from 'lively.context/lib/stackReification.js';
+import { promise } from 'lively.lang';
+import { run, runWithCapturedBindings, setNativeBoundaryRuntime } from 'lively.context/lib/stackReification.js';
 import { serializeMorph, loadMorphFromSnapshot } from 'lively.morphic/serialization.js';
 import { Project } from 'lively.project';
 import { localInterface } from 'lively-system-interface';
@@ -11,7 +12,7 @@ import browserCommands from '../../js/browser/commands.js';
 import { LivelyWorld } from '../../world.js';
 import { readFrameSource, moduleUrlForFrame, lineRangeForFrame } from '../../js/debugger/source.js';
 import { RuntimeClosureLesson } from '../../js/debugger/examples/runtime-closure.js';
-import { debuggerFor, closeDebuggers, withModule } from './debugger-helpers.js';
+import { fn, debuggerFor, closeDebuggers, withModule } from './debugger-helpers.js';
 
 const { module } = modules;
 const studio = () => ({ metadata: {}, initializeTopBar: async () => {}, initializeStudioUI: async () => {} });
@@ -53,6 +54,27 @@ describe('debugger interception and runtime closures', function () {
     }
     expect(module('lively.morphic/text/document.js').debuggingEnabled, 'core modules stay native').equals(false);
     expect(module('lively.lang/Path.js').debuggingEnabled).equals(false);
+  });
+
+  it('opens the stops of computations at native callers in debugger windows once the studio initializes', async () => {
+    // A session without module debugger: no intercepted module loaded, and no stops opened yet.
+    const env = System.get('@lively-env'), installed = env.moduleDebugger, boundary = setNativeBoundaryRuntime(undefined);
+    delete env.moduleDebugger;
+    delete System['__lively.modules__moduleDebugger'];
+    const windows = $world.getWindows(), opened = () => $world.getWindows().filter(win => !windows.includes(win));
+    const task = fn('function task () { const log = []; new Map([[1, "a"], [2, "b"]]).forEach(function (value) { debugger; log.push(value); }); return log; }');
+    try {
+      await LivelyWorld.prototype.initializeStudio.call(studio());
+      const { returnValue: log } = run(task);
+      expect(log, 'Map#forEach visits every entry while its callbacks wait for their debuggers').deep.equals([]);
+      await promise.waitFor(5000, () => opened().filter(win => win.targetMorph?.viewModel?.continuation).length === 2);
+      for (const win of opened()) await win.targetMorph.viewModel.proceed();
+      expect(log.slice().sort()).deep.equals(['a', 'b']);
+    } finally {
+      for (const win of opened()) await win.close(false);
+      env.moduleDebugger = System['__lively.modules__moduleDebugger'] = installed;
+      setNativeBoundaryRuntime(boundary);
+    }
   });
 
   it('toggles the interception of the module selected in the System Browser', () => withModule('plain.js', 'export function plain() { return 1; }', async (exports, { mod }) => {
