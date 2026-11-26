@@ -186,6 +186,29 @@ describe('module loading', () => {
     expect([error instanceof SyntaxError, mod.debuggingEnabled, mod.recorder.f === f, S.get(module1).f === f]).deep.equals([true, false, true, true]);
   });
 
+  it('enables debugging of anonymous classes and records their methods at their source locations', async () => {
+    const intercepted = func => !!func?.[Symbol.for('lively-debug-interception')];
+    const location = func => { const { moduleSource, start, end } = func[Symbol.for('lively-object-meta')]; return moduleSource.slice(start, end); };
+    for (const [index, source] of [
+      'export const A = class { m() { return 1; } };',
+      'class Base {} export let A = class extends Base { m() { return 1; } };',
+      'export default class { m() { return 1; } }'
+    ].entries()) {
+      const id = testDir + `anonymous-class-${index}.js`, mod = module(S, id);
+      await resource(id).write(source);
+      const exports = await S.import(id), klass = exports.A || exports.default;
+      await mod.setDebuggingEnabled(true);
+      const { m } = klass.prototype;
+      expect([mod.debuggingEnabled, intercepted(m), location(m), new klass().m()], source).deep.equals([true, true, 'm() { return 1; }', 1]);
+    }
+    // Debugging is enabled for a module that default-exports a class expression.
+    const id = testDir + 'anonymous-class-expression.js', mod = module(S, id);
+    await resource(id).write('export default (class { m() { return 1; } });');
+    const klass = (await S.import(id)).default;
+    await mod.setDebuggingEnabled(true);
+    expect([mod.debuggingEnabled, new klass().m()]).deep.equals([true, 1]);
+  });
+
   it('preserves declaring-class super references in property descriptors', async () => {
     await resource(module1).write('export class Parent { get value() { return 3; } } export class Child extends Parent {' +
       ' static get properties() { return {value: {get() { return super.prototype.value + 1; }}}; } }');

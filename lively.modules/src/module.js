@@ -99,6 +99,17 @@ export async function updateBundledModules (system, modulesToUpdate) {
 
 const globalProps = { initialized: false, descriptors: {} };
 
+/** The class expression or declaration in `ast` that no other class of `ast` contains. */
+function outermostClass (ast) {
+  const nodes = [ast];
+  for (const node of nodes) {
+    if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') return node;
+    for (const value of Object.values(node)) {
+      for (const child of Array.isArray(value) ? value : [value]) if (typeof child?.type === 'string') nodes.push(child);
+    }
+  }
+}
+
 // ModuleInterface is primarily used to provide an API that integrates the System
 // loader state with lively.modules extensions.
 // It does not hold any mutable state.
@@ -756,10 +767,12 @@ class ModuleInterface {
   debugClassChanges (klass, meta) {
     if (!meta?.moduleSource) return [];
     const source = meta.moduleSource;
-    const ast = parse(source.slice(meta.start, meta.end));
-    const declaration = ast.body[0];
+    // In parentheses, the located source parses as an expression: a class declaration, an anonymous class or a
+    // variable declarator such as `A = class {}`.
+    const classNode = outermostClass(parse('(' + source.slice(meta.start, meta.end) + ')'));
+    const offset = meta.start - 1;
     const changes = [];
-    for (const method of declaration.body?.body || []) {
+    for (const method of classNode?.body.body || []) {
       if (method.type !== 'MethodDefinition' || method.computed) continue;
       const holder = method.static ? klass : klass.prototype;
       const key = method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : method.key.name || method.key.value;
@@ -783,7 +796,7 @@ class ModuleInterface {
       changes.push(() => {
         if (method.kind === 'constructor') Object.defineProperty(func, Symbol.for('lively-debug-constructor'), {value: klass, configurable: true});
         Object.defineProperty(func, Symbol.for('lively-debug-function-source'), {value: functionSource, configurable: true});
-        descriptor[kind] = this.recordDebugClosure(func, cells, meta.start + method.start, meta.start + method.end, source, String(key));
+        descriptor[kind] = this.recordDebugClosure(func, cells, offset + method.start, offset + method.end, source, String(key));
         Object.defineProperty(holder, key, descriptor);
       });
     }
