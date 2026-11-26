@@ -8,7 +8,7 @@ import { isURL } from './url-helpers.js';
 import { emit, subscribe } from 'lively.notifications';
 import { defaultClassToFunctionConverterName } from 'lively.vm';
 import { runtime as classRuntime } from 'lively.classes';
-import { privateKeyName } from 'lively.classes/class-to-function-transform.js';
+import { privateKeyName, bindsClassNameInBody } from 'lively.classes/class-to-function-transform.js';
 import { ImportInjector, GlobalInjector, ImportRemover } from './import-modification.js';
 import { _require, _resolve } from './nodejs.js';
 import { classHolder } from './cycle-breaker.js';
@@ -119,6 +119,18 @@ function outermostClass (ast) {
   }
 }
 
+// Nodes with variables of their own: functions and methods, blocks, loops, catch clauses, switches and class bodies.
+const localScopeType = /Function|Method|Block|^For|^Catch|^Switch|^ClassBody$/;
+
+/** Whether the node at `start`…`end` of `ast` lies in a node with variables of its own, see localScopeType. */
+function inLocalScope (ast, start, end) {
+  for (let node = ast; node;) {
+    node = childNodes(node).find(child => child.start <= start && end <= child.end && (child.start !== start || child.end !== end));
+    if (node && localScopeType.test(node.type)) return true;
+  }
+  return false;
+}
+
 // The syntax test of the debugger, loaded with it by ensureModuleDebugger.
 let unsupportedDebuggerSyntax;
 
@@ -137,6 +149,10 @@ function unsupportedMethodSyntax (node) {
   }
   return unsupportedDebuggerSyntax(lowered);
 }
+
+// Classes whose methods a module recorded for debugging where the class is defined, mapped to the evaluation id of
+// that definition.
+const debugRecordedDefinitions = new WeakMap();
 
 const resolvedCompilerReferences = new Map();
 /**
@@ -826,8 +842,14 @@ class ModuleInterface {
     return this.debuggingEnabled;
   }
 
-  recordDebugClass (klass, meta) {
-    for (const change of this.debugClassChanges(klass, meta)) change();
+  /**
+   * Records the methods of `klass` for debugging (see debugClassChanges). `bindings`, which a module compiled for
+   * debugging passes where the class is defined, are the binding cells of the variables around the class that its
+   * methods use, or null when the debugger cannot reach one of them.
+   */
+  recordDebugClass (klass, meta, bindings) {
+    if (bindings !== undefined) debugRecordedDefinitions.set(klass, meta?.evalId);
+    for (const change of this.debugClassChanges(klass, meta, bindings)) change();
   }
 
   /**
@@ -838,55 +860,114 @@ class ModuleInterface {
   classNodeOfSource ({ moduleSource, start, end }) {
     // In parentheses, the located source parses as an expression: a class declaration, an
     // anonymous class or a variable declarator such as `A = class {}`.
-    const expression = '(' + moduleSource.slice(start, end) + ')';
-    try { return outermostClass(parse(expression)); } catch (error) {
+    return outermostClass(this.parseForDebugging('(' + moduleSource.slice(start, end) + ')') || {});
+  }
+
+  /** `source` parsed with lively.ast or, for syntax such as JSX, with the parser of the module's transpiler. */
+  parseForDebugging (source) {
+    try { return parse(source); } catch (error) {
       try {
         const Transpiler = this.System.get(this.System.transpiler).default;
-        return outermostClass(new Transpiler(this.System, this.id, {}).parse(expression));
+        return new Transpiler(this.System, this.id, {}).parse(source);
       } catch (error) { return undefined; }
     }
   }
 
   /**
-   * Reads the methods of `klass` from its declaration in the module source and answers
-   * functions that record each method for debugging. A class whose source cannot be read,
-   * a method with a computed key, a method with syntax that the debugger cannot run, and a
-   * method whose property cannot be redefined, such as the methods of a frozen prototype, run
-   * without debugger interception and warn.
+   * The class that `meta` locates in its module source, read once per location of a module source: its node (see
+   * classNodeOfSource), its name, and for each method its node, its property and the construct of its source
+   * that the debugger cannot run, if any.
    */
-  debugClassChanges (klass, meta) {
-    if (!meta?.moduleSource) return [];
-    const source = meta.moduleSource, classNode = this.classNodeOfSource(meta);
-    if (!classNode) {
-      console.warn(`[lively.modules] Cannot read the class ${klass.name} in ${this.id}; it runs without debugger interception`);
-      return [];
+  debugClassPlan (meta) {
+    const { moduleSource, start } = meta;
+    if (this._debugClassPlans?.moduleSource !== moduleSource) this._debugClassPlans = {moduleSource, plans: new Map()};
+    const { plans } = this._debugClassPlans, key = start + ':' + meta.end;
+    if (plans.has(key)) return plans.get(key);
+    const classNode = this.classNodeOfSource(meta), offset = start - 1;
+    const methods = (classNode?.body.body || []).filter(method => ['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type));
+    const plan = {
+      classNode,
+      name: classNode?.id?.name,
+      methods: methods.map(method => ({
+        method,
+        computed: method.computed && (method.static ? 'static ' : '') + '[' + moduleSource.slice(offset + method.key.start, offset + method.key.end) + ']',
+        key: method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : !method.computed && methodKey(method.key),
+        kind: method.kind === 'get' || method.kind === 'set' ? method.kind : 'value',
+        // A method that only the transpiler reads, such as one with JSX, is compiled from its compiled source.
+        unsupported: method.type === 'MethodDefinition' ? unsupportedMethodSyntax(method.value) : undefined
+      }))
+    };
+    plans.set(key, plan);
+    return plan;
+  }
+
+  /**
+   * Whether the methods of the class that `meta` locates use a variable of a block or a function around the class,
+   * whose cells only a compilation for debugging creates. For a module source that only the module's transpiler
+   * reads, whether the class lies in a block or a function.
+   */
+  usesLocalVariables (meta) {
+    const state = this._debugClassPlans, { start, end } = meta;
+    if (!('ast' in state)) {
+      try {
+        state.ast = parse(state.moduleSource);
+        state.scope = query.resolveReferences(query.scopes(state.ast));
+      } catch (error) { state.ast = this.parseForDebugging(state.moduleSource); }
     }
-    const offset = meta.start - 1;
-    const changes = [], fixed = new Set(), computed = [];
-    for (const method of classNode.body.body) {
-      if (!['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type)) continue;
+    if (!state.ast) return false;
+    if (!state.scope) return inLocalScope(state.ast, start, end);
+    for (const [ref, { decl }] of state.scope.resolvedRefMap) {
+      if (ref.start < start || ref.end > end || !decl || decl.start >= start && decl.end <= end) continue;
+      if (inLocalScope(state.ast, decl.start, decl.end)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Reads the methods of `klass` from its declaration in the module source and answers
+   * functions that record each method for debugging, with the binding cells `bindings` (see
+   * recordDebugClass). Without them, a class whose methods use variables of a block or a function
+   * around it (see usesLocalVariables) runs without debugger interception and warns, as does a
+   * class whose source cannot be read. So do a method with a computed key, a method with syntax
+   * that the debugger cannot run, and a method whose property cannot be redefined, such as the
+   * methods of a frozen prototype. A recorded method, and a definition of a class that the module
+   * recorded with its bindings, keep their recording. The definitions of a class by one evaluation
+   * of its module warn once.
+   */
+  debugClassChanges (klass, meta, bindings) {
+    if (!meta?.moduleSource) return [];
+    if (bindings === undefined && debugRecordedDefinitions.has(klass) && debugRecordedDefinitions.get(klass) === meta.evalId) return [];
+    const source = meta.moduleSource, plan = this.debugClassPlan(meta), offset = meta.start - 1;
+    const name = plan.name || (bindsClassNameInBody(klass.name) ? klass.name : '<anonymous>');
+    const changes = [], fixed = new Set(), computed = [], warnings = [];
+    if (!plan.classNode) {
+      warnings.push([`[lively.modules] Cannot read the class ${name} in ${this.id}; it runs without debugger interception`]);
+    } else if (bindings === null) {
+      warnings.push([`[lively.modules] The class ${name} in ${this.id} uses a variable around it that the debugger ` +
+        'cannot reach; it runs without debugger interception']);
+    } else if (bindings === undefined && this.usesLocalVariables(meta)) {
+      warnings.push([`[lively.modules] The class ${name} in ${this.id} uses variables of a block or a function around ` +
+        'it; it runs without debugger interception until the module is reloaded']);
+    }
+    const classCells = {...bindings, __lively_class__: declaringClassCell(klass)};
+    // Methods refer to their class by its name, as the methods of a native class do.
+    if (plan.name && !Object.hasOwn(classCells, plan.name) && this.recorder[plan.name] !== klass) classCells[plan.name] = declaringClassCell(klass);
+    for (const { method, computed: computedKey, key, kind, unsupported } of warnings.length ? [] : plan.methods) {
       // The source does not name the property of a computed key.
-      if (method.computed) {
-        computed.push((method.static ? 'static ' : '') + '[' + source.slice(offset + method.key.start, offset + method.key.end) + ']');
-        continue;
-      }
+      if (computedKey) { computed.push(computedKey); continue; }
       const holder = method.static ? klass : klass.prototype;
-      const key = method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : methodKey(method.key);
       const descriptor = Object.getOwnPropertyDescriptor(holder, key);
       if (!descriptor) continue;
       if (!descriptor.configurable) { fixed.add(String(key)); continue; }
-      const kind = method.kind === 'get' || method.kind === 'set' ? method.kind : 'value';
       const func = descriptor[kind];
-      if (typeof func !== 'function') continue;
-      // A method that only the transpiler reads, such as one with JSX, is compiled from its compiled source.
-      const unsupported = method.type === 'MethodDefinition' && unsupportedMethodSyntax(method.value);
+      if (typeof func !== 'function' || func[Symbol.for('lively-debug-interception')]) continue;
       if (unsupported) {
-        console.warn(`Could not enable Lively debugger for ${String(key)} in ${this.id}; running natively`,
-          new Error(`The Lively debugger cannot run ${unsupported} syntax`));
+        warnings.push([`Could not enable Lively debugger for ${String(key)} in ${this.id}; running natively`,
+          new Error(`The Lively debugger cannot run ${unsupported} syntax`)]);
         continue;
       }
       let functionSource = compilerReferencesResolved(func.toString(), this);
-      const cells = {__lively_class__: declaringClassCell(klass)};
+      const cells = {...classCells};
       // The class system already lowers super to a declaring-class parameter.
       // Keep that implementation, supplying the class through its binding map.
       if (func.originalFunction || /\(\s*_declaring_class_\b/.test(functionSource)) {
@@ -907,12 +988,16 @@ class ModuleInterface {
       });
     }
     if (fixed.size) {
-      console.warn(`[lively.modules] Methods of the class ${klass.name} in ${this.id} that cannot be redefined run ` +
-        `without debugger interception: ${[...fixed].join(', ')}`);
+      warnings.push([`[lively.modules] Methods of the class ${name} in ${this.id} that cannot be redefined run ` +
+        `without debugger interception: ${[...fixed].join(', ')}`]);
     }
     if (computed.length) {
-      console.warn(`[lively.modules] Methods of the class ${klass.name} in ${this.id} with computed keys run ` +
-        `without debugger interception: ${computed.join(', ')}`);
+      warnings.push([`[lively.modules] Methods of the class ${name} in ${this.id} with computed keys run ` +
+        `without debugger interception: ${computed.join(', ')}`]);
+    }
+    if (warnings.length && !(plan.warned && plan.warnedEvalId === meta.evalId)) {
+      Object.assign(plan, {warned: true, warnedEvalId: meta.evalId});
+      for (const warning of warnings) console.warn(...warning);
     }
     return changes;
   }

@@ -242,7 +242,8 @@ export function initializeClass (
   classMethods = [],
   classHolder = {},
   currentModule,
-  sourceLoc) {
+  sourceLoc,
+  debugBindings) {
   // Given a `classHolder` object as "environment", will try to find a "class"
   // (JS constructor function) inside it. If no class is found it will create a
   // new costructor function object and will attach the methods to it. If a class
@@ -331,6 +332,11 @@ export function initializeClass (
   // 7. If the class allows managed properties (auto getters/setters etc., see
   // managed-properties.js) then setup those
   prepareClassForManagedPropertiesAfterCreation(klass);
+
+  // 8. A module compiled for debugging passes the binding cells of the variables
+  // around the class that its methods use (see classDebugBindings of the class
+  // transform); the module records the methods of this definition of the class.
+  if (debugBindings !== undefined) currentModule?.recordDebugClass?.(klass, sourceLoc, debugBindings);
 
   return klass;
 }

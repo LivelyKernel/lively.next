@@ -7,7 +7,7 @@ import { arr, Path } from 'lively.lang';
 import { query } from 'lively.ast';
 import { topLevelFuncDecls } from 'lively.ast/lib/visitors.js';
 import { classToFunctionTransformBabel } from 'lively.classes';
-import { bindsClassNameInBody } from 'lively.classes/class-to-function-transform.js';
+import { bindsClassNameInBody, classDebugBindings } from 'lively.classes/class-to-function-transform.js';
 import { getGlobal } from 'lively.vm/lib/util.js';
 import { declarationWrapperCall, annotationSym, assignExpr, varDeclOrAssignment, transformPattern, generateUniqueName, varDeclAndImportCall, importCallStmt, shouldDeclBeCaptured, importCall, exportCallStmt, exportFromImport, additionalIgnoredDecls, additionalIgnoredRefs } from './helpers.js';
 
@@ -977,7 +977,8 @@ export function getScopeFromPath (path) {
  * the body of a loop or an arrow function becomes a block if it is none. A function that uses a variable without
  * such a block around the function stays unrecorded and runs natively: a `let`, `const`, `class` or function
  * declaration of a switch case, the name of a class expression, or a variable of a loop head or a parameter list
- * that this head or list uses.
+ * that this head or list uses. For the debugger, each class carries the cells of the variables around it that its
+ * methods use, or null for such a variable, as `classDebugBindings` of the class transform.
  */
 function captureRuntimeClosures(program, options) {
   if (!options.currentModuleAccessor || !options.sourceAccessorName) return;
@@ -1047,7 +1048,23 @@ function captureRuntimeClosures(program, options) {
       path.skip();
     }
   }}});
-  program.traverse({Function(path) { if (!path.isMethod()) functions.push(path); }});
+  const classes = [];
+  program.traverse({
+    Function (path) { if (!path.isMethod()) functions.push(path); },
+    Class (path) { if (options.module?.debuggingEnabled) classes.push(path); }
+  });
+  // The variables around each class that its methods read or assign; the debugger binds the name of the class
+  // itself. Undefined when one has no block for its cell.
+  const recordedClasses = classes.map(path => {
+    const bindings = new Map();
+    for (const member of path.get('body.body')) {
+      if (!member.isClassMethod() && !member.isClassPrivateMethod()) continue;
+      const found = capturedBindings(member);
+      if (!found) return {path};
+      for (const [binding, owner] of found) if (binding.path.node !== path.node) bindings.set(binding, owner);
+    }
+    return {path, bindings};
+  });
   // Every function is read before the first one changes: replacing a function moves its scope's path to the call.
   const recorded = [];
   for (const path of functions) {
@@ -1096,7 +1113,7 @@ function captureRuntimeClosures(program, options) {
   }
   // The blocks that receive the cells; a loop or an arrow function without a block body gets one.
   const blocks = new Map();
-  for (const {bindings} of recorded) for (const [binding, owner] of bindings) {
+  for (const {bindings = new Map()} of [...recorded, ...recordedClasses]) for (const [binding, owner] of bindings) {
     if (!blocks.has(owner.node)) {
       const block = owner.isBlockStatement() || owner.isStaticBlock();
       if (!block) owner.ensureBlock();
@@ -1109,23 +1126,26 @@ function captureRuntimeClosures(program, options) {
     const statements = insertions.get(block.node) || {block, statements: []};
     statements.statements.push(statement); insertions.set(block.node, statements);
   };
-  for (const {path, parent, bindings, usesClassSuper, lexicalFlags, name, moduleBinding} of recorded) {
-    const fn = path.node, captures = new Map();
-    for (const [binding, block] of bindings) {
-      let cell = cells.get(binding);
-      if (!cell) {
-        const name = binding.identifier.name, kind = binding.kind === 'const' ? 'const' : binding.kind === 'var' ? 'var' : 'let';
-        const identifier = program.scope.generateUidIdentifier('debugCell');
-        const parameter = program.scope.generateUidIdentifier('bindingValue');
-        const source = 'const ' + identifier.name + ' = {kind: ' + JSON.stringify(kind) + ', get initialized() { try { void ' + name + '; return true; } catch (error) { if (error.name === "ReferenceError") return false; throw error; } }, get value() { return ' + name + '; }, set value(' + parameter.name + ') { ' + name + ' = ' + parameter.name + '; }, get __only_serialize__() { return this.initialized ? ["kind", "initialized", "value"] : ["kind", "initialized"]; }};';
-        cell = identifier; cells.set(binding, cell);
-        insert(block, babel.parse(source).program.body[0]);
-      }
-      captures.set(binding.identifier.name, cell);
+  // The object of the cells of `bindings`, each created once in the block of its variable.
+  const captures = bindings => t.ObjectExpression([...bindings].map(([binding, block]) => {
+    let cell = cells.get(binding);
+    if (!cell) {
+      const name = binding.identifier.name, kind = binding.kind === 'const' ? 'const' : binding.kind === 'var' ? 'var' : 'let';
+      const identifier = program.scope.generateUidIdentifier('debugCell');
+      const parameter = program.scope.generateUidIdentifier('bindingValue');
+      const source = 'const ' + identifier.name + ' = {kind: ' + JSON.stringify(kind) + ', get initialized() { try { void ' + name + '; return true; } catch (error) { if (error.name === "ReferenceError") return false; throw error; } }, get value() { return ' + name + '; }, set value(' + parameter.name + ') { ' + name + ' = ' + parameter.name + '; }, get __only_serialize__() { return this.initialized ? ["kind", "initialized", "value"] : ["kind", "initialized"]; }};';
+      cell = identifier; cells.set(binding, cell);
+      insert(block, babel.parse(source).program.body[0]);
     }
+    return t.ObjectProperty(t.StringLiteral(binding.identifier.name), t.cloneNode(cell));
+  }));
+  // The class transform passes them to the class system, which records the methods where the class is defined.
+  for (const {path, bindings} of recordedClasses) path.node[classDebugBindings] = bindings ? captures(bindings) : t.NullLiteral();
+  for (const {path, parent, bindings, usesClassSuper, lexicalFlags, name, moduleBinding} of recorded) {
+    const fn = path.node;
     const call = t.CallExpression(t.MemberExpression(t.cloneNode(module, true), t.Identifier(fn.extra?.livelyDebugMethod ? 'recordDebugMethod' : 'recordDebugClosure')), [
       path.isFunctionDeclaration() ? t.cloneNode(fn.id) : fn,
-      t.ObjectExpression([...captures].map(([name, cell]) => t.ObjectProperty(t.StringLiteral(name), t.cloneNode(cell)))),
+      captures(bindings),
       t.NumericLiteral(fn.start), t.NumericLiteral(fn.end), t.Identifier(options.sourceAccessorName), t.StringLiteral(String(name ?? ''))
     ]);
     if (path.isArrowFunctionExpression()) {

@@ -166,6 +166,13 @@ const tempLivelyClassHolderVar = '__lively_classholder__';
 const anonymousDefaultClassName = '__default_class_0__';
 
 /**
+ * The property of a class node that a compiler for debugging sets to the expression of the binding cells of the
+ * variables around the class that its methods use, or to null when the debugger cannot reach one of them. The
+ * transform passes it to `initializeClass`, which records the methods where the class is defined.
+ */
+export const classDebugBindings = Symbol('lively-class-debug-bindings');
+
+/**
  * Whether the function that defines a class named `name` binds that name to the class,
  * as the body of a native class does. The function's own variables keep their meaning.
  * @param { string } name
@@ -384,7 +391,8 @@ function replaceClass (node, state, options) {
   let superClassReferencedAs;
   let superClassRef;
 
-  if (superClass && options.currentModuleAccessor) {
+  // A class defined in a function, on each call, follows no top-level superclass binding of its module.
+  if (superClass && options.currentModuleAccessor && state.classHolder === options.classHolder) {
     if (options.classHolder === superClass.object) {
       superClassRef = superClass;
       superClassReferencedAs = superClass.property.name;
@@ -450,7 +458,8 @@ function replaceClass (node, state, options) {
             instanceProps, classProps,
             useClassHolder ? n.id(tempLivelyClassHolderVar) : n.id('null'),
             options.currentModuleAccessor || n.id('undefined'),
-            locNode]
+            locNode,
+            ...node[classDebugBindings] ? [node[classDebugBindings]] : []]
         ), statics, options))])];
 
   // An arrow function, so that computed keys see the `this` and `arguments` around the class.
@@ -610,9 +619,12 @@ export function classToFunctionTransformBabel (path, state, options) {
 
   function handleFunctionDefinition (path, state) {
     const { nodes: n } = options;
-    const { classHolder, currentMethodStack, currentMethod } = state;
+    const { classHolderStack, currentMethodStack, currentMethod } = state;
     currentMethodStack.push(path.isObjectMethod() && !currentMethod?.[propertiesGetterSymbol] ? null : path.node[methodKindSymbol] ? path.node : currentMethod);
     state.currentMethod = arr.last(currentMethodStack);
+    // A class in a function is defined anew on each call, in a class holder of its own.
+    classHolderStack.push(n.objectLiteral([]));
+    state.classHolder = arr.last(classHolderStack);
   }
 
   function handleClass (path, state) {
@@ -624,10 +636,11 @@ export function classToFunctionTransformBabel (path, state, options) {
     delete options.useClassHolder;
   }
 
-  const currentMethodStack = [];
+  const toplevelClassHolder = options.classHolder || options.nodes.objectLiteral([]);
   Object.assign(state, {
-    classHolder: options.classHolder || options.nodes.objectLiteral([]),
-    currentMethodStack
+    classHolder: toplevelClassHolder,
+    classHolderStack: [],
+    currentMethodStack: []
   });
 
   path.traverse({
@@ -636,6 +649,8 @@ export function classToFunctionTransformBabel (path, state, options) {
       exit (path, state) {
         state.currentMethodStack.pop();
         state.currentMethod = arr.last(state.currentMethodStack);
+        state.classHolderStack.pop();
+        state.classHolder = arr.last(state.classHolderStack) || toplevelClassHolder;
       }
     },
 

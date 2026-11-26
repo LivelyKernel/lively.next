@@ -11,6 +11,7 @@ import { objectSpreadTransform } from 'lively.source-transform';
 import lint from 'lively.ide/js/linter.js';
 import { livelyPreTranspile, livelyPostTranspile } from '../babel/plugin.js';
 import { classToFunctionTransformBabel } from 'lively.classes/class-to-function-transform.js';
+import { initializeClass } from 'lively.classes/runtime.js';
 
 function _testVarTfm (descr, options, code, expected, only) {
   // options = 'var y, z = foo + bar; baz.foo(z, 3)';
@@ -835,6 +836,26 @@ export { x, y };`);
                                                        '    return "Foo";\n' +
                                                        '  }\n' +
                                                        '}]', '_rec', 'undefined', 'undefined', 0, 12)}, _rec, {\n  start: 0,\n  end: 12\n});`);
+
+  // A module defines a class in a function that calls of the function create, each with its own value of `k`.
+  it('defines a class of a function on each call in a class holder of its own', () => {
+    const { code } = babel.transform('class Top {} function make(k) { class Inner extends Top { m() { return k; } } return new Inner(); }', {
+      plugins: [[livelyPreTranspile, {
+        recordGlobals: true, varRecorderName: '_rec', topLevelVarRecorder: t.Identifier('_rec'), ...opts, currentModuleAccessor: t.Identifier('_module')
+      }]]
+    });
+    const _rec = {}, defined = [], subscriptions = new Set();
+    const _module = {
+      package () {},
+      subscribeToToplevelDefinitionChanges (observer) { subscriptions.add(observer); return observer; },
+      unsubscribeFromToplevelDefinitionChanges (observer) { subscriptions.delete(observer); }
+    };
+    new Function('_rec', '_define', '_createOrExtendClass', '_module', code)(
+      _rec, (name, kind, value) => { defined.push(name); return value; }, initializeClass, _module);
+    const [first, second] = [_rec.make(1), _rec.make(2)];
+    expect([first.m(), second.m(), first.constructor === second.constructor, first instanceof _rec.Top]).deep.equals([1, 2, false, true]);
+    expect([defined, Object.hasOwn(_rec, 'Inner'), subscriptions.size], 'the class is no module definition').deep.equals([['make', 'Top'], false, 0]);
+  });
 
   testVarTfm('wraps function decls', opts, 'function bar() {}',
     'function bar() {\n}\n_rec.bar = _define("bar", "function", bar, _rec);\nbar;');

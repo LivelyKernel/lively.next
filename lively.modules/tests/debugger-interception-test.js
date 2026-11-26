@@ -119,7 +119,7 @@ describe('module debugger interception', function () {
     ['computed method keys', 'import { sym, name } from "./keys.js"; export class A { [sym]() { return 1; } static [name]() { return 2; } }',
       ({A}) => [typeof A.prototype[Symbol.for('lively-test-key')], Object.hasOwn(A.prototype, 'sym'), A.dyn(), A.name], ['function', false, 2, 'A'], 1],
     ['computed generator keys of a block-scoped variable', 'export let A; { const s = Symbol.iterator; A = class { *[s]() { yield 1; } }; }',
-      ({A}) => [...new A()], [1]],
+      ({A}) => [...new A()], [1], 1],
     // The function with the class runs natively and warns; the class warns about its methods with computed keys.
     ['computed keys of the this and arguments around a class', 'export function make() { class Inner {' +
       ' [this.key]() { return 2; } [arguments[0]]() { return 3; } static [this.key + 2] = 4; } return [new Inner().dyn(), new Inner().arg(), Inner.dyn2]; }',
@@ -600,6 +600,41 @@ describe('module debugger interception', function () {
       expect([new exports.A().set(2), exports.count, exports.o.set(3), exports.count]).deep.equals([2, 2, 30, 30]);
       await expectStop(new exports.A().add(true), 31);
       expect([exports.count, warnings.length]).deep.equals([31, 0]);
+    }],
+    // Each call of a function, an arrow function or a method defines its class anew, with the variables of the call.
+    ['keeps the variables around classes defined in functions, arrow functions and methods, and stops in them',
+      'export function make(k) { class I { m(p) { if (p) debugger; return k + I.name; } } return new I(); }' +
+      ' export const arrow = k => { const J = class { m(p) { if (p) debugger; return k; } }; return new J(); };' +
+      ' export class O { n(k) { class N { m(p) { if (p) debugger; return k; } } return new N(); } }' + stop,
+    async ({make, arrow, O}) => {
+      expect([make(1).m(), make(2).m(), arrow(3).m(), new O().n(4).m(), make(1).constructor === make(1).constructor,
+        Object.hasOwn(module(S, id).recorder, 'I')]).deep.equals(['1I', '2I', 3, 4, false, false]);
+      const definitionWarnings = warnings.length;
+      for (let i = 0; i < 5; i++) for (const instance of [make(i), arrow(i), new O().n(i)]) instance.m();
+      expect(warnings.length, 'a class defined on each call warns once').equals(definitionWarnings);
+      await expectStop(make(5).m(true), '5I');
+      await expectStop(arrow(6).m(true), 6);
+      await expectStop(new O().n(7).m(true), 7);
+    }],
+    // A module compiled without debugging has no cells of the variables of blocks and functions.
+    ['records the classes of a module after the module toggle whose methods use only module variables',
+      'export function make(k) { class I { m() { return k; } } return new I(); }' +
+      ' export let A; { let z = 7; A = class { m() { return z; } }; } export class B { m(p) { if (p) debugger; return 2; } }',
+    async ({make, A, B}) => {
+      await module(S, id).setDebuggingEnabled(true);
+      const intercepted = func => !!func[Symbol.for('lively-debug-interception')];
+      expect([make(1).m(), new A().m(), intercepted(A.prototype.m), intercepted(B.prototype.m), stops.length]).deep.equals([1, 7, false, true, 0]);
+      expect(warnings.map(([message]) => message)).deep.equals([`[lively.modules] The class <anonymous> in ${id} uses variables of a block` +
+        ' or a function around it; it runs without debugger interception until the module is reloaded']);
+      await expectStop(new B().m(true), 2);
+    }, {automatic: false}],
+    ['stops in class expressions as in class declarations',
+      'export const B = class { m(p) { if (p) debugger; return 2; } }; export default (class { m(p) { if (p) debugger; return 3; } });' +
+      ' export const D = (() => class { m(p) { if (p) debugger; return 4; } })(); export let E; { E = class { m(p) { if (p) debugger; return 5; } }; }',
+    async exports => {
+      const classes = [exports.B, exports.default, exports.D, exports.E];
+      expect([...classes.map(Class => new Class().m()), stops.length]).deep.equals([2, 3, 4, 5, 0]);
+      for (const [i, Class] of classes.entries()) await expectStop(new Class().m(true), i + 2);
     }],
     ['preserves native constructor targets and runtime errors after compilation fails',
       'export const failure = new Error("expected failure"); export function Task(value) { class Local { value() { return 1; } }' +
