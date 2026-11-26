@@ -161,7 +161,7 @@ function installGetterSetterDescriptor (klass, descr) {
   Object.defineProperty(klass, descr.key, descr);
 }
 
-function installMethods (klass, instanceMethods, classMethods) {
+function installMethods (klass, instanceMethods, classMethods, removesUndeclaredClassProperties = true) {
   // install methods from two lists (static + instance) of {key, value} or
   // {key, get/set} descriptors
 
@@ -221,6 +221,7 @@ function installMethods (klass, instanceMethods, classMethods) {
     if (!instanceMethodsInClass.includes(name)) delete klass.prototype[name];
   }
 
+  if (!removesUndeclaredClassProperties) return;
   let classMethodsInClass = classMethods.map(m => m.key)
     .concat(['length', 'name', 'prototype', 'arguments', 'caller']);
   let classAttributes = Object.getOwnPropertyNames(klass);
@@ -305,7 +306,8 @@ export function initializeClass (
             myMeta.lastSuperclassChange = superMeta.lastChange;
           }
           setSuperclass(klass, val);
-          installMethods(klass, instanceMethods, classMethods);
+          // Static fields, assigned after the class methods are installed, are kept.
+          installMethods(klass, instanceMethods, classMethods, false);
           prepareClassForManagedPropertiesAfterCreation(klass);
         });
     }

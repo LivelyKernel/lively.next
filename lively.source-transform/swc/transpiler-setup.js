@@ -193,7 +193,19 @@ export async function setupSwcTranspiler (System) {
   // Expose for benchmarking (both translators in same context)
   try { window.__babelTranslate = babelTranslate; } catch(e) {}
 
-  function swcTranslate (load, opts) {
+  // Babel compiles the modules that a debugger statement intercepts. A module that Babel cannot compile for
+  // debugging, but SWC compiles, runs without debugger interception.
+  async function swcTranslate (load, opts) {
+    try { return await translate.call(this, load, opts); } catch (error) {
+      const module = load.metadata?.module;
+      if (!module?._automaticDebugging || module._debuggingEnabled !== undefined) throw error;
+      module._automaticDebugging = false;
+      console.warn(`[lively.swc] ${load.name} could not be compiled for debugging; it runs without debugger interception`, error);
+      return translate.call(this, load, opts);
+    }
+  }
+
+  function translate (load, opts) {
     const shortName = (load.name || '').replace('http://localhost:9011/', '').replace('esm://ga.jspm.io/', 'esm:');
 
     if (opts?.esmLoad || opts?.depNames) {

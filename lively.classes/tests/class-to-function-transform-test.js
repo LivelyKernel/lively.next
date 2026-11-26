@@ -64,6 +64,10 @@ describe('class transform', () => {
       ` class Child extends Base { ${fields(3)} } var factory = {make() { return class extends Base { ${fields(3)} }; },` +
       ` get Child() { return class extends Base { ${fields(4)} }; }}; [new Child(), new (factory.make())(), new factory.Child()]` +
       '.map(object => [object.valueFromSuper, object.inherited, object.callback()]);', [[3, 6, 4], [3, 6, 4], [4, 8, 5]]],
+    ['lowers private members to underscore properties and initializes static fields on the class',
+      'class Base { static base() { return 1; } } class A extends Base { #x = 2; static #s = 3; static y = A.#s + 1;' +
+      ' static z = this.y + super.base(); get #g() { return this.#x; } #m() { return this.#g; } m() { return this.#m(); } }' +
+      ' [new A().m(), A.y, A.z, Object.hasOwn(new A(), "y")];', [2, 4, 5, false]],
     ['binds classes named like the variables of their definition function',
       'class superclass { m() { return new superclass().constructor === superclass; } }' +
       ' class __lively_class__ { m() { return 2; } } [new superclass().m(), new __lively_class__().m()];', [true, 2]]

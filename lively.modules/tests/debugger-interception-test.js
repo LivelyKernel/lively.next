@@ -94,6 +94,57 @@ describe('module debugger interception', function () {
     await expectStop(task(true), 3);
   });
 
+  // Each module declares classes with `shape` and a debugger statement, so that it is compiled for debugging.
+  for (const [shape, source, read, expected] of [
+    ['private fields', 'export class A { #x = 2; get() { return this.#x; } }', ({A}) => new A().get(), 2],
+    ['private accessors', 'export class A { #v = 1; get #x() { return this.#v + 4; } set #x(value) { this.#v = value; }' +
+      ' read() { this.#x = 2; return this.#x; } }', ({A}) => new A().read(), 6],
+    ['private methods', 'export class A { m() { return this.#m() + 1; } #m() { return 1; } }', ({A}) => new A().m(), 2],
+    ['private static members', 'export class A { static #x = 2; static #twice() { return A.#x * 2; } static get() { return A.#twice(); } }',
+      ({A}) => A.get(), 4],
+    ['private brand checks', 'export class A { #x = 2; static has(o) { return #x in o; } }', ({A}) => [A.has(new A()), A.has({})], [true, false]],
+    ['anonymous default classes', 'export default class { m() { return 1; } }', exports => new exports.default().m(), 1],
+    ['static fields and blocks', 'class Base { static base() { return 1; } } export class A extends Base { static x = 3;' +
+      ' static y = this.x + 1; static { A.z = this.y * 2 + super.base(); } }', ({A}) => [A.x, A.y, A.z, Object.hasOwn(new A(), 'x')],
+    [3, 4, 9, false]],
+    ['computed accessor keys', 'const key = Symbol.for("lively-test-key"); export class A { get [key]() { return 5; } }',
+      ({A}) => new A()[Symbol.for('lively-test-key')], 5]
+  ]) {
+    it(`compiles ${shape} of a module with a debugger statement`, async () => {
+      const exports = await load(source + stop);
+      expect([read(exports), module(S, id).debuggingEnabled, warnings.length]).deep.equals([expected, true, 0]);
+    });
+  }
+
+  it('keeps the static fields of a class compiled for debugging when the module of its superclass changes', async () => {
+    const base = dir + 'base.js';
+    await load('export class Base { value() { return 1; } }', {name: base});
+    const {A} = await load('import { Base } from "./base.js"; export class A extends Base { static x = 3; }' + stop);
+    await module(S, base).changeSource('export class Base { value() { return 2; } }', {doSave: false});
+    expect([A.x, new A().value()]).deep.equals([3, 2]);
+  });
+
+  it('compiles private fields of an edit after the module toggle', async () => {
+    const {A} = await load('export class A { #x = 2; get() { return this.#x; } }'), mod = module(S, id);
+    await mod.setDebuggingEnabled(true);
+    await mod.changeSource('export class A { #x = 2; get() { return this.#x * 5; } }', {doSave: false});
+    expect([new A().get(), S.get(id).A === A, warnings.length]).deep.equals([10, true, 0]);
+  });
+
+  it('compiles a module with a debugger statement natively, with one warning, when compiling it for debugging fails', async function () {
+    // Babel compiles modules for debugging; this preset rejects the module, which SWC compiles.
+    if (System.transpiler !== 'lively.transpiler.swc') this.skip();
+    const options = S.babelOptions, rejected = 'compiledByBabel';
+    const reject = {plugins: [() => ({visitor: {Identifier (path) { if (path.node.name === rejected) throw path.buildCodeFrameError('rejected'); }}})]};
+    // The Babel compilation of the SWC loader reads the options of the default loader.
+    S.babelOptions = System.babelOptions = {...options, presets: [...options.presets, reject]};
+    try {
+      const {task} = await load(`const ${rejected} = 3; export function task(pause) { if (pause) debugger; return ${rejected}; }`);
+      expect([task(true), stops.length, module(S, id).debuggingEnabled, warnings.length]).deep.equals([3, 0, false, 1]);
+      expect(warnings[0][0]).includes(id);
+    } finally { S.babelOptions = System.babelOptions = options; }
+  });
+
   it('keeps Mocha suite registration native when fixtures contain debugger statements', async () => {
     const file = resource('local://debugger-harness/test.js'), mod = module(System, file.url), automatic = System.debuggerInterception;
     await file.write("import { expect } from 'mocha-es6'; describe('fixture', function () { const { value } = {value: 3};" +

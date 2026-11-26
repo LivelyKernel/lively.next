@@ -58,14 +58,47 @@ function ensureIdentifier (name) {
     .replace(trailingIdRe, '_');
 }
 
+/**
+ * The property that stands for the private name `key` (`#x` of acorn or Babel): `_x`, as the SWC class transform
+ * lowers private names. Answers undefined for other keys.
+ */
+function privateKeyName (key) {
+  if (key.type === 'PrivateIdentifier') return '_' + key.name;
+  if (key.type === 'PrivateName') return '_' + key.id.name;
+}
+
+/** The member expression `this.<key>` of the class field `field`. */
+function fieldTarget ({ key, computed }, options) {
+  const { member, id, literal } = options.nodes;
+  const name = privateKeyName(key) || (!computed && key.type === 'Identifier' && key.name);
+  if (name) return member(id('this'), id(name));
+  return member(id('this'), computed ? key : literal(key.value), true);
+}
+
 function classFieldsInitialization (nodes, options) {
-  const { assign, member, id, exprStmt } = options.nodes;
-  return nodes.map(({ key, value }) => {
-    let name = key.name;
-    if (key.type === 'PrivateIdentifier') name = '_' + name;
-    if (key.type === 'PrivateName') name = '_' + key.id.name;
-    return exprStmt(assign('=', member(id('this'), id(name)), value === null ? id('null') : value));
-  });
+  const { assign, id, exprStmt } = options.nodes;
+  return nodes.map(field => exprStmt(assign('=', fieldTarget(field, options), field.value === null ? id('null') : field.value)));
+}
+
+/**
+ * A function that initializes the static fields and runs the static blocks of a class, in their order of definition,
+ * with the class as `this`. It answers the class.
+ */
+function staticInitialization (elements, options) {
+  const { assign, id, exprStmt, funcCall, arrowFuncExpr, block, funcExpr, returnStmt } = options.nodes;
+  const statements = elements.map(element => element.type === 'StaticBlock'
+    ? exprStmt(funcCall(arrowFuncExpr([], block(element.body)), []))
+    : exprStmt(assign('=', fieldTarget(element, options), element.value ?? id('undefined'))));
+  const initializer = funcExpr(null, [], block([...statements, returnStmt(id('this'))]));
+  initializer[methodKindSymbol] = 'static';
+  return initializer;
+}
+
+/** Answers `classInitialization`, followed by the static initialization of `elements` if there are any. */
+function withStaticInitialization (classInitialization, elements, options) {
+  if (!elements.length) return classInitialization;
+  const { funcCall, member, id } = options.nodes;
+  return funcCall(member(staticInitialization(elements, options), id('call')), [classInitialization]);
 }
 
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -114,6 +147,8 @@ const methodKindSymbol = Symbol();
 const propertiesGetterSymbol = Symbol();
 const tempLivelyClassVar = '__lively_class__';
 const tempLivelyClassHolderVar = '__lively_classholder__';
+// The name of an anonymous default-exported class, as the SWC class transform names it.
+const anonymousDefaultClassName = '__default_class_0__';
 
 /**
  * Whether the function that defines a class named `name` binds that name to the class,
@@ -251,13 +286,18 @@ function replaceClass (node, state, options) {
   let loc = { start, end, ...node['x-lively-object-meta'] || {} };
   const validMemberIdentifiers = ['Literal', 'StringLiteral', 'Identifier', 'PrivateIdentifier', 'PrivateName', 'MemberExpression', 'CallExpression'];
 
-  let { inst, clazz, fields } = body.reduce((props, propNode) => {
-    let decl; let { key, kind, value, static: classSide, type } = propNode;
+  let { inst, clazz, fields, statics } = body.reduce((props, propNode) => {
+    if (propNode.type === 'StaticBlock') {
+      props.statics.push(propNode);
+      return props;
+    }
+    let decl; let { key, kind, value, static: classSide, type, computed } = propNode;
     if (!value) value = propNode;
 
     if (!validMemberIdentifiers.includes(key.type)) {
       console.warn(`Unexpected key in classToFunctionTransform! ${JSON.stringify(key)} -> ${stringify(propNode)}`);
     }
+    const privateName = privateKeyName(key);
 
     // all of the cases below may contain code blocks, that potentially reference private identifiers
     // which we translate to underscore vars. These need to be transformed as well.
@@ -267,7 +307,7 @@ function replaceClass (node, state, options) {
       // outer functions / vars, something that is totally not apparent for a user
       // of the class syntax. That's the reason for making it a little cryptic
       const isMemberExpr = key.type === 'MemberExpression';
-      let methodName = key.name || key.value || Path('property.name').get(key);
+      let methodName = privateName || key.name || key.value || Path('property.name').get(key);
       let methodId;
       if (isMemberExpr) {
         methodId = n.id(className + '_' + stringify(key.property).replaceAll('.', '_') + '_');
@@ -281,7 +321,7 @@ function replaceClass (node, state, options) {
       decl = n.objectLiteral(props);
     } else if (kind === 'get' || kind === 'set') {
       decl = n.objectLiteral([
-        n.property('init', n.id('key'), n.literal(key.name || key.value || Path('property.name').get(key))),
+        n.property('init', n.id('key'), computed ? key : n.literal(privateName ?? key.name ?? key.value)),
         n.property('init', n.id(kind), (value = n.funcExpr(n.id(kind), value.params, value.body, value.generator, value.async), value[methodKindSymbol] = classSide ? 'static' : 'proto', value))]);
     } else if (kind === 'constructor') {
       let props = [
@@ -295,7 +335,7 @@ function replaceClass (node, state, options) {
       decl = n.objectLiteral(props);
     } else if (['PropertyDefinition', 'ClassPrivateProperty', 'ClassProperty'].includes(type)) {
       // collect these for class field initializiation
-      props.fields.push(propNode);
+      (classSide ? props.statics : props.fields).push(propNode);
     } else {
       console.warn(`[lively.classes] classToFunctionTransform encountered unknown class property with kind ${kind}, ignoring it, ${JSON.stringify(propNode)} -> ${stringify(propNode)}`);
     }
@@ -307,6 +347,7 @@ function replaceClass (node, state, options) {
   }, {
     inst: [],
     fields: [],
+    statics: [],
     clazz: addClassNameGetter
       ? [
           // explicitly add in a static property to ensure the class name is accessible also in google closure env
@@ -379,7 +420,7 @@ function replaceClass (node, state, options) {
           n.funcCall(n.member(n.id('Object'), n.id('isFrozen')), [n.member(n.id(tempLivelyClassVar), n.id('prototype'))])),
         n.block([n.returnStmt(n.id(tempLivelyClassVar))]),
       null),
-      n.returnStmt(
+      n.returnStmt(withStaticInitialization(
         n.funcCall(
           options.functionNode,
           [n.id(tempLivelyClassVar),
@@ -388,7 +429,7 @@ function replaceClass (node, state, options) {
             useClassHolder ? n.id(tempLivelyClassHolderVar) : n.id('null'),
             options.currentModuleAccessor || n.id('undefined'),
             locNode]
-        ))])];
+        ), statics, options))])];
 
   if (type === 'ClassExpression') return n.funcCall(n.arrowFuncExpr(...funcParts), [superClassSpec]);
 
@@ -412,7 +453,19 @@ function replaceClass (node, state, options) {
 }
 
 function replacePrivateIdentifier (node, options) {
-  return options.nodes.id('_' + node.name);
+  return options.nodes.id(privateKeyName(node));
+}
+
+/** `#x in object` tests for the property of the private name: `"_x" in object`. */
+function isPrivateBrandCheck (node) {
+  return node.type === 'BinaryExpression' && node.operator === 'in' && !!privateKeyName(node.left);
+}
+
+/** `export default class {}` declares a class named like the SWC class transform names it. */
+function nameAnonymousDefaultClass (node, options) {
+  const { declaration } = node;
+  if (declaration?.type !== 'ClassDeclaration' || declaration.id) return node;
+  return { ...node, declaration: { ...declaration, id: options.nodes.id(anonymousDefaultClassName) } };
 }
 
 /**
@@ -439,6 +492,8 @@ class ClassReplaceVisitor extends Visitor {
       };
     }
 
+    if (node.type === 'ExportDefaultDeclaration') node = nameAnonymousDefaultClass(node, state.options);
+
     if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') {
       if (node._skipClassHolder) state.options.useClassHolder = false;
       node = replaceClass(node, state, state.options);
@@ -452,6 +507,8 @@ class ClassReplaceVisitor extends Visitor {
     if (node.type === 'AssignmentExpression' && (node.right?.type === 'ClassExpression' || node.right?.type === 'ClassDeclaration')) {
       node.right._skipClassHolder = true;
     }
+
+    if (isPrivateBrandCheck(node)) node = { ...node, left: state.options.nodes.literal(privateKeyName(node.left)) };
 
     if (node.type === 'PrivateIdentifier') node = replacePrivateIdentifier(node, state.options);
 
@@ -541,7 +598,9 @@ export function classToFunctionTransformBabel (path, state, options) {
     },
 
     PrivateName (path, state) {
-      path.replaceWith(replacePrivateIdentifier(path.node, options));
+      path.replaceWith(isPrivateBrandCheck(path.parent) && path.key === 'left'
+        ? options.nodes.literal(privateKeyName(path.node))
+        : replacePrivateIdentifier(path.node, options));
       path.skip();
     },
 
@@ -568,7 +627,7 @@ export function classToFunctionTransformBabel (path, state, options) {
     },
 
     ExportDefaultDeclaration (path, state) {
-      const { node } = path;
+      const node = nameAnonymousDefaultClass(path.node, options);
       const { nodes: n } = options;
       if (node.declaration.type === 'ClassDeclaration') {
         path.insertAfter([replaceClass(node.declaration, state, options), n.exportDefaultDecl(node.declaration.id)]);
