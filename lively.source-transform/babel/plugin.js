@@ -1024,10 +1024,11 @@ function captureRuntimeClosures(program, options) {
       let usesSuper = false;
       property.traverse({Super() { usesSuper = true; }});
       if (usesSuper || !capturedBindings(property)) continue;
-      const method = property.node;
+      const method = property.node, name = method.computed ? '' : method.key.name || method.key.value;
+      if (!options.module.debugsObjectMethod(name, program.hub.getCode(), method.start, method.end)) continue;
       const func = t.FunctionExpression(null, method.params, method.body, method.generator, method.async);
       func.start = method.start; func.end = method.end;
-      func.extra = {...method.extra, livelyDebugMethod: true, livelyDebugName: method.computed ? '' : method.key.name || method.key.value};
+      func.extra = {...method.extra, livelyDebugMethod: true, livelyDebugName: name};
       if (method.kind === 'method') property.replaceWith(t.ObjectProperty(method.key, func, method.computed));
       else {
         let key = method.computed ? null : t.StringLiteral(String(method.key.name || method.key.value));

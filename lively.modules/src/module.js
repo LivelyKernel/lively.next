@@ -105,15 +105,75 @@ function methodKey (key) {
   return privateKeyName(key) ?? key.name ?? key.value;
 }
 
+/** The child nodes of the syntax node `node`. */
+function childNodes (node) {
+  return Object.values(node).flatMap(value => Array.isArray(value) ? value : [value]).filter(child => typeof child?.type === 'string');
+}
+
 /** The class expression or declaration in `ast` that no other class of `ast` contains. */
 function outermostClass (ast) {
   const nodes = [ast];
   for (const node of nodes) {
     if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') return node;
-    for (const value of Object.values(node)) {
-      for (const child of Array.isArray(value) ? value : [value]) if (typeof child?.type === 'string') nodes.push(child);
-    }
+    nodes.push(...childNodes(node));
   }
+}
+
+// The syntax test of the debugger, loaded with it by ensureModuleDebugger.
+let unsupportedDebuggerSyntax;
+
+/**
+ * The first construct of the method function `node`, parsed from its module source, that the debugger cannot run,
+ * or undefined. The class system lowers `super` and private names, which the debugger then runs.
+ */
+function unsupportedMethodSyntax (node) {
+  if (!unsupportedDebuggerSyntax) return undefined;
+  const lowered = structuredClone(node);
+  for (const nodes = [lowered]; nodes.length;) {
+    const child = nodes.pop();
+    if (child.type === 'Super') child.type = 'ThisExpression';
+    if (child.type === 'PrivateIdentifier') child.type = 'Identifier';
+    nodes.push(...childNodes(child));
+  }
+  return unsupportedDebuggerSyntax(lowered);
+}
+
+const resolvedCompilerReferences = new Map();
+/**
+ * The compiled function `source` of `module`, in which the references to the variables of the compiled module code
+ * that hold its recorder and its source reach them through the module in the recorder, as in the definitions that
+ * assign module variables: the debugger resolves the recorder only as the object of a named member, such as
+ * `__lvVarRecorder.x`. The source is read as the `moduleSource` of the location of a definition; the closures that
+ * the compiled code records name it for the debugger, which reads these records.
+ */
+function compilerReferencesResolved (source, { recorderName, sourceAccessorName }) {
+  const names = [regExpEscape(recorderName) + '(?!\\s*\\.)', ...sourceAccessorName ? ['moduleSource:\\s*' + regExpEscape(sourceAccessorName)] : []];
+  if (!new RegExp(names.join('|')).test(source)) return source;
+  const key = recorderName + ' ' + sourceAccessorName + ' ' + source;
+  if (resolvedCompilerReferences.has(key)) return resolvedCompilerReferences.get(key);
+  const identifier = name => ({ type: 'Identifier', name });
+  const member = (object, property) => ({ type: 'MemberExpression', computed: false, object, property: identifier(property) });
+  const module = () => member(identifier(recorderName), '__currentLivelyModule');
+  const named = (node, key) => !node.computed && (node.type === 'MemberExpression' || key === 'key');
+  const ast = parseFunction(source);
+  for (const nodes = [ast]; nodes.length;) {
+    const node = nodes.pop();
+    for (const [key, value] of Object.entries(node)) {
+      const children = Array.isArray(value) ? value : [value];
+      children.forEach((child, i) => {
+        if (child?.type !== 'Identifier' || named(node, key)) return;
+        const resolved = child.name === recorderName ? member(module(), 'recorder')
+          : child.name === sourceAccessorName && node.type === 'Property' && node.key.name === 'moduleSource' ? member(module(), '_source') : undefined;
+        if (!resolved) return;
+        if (Array.isArray(value)) value[i] = resolved; else node[key] = resolved;
+      });
+    }
+    nodes.push(...childNodes(node));
+  }
+  const resolved = escodegen.generate(ast);
+  if (resolvedCompilerReferences.size > 256) resolvedCompilerReferences.delete(resolvedCompilerReferences.keys().next().value);
+  resolvedCompilerReferences.set(key, resolved);
+  return resolved;
 }
 
 // ModuleInterface is primarily used to provide an API that integrates the System
@@ -727,8 +787,9 @@ class ModuleInterface {
   set embedOriginalCode (enabled) { this._embedOriginalCode = enabled; }
 
   async ensureModuleDebugger () {
-    if (this.System.get('@lively-env').moduleDebugger) return;
     // Import in the implementation loader, not the module currently translating.
+    unsupportedDebuggerSyntax ||= (await import('../../lively.context/lib/rewriter.js')).unsupportedSyntax;
+    if (this.System.get('@lively-env').moduleDebugger) return;
     const { installModuleDebugger } = await import('../../lively.context/lib/module-debugger.js');
     installModuleDebugger(this.System);
   }
@@ -789,8 +850,9 @@ class ModuleInterface {
   /**
    * Reads the methods of `klass` from its declaration in the module source and answers
    * functions that record each method for debugging. A class whose source cannot be read,
-   * a method with a computed key, and a method whose property cannot be redefined, such as
-   * the methods of a frozen prototype, run without debugger interception and warn.
+   * a method with a computed key, a method with syntax that the debugger cannot run, and a
+   * method whose property cannot be redefined, such as the methods of a frozen prototype, run
+   * without debugger interception and warn.
    */
   debugClassChanges (klass, meta) {
     if (!meta?.moduleSource) return [];
@@ -816,7 +878,14 @@ class ModuleInterface {
       const kind = method.kind === 'get' || method.kind === 'set' ? method.kind : 'value';
       const func = descriptor[kind];
       if (typeof func !== 'function') continue;
-      let functionSource = func.toString();
+      // A method that only the transpiler reads, such as one with JSX, is compiled from its compiled source.
+      const unsupported = method.type === 'MethodDefinition' && unsupportedMethodSyntax(method.value);
+      if (unsupported) {
+        console.warn(`Could not enable Lively debugger for ${String(key)} in ${this.id}; running natively`,
+          new Error(`The Lively debugger cannot run ${unsupported} syntax`));
+        continue;
+      }
+      let functionSource = compilerReferencesResolved(func.toString(), this);
       const cells = {__lively_class__: declaringClassCell(klass)};
       // The class system already lowers super to a declaring-class parameter.
       // Keep that implementation, supplying the class through its binding map.
@@ -848,6 +917,22 @@ class ModuleInterface {
     return changes;
   }
 
+  /**
+   * Whether the debugger runs the object method `name` that `moduleSource` writes at `start`…`end`. A method with
+   * syntax that the debugger cannot run, see unsupportedMethodSyntax, runs natively and warns. A method that
+   * only the transpiler reads, such as one with JSX, is compiled from its compiled source.
+   */
+  debugsObjectMethod (name, moduleSource, start, end) {
+    let method;
+    try { [method] = parse('({' + moduleSource.slice(start, end) + '})').body[0].expression.properties; } catch (error) { return true; }
+    const unsupported = unsupportedMethodSyntax(method.value);
+    if (unsupported) {
+      console.warn(`Could not enable Lively debugger for ${name || '<anonymous>'} in ${this.id}; running natively`,
+        new Error(`The Lively debugger cannot run ${unsupported} syntax`));
+    }
+    return !unsupported;
+  }
+
   debugPropertyKey(value) { return Reflect.ownKeys({[value]: null})[0]; }
 
   recordDebugAccessors(object, accessors) {
@@ -862,7 +947,8 @@ class ModuleInterface {
   }
 
   recordDebugMethod(...args) {
-    Object.defineProperty(args[0], Symbol.for('lively-debug-function-source'), {value: args[0].toString(), configurable: true});
+    const source = compilerReferencesResolved(args[0].toString(), this);
+    Object.defineProperty(args[0], Symbol.for('lively-debug-function-source'), {value: source, configurable: true});
     return this.recordDebugClosure(...args);
   }
 

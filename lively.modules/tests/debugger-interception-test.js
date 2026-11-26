@@ -576,7 +576,31 @@ describe('module debugger interception', function () {
     ['runs object methods returning a class natively',
       'export const task = {make() { return class Local { value() { return 5; } }; }};' + stop,
       ({task}) => expect([new (task.make())().value(), new (task.make())().value(), warnings.length,
-        warnings[0][0].includes('Local') && warnings[0][0].includes(id)]).deep.equals([5, 5, 1, true])],
+        warnings[0][0].includes('make') && warnings[0][0].includes(id)]).deep.equals([5, 5, 1, true])],
+    // As functions with such syntax, class and object methods with dynamic imports, import.meta or classes run natively.
+    ['runs class and object methods natively, with one warning each, whose source has syntax that the debugger cannot run',
+      'export class A { async load() { return (await import("./dep.js")).x; } meta() { return import.meta.url.split("/").pop(); }' +
+      ' nested() { class B { n() { return 1; } } return new B().n(); } plain(p) { if (p) debugger; return 3; } }' +
+      ' export const o = {async load() { return (await import("./dep.js")).x; }, nested() { const B = class { n() { return 2; } }; return new B().n(); }};',
+    async ({A, o}) => {
+      await resource(dir + 'dep.js').write('export const x = "dependency";');
+      const a = new A();
+      expect([await a.load(), a.meta(), a.nested(), await o.load(), o.nested(), stops.length]).deep.equals(['dependency', 'task.js', 1, 'dependency', 2, 0]);
+      expect(warnings.map(([message, error]) => [message.match(/debugger for (\w+) in/)?.[1], error?.message]).sort()).deep.equals([
+        ['load', 'The Lively debugger cannot run ImportExpression syntax'], ['load', 'The Lively debugger cannot run ImportExpression syntax'],
+        ['meta', 'The Lively debugger cannot run import.meta syntax'], ['nested', 'The Lively debugger cannot run ClassDeclaration syntax'],
+        ['nested', 'The Lively debugger cannot run ClassExpression syntax']]);
+      await expectStop(a.plain(true), 3);
+    }],
+    // The compiled code of an assignment to a module variable defines it through the recorder of the module.
+    ['assigns module variables and their exports in class and object methods',
+      'export let count = 0; export class A { set(value) { count = value; return count; } add(p) { if (p) debugger; count = count + 1; return count; } }' +
+      ' export const o = {set(value) { count = value * 10; return count; }};',
+    async exports => {
+      expect([new exports.A().set(2), exports.count, exports.o.set(3), exports.count]).deep.equals([2, 2, 30, 30]);
+      await expectStop(new exports.A().add(true), 31);
+      expect([exports.count, warnings.length]).deep.equals([31, 0]);
+    }],
     ['preserves native constructor targets and runtime errors after compilation fails',
       'export const failure = new Error("expected failure"); export function Task(value) { class Local { value() { return 1; } }' +
       ' this.value = value; this.target = new.target; this.local = Local; }' +
