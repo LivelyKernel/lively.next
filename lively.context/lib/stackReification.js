@@ -37,6 +37,9 @@ export function interceptionRunsNatively(func) { return runsNatively(runtimeAst(
 // of further modules in a chunk `__varRecorder__$1`, `__varRecorder__$2`, ...
 const recorderName = /^(__lvVarRecorder|__varRecorder__(\$\d+)?)$/;
 
+/** Whether `name` is the name of a module recorder in compiled module code. */
+export function isRecorderName(name) { return recorderName.test(name); }
+
 function removeToplevelRecorderRefs(ast) {
     return ReplaceVisitor.run(removeRuntimeClosureAnnotations(ast), node => {
         if (!node) return node;

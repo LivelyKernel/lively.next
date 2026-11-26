@@ -1,5 +1,5 @@
 /*global global, module, Global,LivelyDebuggingASTRegistry*/
-import { acorn, parse, walk, custom, query, escodegen, withMozillaAstDo } from "lively.ast";
+import { parse, walk, custom, query, escodegen, withMozillaAstDo } from "lively.ast";
 import { obj, arr } from "lively.lang";
 import { lexicalCaptures, lexicalDeclarations, freeIdentifiers, annexBFunctions, markStrictFunctions } from "./lexical-captures.js";
 
@@ -782,10 +782,10 @@ export class Rewriter {
   }
 
   rewriteFunction(node) {
-      if (node.type !== "FunctionExpression" && node.type !== 'ArrowFunctionExpression')
-          throw new Error('no a valid function expression/statement? ' + acorn.printAst(node));
       const unsupported = unsupportedSyntax(node);
       if (unsupported) throw new Error('The Lively debugger cannot run ' + unsupported + ' syntax');
+      if (node.type !== "FunctionExpression" && node.type !== 'ArrowFunctionExpression')
+          throw new Error('The Lively debugger rewrites function and arrow function expressions, not ' + node.type);
       inferFunctionNames(node);
       markStrictFunctions(node);
       if (!node.id) node.id = this.newNode("Identifier", {name: ""});

@@ -2,7 +2,7 @@
 import { Scope, Frame, Function as AcornFunction, serializeManagedFunction } from "./interpreter.js";
 import { getCurrentASTRegistry, inferFunctionNames } from "lively.context";
 import { custom, query, escodegen, parseFunction, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
-import { addRecorderBindings, callAtNativeBoundary } from './stackReification.js';
+import { addRecorderBindings, callAtNativeBoundary, isRecorderName } from './stackReification.js';
 import { freeIdentifiers } from './lexical-captures.js';
 import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/src/runtime-closure.js';
 
@@ -40,9 +40,31 @@ export function withDebugModule(module, invoke) {
 }
 
 const readableSources = debuggerState.readableSources ||= new WeakMap();
+const loweredClassNames = ['__lively_classholder__', '__lively_class__', '__lively_superclass__'];
+/**
+ * What the compiled function `source` contains of the output of the module compiler for syntax that the debugger
+ * does not run, or undefined: a lowered class, a lowered `import()` or `import.meta` (the `_context` of the module)
+ * or a module binding that the recorder reads by a computed key.
+ */
+function compilerOutput(source) {
+  let ast, found;
+  try { ast = parseFunction(source); } catch (error) { if (error instanceof SyntaxError) return; throw error; }
+  withMozillaAstDo(ast, null, (next, node) => {
+    if (found) return;
+    if (node.type === 'Identifier' && loweredClassNames.includes(node.name)) found = 'compiled class';
+    else if (node.type === 'Identifier' && node.name === '_context') found = 'compiled import';
+    else if (node.type === 'MemberExpression' && node.computed && node.object.type === 'Identifier' && isRecorderName(node.object.name))
+      found = 'compiled module binding';
+    else next();
+  });
+  return found;
+}
+
 /**
  * The source of `func` that the debugger compiles: its source in its module, or its compiled source when the
- * module source is syntax that lively.ast does not read, such as JSX.
+ * module source is syntax that lively.ast does not read, such as JSX. Compiled source with compiler output for
+ * syntax that the debugger does not run (see compilerOutput) throws a SyntaxError, as source that the debugger
+ * cannot read: the function runs natively.
  */
 export function runtimeFunctionSource(func) {
   if (func[Symbol.for('lively-debug-function-source')]) return func[Symbol.for('lively-debug-function-source')];
@@ -51,9 +73,12 @@ export function runtimeFunctionSource(func) {
   const source = meta.moduleSource.slice(meta.start, meta.end);
   if (!readableSources.has(meta)) {
     try { parseFunction(source); readableSources.set(meta, true); }
-    catch (error) { if (!(error instanceof SyntaxError)) throw error; readableSources.set(meta, false); }
+    catch (error) { if (!(error instanceof SyntaxError)) throw error; readableSources.set(meta, compilerOutput(func.toString()) || false); }
   }
-  return readableSources.get(meta) ? source : func.toString();
+  const readable = readableSources.get(meta);
+  if (readable === true) return source;
+  if (readable) throw new SyntaxError('The Lively debugger cannot run ' + readable + ' syntax');
+  return func.toString();
 }
 
 export function removeRuntimeClosureAnnotations(ast) {

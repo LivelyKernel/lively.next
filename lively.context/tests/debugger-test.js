@@ -838,6 +838,23 @@ describe('native semantics of rewritten, interpreted and resumed frames', functi
     expect([stopped.frames().map(frame => frame.func.name()), stopped.resume()]).deep.equals([['view', 'task'], 2]);
   });
 
+  it('refuses to compile a module function from compiled source that contains the output of the module compiler', () => {
+    const recorder = {defVar_x: (name, kind, value) => value}, moduleSource = 'function view() { class Inner {} return <div/>; }';
+    const compiled = [['__lvVarRecorder["defVar_x"]("Inner", "class", 2)', /compiled module binding/],
+      ['(() => { var __lively_classholder__ = {}; return 2; })()', /compiled class/], ['_context.import("./dep.js")', /compiled import/]];
+    for (const [expression, refusal] of compiled) {
+      const view = globalThis.Function('__lvVarRecorder', '_context', 'return function view() { return ' + expression + '; }')(recorder, {});
+      const bindings = Object.defineProperties({}, {__lvVarRecorder: {value: recorder}, [Symbol.for('lively-debug-binding-cells')]: {value: {}}});
+      Object.defineProperties(view, {[Symbol.for('lively-debug-bindings')]: {value: bindings},
+        [Symbol.for('lively-object-meta')]: {value: {moduleSource, start: 0, end: moduleSource.length}}});
+      expect(() => run(view), expression).throws(refusal);
+    }
+  });
+
+  it('refuses to compile a class', () => {
+    expect(() => run(class Local { value () { return 1; } })).throws(/The Lively debugger cannot run ClassExpression syntax/);
+  });
+
   it('runs a function with class syntax that a resumed frame calls natively', async () => {
     const helper = fn('function helper() { class Local { value() { return 2; } } debugger; return new Local().value(); }');
     expect(await outcomeOf(() => run(fn('function task() { debugger; return helper() + 1; }'), null, [], {helper}))).equals('3');
