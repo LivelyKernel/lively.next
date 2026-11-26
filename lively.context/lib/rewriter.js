@@ -2238,8 +2238,9 @@ export class RewriteVisitor extends BaseVisitor {
       if (n.type === 'UpdateExpression') {
           // ++ and -- convert the current value to a Number or BigInt.
           read.right.expressions[1] = node('CallExpression', {callee: node('Identifier', {name: '__lvToNumeric'}), arguments: [member()]});
+          const one = node('Literal', {value: 1});
           const next = node('CallExpression', {callee: node('Identifier', {name: '__lvIncrement'}),
-              arguments: [current, node('Literal', {value: n.operator === '++' ? 1 : -1})]});
+              arguments: [current, n.operator === '++' ? one : node('UnaryExpression', {operator: '-', prefix: true, argument: one})]});
           return sequence([...setup, read, n.prefix ? write(next) : write(current, next), result]);
       }
       if (n.operator === '=') return write(value());
