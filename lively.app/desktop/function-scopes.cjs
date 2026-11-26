@@ -6,8 +6,12 @@
 // handle, or native continuation. LIVELY_APP_FUNCTION_SCOPES=0 disables the
 // page bridge.
 //
-// Strict mode hides the functions and receivers of this module's frames from the
-// call sites a page's Error.prepareStackTrace receives for page code they call.
+// Trust model: the bridge exists only on trusted desktop pages, which already
+// reach Node through the desktop app, e.g. through the Node functions it puts on
+// `livelyDesktop`. The reader adds no boundary between such a page and Node: it
+// reads the scopes of any function the page passes, and the bridge itself is a
+// Node function. What it hands to the page (promises, bindings, errors) belongs
+// to the page realm.
 'use strict';
 const fs = require('node:fs');
 const { fileURLToPath } = require('node:url');
@@ -25,7 +29,8 @@ const COMMAND_TIMEOUT = 4000;
 async function captureFunctionBindings (func, names, { globalObject = global, send = null } = {}) {
   if (typeof func !== 'function') throw new TypeError('Expected a function');
   if (!Array.isArray(names)) throw new TypeError('Expected binding names');
-  // Page arrays may override their methods/iterator. Never give them a Node callback.
+  // Copied by index, independent of the methods of the page's arrays, which the
+  // debugger replaces while a captured computation runs.
   const requested = [];
   for (let index = 0, length = names.length; index < length; index++) {
     const name = names[index];
@@ -43,7 +48,8 @@ async function captureFunctionBindings (func, names, { globalObject = global, se
   }
   if (!pending.size) return new globalObject.Object();
   const key = '__livelyFunctionScopes' + randomUUID();
-  // The inspector needs a temporary root, but page hooks must see only page data.
+  // The inspector reaches `func` through a temporary, non-enumerable global; a
+  // function of `globalObject`'s realm creates it and its maps.
   const state = globalObject.Function('key', 'func', `
     const state = {func, bindings: {}, source: {}};
     Object.defineProperty(globalThis, key, {value: state, configurable: true});
@@ -109,7 +115,8 @@ async function captureFunctionBindings (func, names, { globalObject = global, se
   }
 }
 
-// Evaluated by Runtime in the holder's realm, never invoked across realms from Node.
+// Runs on the holder through Runtime.callFunctionOn, in the holder's realm: it
+// imports lively.ast through that realm's System and annotates with its objects.
 async function annotateFunctionSource () {
   const { func, source } = this;
   if (Object.prototype.hasOwnProperty.call(func, Symbol.for('lively-object-meta')) || !Object.isExtensible(func)) return;
@@ -233,15 +240,12 @@ function trustedFunctionScopePage (page, bootstrap) {
   } catch (_) { return false; }
 }
 
-// The page functions installFunctionScopeReader creates. They are the only page
-// functions that retain Node functions, so the reader never reads their scopes.
-const bridges = new WeakSet();
-
 /**
  * Install `livelyDesktop.debugger.captureFunctionBindings` on every trusted page
  * the NW.js window `win` loads after this call, and remove it from untrusted ones.
  * Each call, and each step of its read, re-checks that the window still shows
- * the same trusted document.
+ * the same trusted document. A call answers with a promise, a binding container
+ * and errors of the realm of that document.
  */
 function installFunctionScopeReader (win, bootstrap) {
   if (process.env.LIVELY_APP_FUNCTION_SCOPES === '0') return;
@@ -258,30 +262,18 @@ function installFunctionScopeReader (win, bootstrap) {
       if (page.livelyDesktop?.debugger) delete page.livelyDesktop.debugger.captureFunctionBindings;
       return;
     }
-    const desktop = page.livelyDesktop || (page.livelyDesktop = new page.Object());
-    const debuggerBridge = desktop.debugger || (desktop.debugger = new page.Object());
-    // Functions, promises, errors and the binding container exposed to the page
-    // belong to its own realm, and the backend functions stay in the bridge's
-    // closure. win.eval compiles the bridge in the page realm without running
-    // page code, which may have replaced the page's Function constructor.
-    const bridge = win.eval(null, `(function (capture, trusted) {
-      return async function captureFunctionBindings(func, names) {
-        try {
-          if (!trusted()) throw new Error('Function scopes require a trusted desktop page');
-          const bindings = await capture(func, names);
-          const result = {};
-          for (const key of Reflect.ownKeys(bindings)) {
-            Object.defineProperty(result, key, Object.getOwnPropertyDescriptor(bindings, key));
-          }
-          return result;
-        } catch (error) { throw new Error(String(error.message || error)); }
-      };
-    })`)((func, names) => {
-      if (bridges.has(func)) throw new Error('The scopes of the desktop bridge are not readable');
-      return captureRendererFunctionBindings(page, func, names, isCurrent);
-    }, isCurrent);
-    bridges.add(bridge);
-    debuggerBridge.captureFunctionBindings = bridge;
+    // This document's constructors: a read that settles after the window shows
+    // another document constructs nothing in that one.
+    const { Object: PageObject, Promise: PagePromise, Error: PageError } = page;
+    const desktop = page.livelyDesktop || (page.livelyDesktop = new PageObject());
+    const debuggerBridge = desktop.debugger || (desktop.debugger = new PageObject());
+    const read = async (func, names) => {
+      if (!isCurrent()) throw new Error('Function scopes require a trusted desktop page');
+      const bindings = await captureRendererFunctionBindings(page, func, names, isCurrent);
+      return Object.defineProperties(new PageObject(), Object.getOwnPropertyDescriptors(bindings));
+    };
+    debuggerBridge.captureFunctionBindings = (func, names) => new PagePromise((resolve, reject) =>
+      read(func, names).then(resolve, error => reject(new PageError(String(error?.message || error)))));
   });
 }
 

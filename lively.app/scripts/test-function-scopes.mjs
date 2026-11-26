@@ -96,7 +96,6 @@ function openPage (href = 'http://127.0.0.1:9017/worlds/page-' + (sequence + 1),
   run(`
     globalThis.location = {href: ${JSON.stringify(href)}};
     globalThis.document = {readyState: 'complete'};
-    globalThis.leaks = [];
     globalThis.realmOf = value => value.constructor.constructor('return typeof process')();
     globalThis.sample = (() => {
       const marker = {count: 0}, answer = 42, large = 12n, special = NaN;
@@ -106,9 +105,7 @@ function openPage (href = 'http://127.0.0.1:9017/worlds/page-' + (sequence + 1),
   let loaded = () => {};
   const win = {
     window: run('globalThis'),
-    on (event, callback) { assert.equal(event, 'loaded'); loaded = callback; },
-    // NW.js's win.eval(frame, script) evaluates script in the frame's page realm.
-    eval (frame, script) { assert.equal(frame, null); return run(script); }
+    on (event, callback) { assert.equal(event, 'loaded'); loaded = callback; }
   };
   installFunctionScopeReader(win, bootstrap);
   if (load) loaded();
@@ -119,7 +116,6 @@ function openPage (href = 'http://127.0.0.1:9017/worlds/page-' + (sequence + 1),
 // page's fake lively.ast.
 const annotationFixture = `
   globalThis.visitorRealms = [];
-  globalThis.importRealms = [];
   const functionNode = {type: 'FunctionExpression', start: 10, end: 90, params: [], body: {text: 'body'}};
   globalThis.astService = {
     parseFunction() { return functionNode; }, parse() { return functionNode; },
@@ -173,80 +169,41 @@ test('each inspector command fails after 4 seconds', async t => {
   assert(!Object.keys(global).some(name => name.startsWith('__livelyFunctionScopes')));
 });
 
-// Page code installs a hook that records the realm of what it receives, then
-// captures through the bridge; no hook may receive a Node-realm value.
-// [name, expected bridge result, records a realm, page code]
-const realmProbes = [
-  ['page names.some never receives a Node validation callback', 42, false, `
-    const some = Array.prototype.some;
-    Array.prototype.some = function(callback, ...args) { leaks.push(realmOf(callback)); return some.call(this, callback, ...args); };
-    try { return (await capture(sample.fn, ['answer'])).answer; } finally { Array.prototype.some = some; }`],
-  ['page names.every never receives a Node live-binding callback', 42, false, `
-    sample.fn[Symbol.for('lively-debug-bindings')] = {answer: 42};
-    const every = Array.prototype.every;
-    Array.prototype.every = function(callback, ...args) { leaks.push(realmOf(callback)); return every.call(this, callback, ...args); };
-    try { return (await capture(sample.fn, ['answer'])).answer; } finally { Array.prototype.every = every; }`],
-  ['predictable global setters cannot capture a Node state object', undefined, false, `
-    const seen = [];
-    for (let i = 1; i < 50; i++) Object.defineProperty(globalThis, '__livelyFunctionScopes' + i, {
-      configurable: true, set(value) { seen.push(value); }, get() { return seen[seen.length - 1]; }
-    });
-    try { await capture(sample.fn, ['answer']); } finally { for (const value of seen) leaks.push(realmOf(value)); }`],
-  ['callable then bindings never receive Node Promise callbacks', undefined, true, `
-    const then = resolve => { leaks.push(realmOf(resolve)); resolve(37); };
-    function read() { return then; }
-    try { await capture(read, ['then']); } catch (_) {}`],
-  ['live-binding thenables never receive Node Promise callbacks', undefined, true, `
-    sample.fn[Symbol.for('lively-debug-bindings')] = {then(resolve) { leaks.push(realmOf(resolve)); resolve(37); }};
-    try { await capture(sample.fn, ['then']); } catch (_) {}`],
-  ['empty captures also expose only page-realm containers', undefined, true, `
-    const ownKeys = Reflect.ownKeys;
-    Reflect.ownKeys = value => { leaks.push(realmOf(value)); return ownKeys(value); };
-    try { await capture(sample.fn, []); } finally { Reflect.ownKeys = ownKeys; }`],
-  ['source imports never receive Node Promise callbacks', undefined, true, annotationFixture + `
-    System.import = () => ({then(resolve) { leaks.push(realmOf(resolve)); resolve(astService); }});
-    await capture(annotated, ['answer']);`],
-  ['the bridge never reads the backend functions it retains', 'The scopes of the desktop bridge are not readable', false, `
-    try {
-      const values = await capture(capture, ['capture', 'trusted']);
-      for (const key of Object.keys(values)) leaks.push(realmOf(values[key]));
-      return Object.keys(values).join();
-    } catch (error) { return error.message; }`],
-  ['page stack traces below the reader never expose Node functions', 42, true, `
-    const fn = (() => { const answer = 42; return () => answer; })();
-    Object.defineProperty(fn, Symbol.for('lively-debug-bindings'), {get () {
-      const prepare = Error.prepareStackTrace;
-      Error.prepareStackTrace = (error, sites) => {
-        for (const site of sites) for (const value of [site.getFunction(), site.getThis()]) if (value) leaks.push(realmOf(value));
-      };
-      try { new Error().stack; } finally { Error.prepareStackTrace = prepare; }
-    }});
-    return (await capture(fn, ['answer'])).answer;`]
-];
-for (const [name, expected, records, code] of realmProbes) {
-  test(name, async () => {
-    const { run } = openPage();
-    assert.equal(await run(`(async () => { const capture = livelyDesktop.debugger.captureFunctionBindings; ${code} })()`), expected);
-    if (records) assert.equal(run('leaks.length > 0'), true, 'The probe must observe the capture');
-    assert.equal(run("leaks.includes('object')"), false, 'Page hooks must not reach process through a Node value');
-  });
-}
-
-test('a page that replaces Function before it loads never receives a Node value', async () => {
-  const { run, loaded } = openPage(undefined, { load: false });
-  run(`
-    const PageFunction = Function;
-    globalThis.Function = function (...parameters) {
-      const created = PageFunction(...parameters);
-      return (...values) => { leaks.push(...values.map(realmOf)); return created(...values); };
-    };
-  `);
-  loaded();
-  assert.equal(await run("livelyDesktop.debugger.captureFunctionBindings(sample.fn, ['answer']).then(values => values.answer)"), 42);
-  assert.equal(run("leaks.includes('object')"), false, 'Page hooks must not reach process through a Node value');
+test('a trusted page reads the scopes of any function it passes, Node functions included', async () => {
+  const { page, run } = openPage();
+  // A Node closure on the page, like the window actions of the desktop menu.
+  const target = { name: 'node object' };
+  page.nodeAction = (() => { const retained = target; return () => retained; })();
+  const [retained, bridgeRead] = await run(`(async () => {
+    const capture = livelyDesktop.debugger.captureFunctionBindings;
+    return [(await capture(nodeAction, ['retained'])).retained, typeof (await capture(capture, ['read'])).read];
+  })()`);
+  assert.equal(retained, target, 'The Node object keeps its identity');
+  assert.equal(bridgeRead, 'function', 'The scopes of the bridge are read like those of any function');
 });
 
-test('temporary holders contain only page data and are removed on success and failure', async () => {
+test('reads do not call methods of page arrays', async () => {
+  const { run } = openPage();
+  // The page replaces the Array methods the debugger also replaces, and the array iterator.
+  assert.equal(await run(`(async () => {
+    const capture = livelyDesktop.debugger.captureFunctionBindings;
+    const live = (() => { const answer = 0; return () => answer; })();
+    live[Symbol.for('lively-debug-bindings')] = {answer: 43};
+    const keys = ['some', 'every', 'forEach', 'map', 'filter', Symbol.iterator], saved = [];
+    for (let i = 0; i < keys.length; i++) {
+      saved[i] = Array.prototype[keys[i]];
+      Array.prototype[keys[i]] = () => { throw new Error('page array method called'); };
+    }
+    let read, liveRead;
+    try {
+      read = (await capture(sample.fn, ['answer'])).answer;
+      liveRead = (await capture(live, ['answer'])).answer;
+    } finally { for (let i = 0; i < keys.length; i++) Array.prototype[keys[i]] = saved[i]; }
+    return read + ',' + liveRead;
+  })()`), '42,43');
+});
+
+test('temporary holders are page objects, hidden from enumeration and removed on success and failure', async () => {
   const { run } = openPage();
   await run(`(async () => {
     globalThis.holders = [];
@@ -265,14 +222,14 @@ test('temporary holders contain only page data and are removed on success and fa
   assert.equal(run('holders.length'), 2, 'Each inspector request installs a page-realm holder');
   assert.equal(run("holders.every(holder => holder.realms.every(realm => realm === 'undefined'))"), true, 'Holder, binding map and source map have page constructors');
   assert.equal(run('holders.every(holder => !holder.enumerable && !Object.hasOwn(globalThis, holder.key))'), true, 'Non-enumerable holders are deleted on both exits');
-  assert.equal(run('holders[0].key !== holders[1].key && holders.every(holder => !/^__livelyFunctionScopes[0-9]+$/.test(holder.key))'), true, 'Holder keys are random');
+  assert.equal(run('holders[0].key !== holders[1].key'), true, 'Each read has its own holder key');
 });
 
 test('source annotation runs in the page realm and keeps the bindings', async () => {
   const { run } = openPage();
   run(annotationFixture);
   assert.equal(await run("livelyDesktop.debugger.captureFunctionBindings(annotated, ['answer']).then(values => values.answer)"), 42);
-  assert.equal(run('JSON.stringify(visitorRealms)'), '["undefined"]', 'The AST visitor must not expose the Node Function constructor');
+  assert.equal(run('JSON.stringify(visitorRealms)'), '["undefined"]', 'The page\'s lively.ast walks the source with a page function');
   for (const meta of ["annotated[Symbol.for('lively-object-meta')]", "annotated[Symbol.for('lively-module-meta')]", "annotated[Symbol.for('lively-module-meta')].package"]) {
     assert.equal(run(`realmOf(${meta})`), 'undefined', meta + ' must belong to the page');
   }
@@ -330,11 +287,9 @@ test('the page a window shows when the installer runs stays without the bridge u
   assert.equal(typeof page.livelyDesktop.debugger.captureFunctionBindings, 'function');
 });
 
-test('bridge functions, promises, results and errors belong to the page realm', async () => {
+test('bridge promises, results and errors belong to the page realm', async () => {
   const { page, win, run } = openPage();
   const capture = page.livelyDesktop.debugger.captureFunctionBindings;
-  assert.equal(Object.getPrototypeOf(capture).constructor.constructor, run('Function'), 'The bridge must not expose the Node Function constructor');
-  assert.equal(capture.constructor.constructor('return typeof process')(), 'undefined');
   const pending = capture(page.sample.fn, ['answer']);
   assert.equal(Object.getPrototypeOf(pending), run('Promise.prototype'));
   assert.equal(Object.getPrototypeOf(await pending), run('Object.prototype'));
@@ -362,14 +317,18 @@ test('a saved bridge rejects after navigation without contacting the inspector',
 });
 
 // Page code of an untrusted document whose Function constructor records the
-// values it receives.
+// values it receives, and whose Object, Promise and Error constructors record
+// that they construct.
 const recordingFunction = `
   globalThis.received = [];
   const PageFunction = Function;
   globalThis.Function = function (...parameters) {
     const created = PageFunction(...parameters);
     return (...values) => { received.push(...values); return created(...values); };
-  };`;
+  };
+  for (const name of ['Object', 'Promise', 'Error']) {
+    globalThis[name] = new Proxy(globalThis[name], {construct (target, args) { received.push(name); return Reflect.construct(target, args); }});
+  }`;
 // [how the window shows the next document, show it and return its page code runner]
 const navigations = [
   ['in a new window proxy', ({ win }) => {

@@ -66,6 +66,11 @@ manifest's `--silent-debugger-extension-api` hides Chromium's "started debugging
 bar during a read. The app opens no network debugging endpoint; tools that drive it over CDP
 pass `--remote-debugging-port` when they launch it.
 
+The reader exists only on the app's trusted pages (the desktop HTTP origin, the landing page
+and the loading screen) and rejects a call once the window shows another document. These pages
+already reach Node through the desktop app, so the reader is no boundary between them and
+Node: it reads the scopes of any function they pass, Node functions included.
+
 ### Limits
 
 - Resuming adds microtasks, so the interleaving with unrelated promise chains can differ from
