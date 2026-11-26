@@ -45,8 +45,15 @@ function createsClosures(nodes) {
 /** Whether `args` is a list of arguments that savedArguments saves: an array or an Arguments object. */
 function isArgumentList(args) { return Array.isArray(args) || Object.prototype.toString.call(args) === '[object Arguments]'; }
 
+/**
+ * A function that calls `call` with its receiver, its arguments as an array and its new.target. It is strict code,
+ * compiled at runtime, which takes undefined and primitive receivers as they are, also where the code of
+ * lively.context runs without the directives of its source, as in a bundle.
+ */
+const strictForwarder = globalThis.Function('call', "'use strict'; return function () { return call(this, Array.from(arguments), new.target); };");
+
 export function RestoredFunction() {
-  const fn = markInstrumented(function() { return fn.interpretedFunction.asFunction().apply(this, arguments); });
+  const fn = markInstrumented(strictForwarder((receiver, args) => Reflect.apply(fn.interpretedFunction.asFunction(), receiver, args)));
   Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
     return serializeManagedFunction(this, this.interpretedFunction, pool, snapshots, path);
   }});
@@ -1804,19 +1811,20 @@ export class Function {
       return this._cachedFunction;
 
     var self = this;
-    // An interpreted arrow, as an arrow, has no prototype and cannot be constructed.
+    // An interpreted arrow, as an arrow, has no prototype and cannot be constructed. The receivers of the others reach
+    // the frame as they are (see strictForwarder).
     const forward = this.node.type === 'ArrowFunctionExpression' ? (...args) => self.callFromOutside(undefined, args)
-      : function () { 'use strict'; return self.callFromOutside(this, Array.from(arguments), new.target); };
+      : strictForwarder((receiver, args, newTarget) => self.callFromOutside(receiver, args, newTarget));
     var fn = obj.extend(forward, {
       isInterpretableFunction: true,
       forInterpretation: function(interpreter, newTarget) {
-        return function(/*args*/) { 'use strict'; return self.apply(this, Array.from(arguments), interpreter, newTarget); }
+        return strictForwarder((receiver, args) => self.apply(receiver, args, interpreter, newTarget));
       },
       ast: function() { return self.node; },
       setParentFrame: function(frame) { self.parentFrame = frame; },
       startHalted: function(interpreter, newTarget) {
         interpreter.haltAtNextStatement();
-        return function(/*args*/) { 'use strict'; return self.apply(this, Array.from(arguments), interpreter, newTarget); }
+        return strictForwarder((receiver, args) => self.apply(receiver, args, interpreter, newTarget));
       },
       // TODO: reactivate when necessary
       // evaluatedSource: function() { return ...; }

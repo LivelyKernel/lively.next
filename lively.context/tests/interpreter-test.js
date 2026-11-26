@@ -1,10 +1,11 @@
 "format esm";
-/*global global, beforeEach, afterEach, after, describe, it, expect*/
+/*global global, System, before, beforeEach, afterEach, after, describe, it, expect*/
 import * as ast from 'lively.ast';
 import { fun, obj, string } from "lively.lang";
 import { expect } from 'mocha-es6';
 import { isClass } from "lively.classes/util.js";
 import { Interpreter } from "../lib/interpreter.js";
+import { resource } from 'lively.resources';
 
 describe('interpretation', function() {
   var Global = typeof window !== "undefined" ? window : global;
@@ -761,4 +762,29 @@ describe('interpretation', function() {
     expect(fun.curry(interpret, node)).to.throw(/undefined/); // FIXME: error messages are implementation dependent (use to be: /TypeError.*property.*bar.*undefined/)
   });
 
+});
+
+describe('interpreted functions in sloppy code', function () {
+  this.timeout(30000);
+  // A bundle of lively.context runs its code without the 'use strict' directives of its functions.
+  const url = System.decanonicalize('lively.context/lib/interpreter.js'), copy = 'local://sloppy-interpreter/interpreter.js';
+  let sloppy;
+  before(async () => {
+    const source = (await resource(url).read()).replace(/(^|[{;]\s*)(['"])use strict\2;/gm, '$1')
+      .replace(/(from\s+)(['"])\.\/([^'"]+)\2/g, (match, from, quote, path) => from + quote + new URL(path, url).href + quote);
+    await resource(copy).write(source);
+    sloppy = await System.import(copy);
+  });
+  after(async () => { await System.get('@lively-env').moduleEnv(copy).unload(); await resource(copy).remove(); });
+
+  it('pass undefined and primitive receivers to strict functions as they are', () => {
+    const {Function: InterpretedFunction, Scope, Interpreter, RestoredFunction} = sloppy;
+    const strict = new InterpretedFunction(ast.parseFunction("function () { 'use strict'; return this === undefined ? 'undefined' : typeof this; }"),
+      new Scope(globalThis)), func = strict.asFunction(), restored = new RestoredFunction();
+    restored.interpretedFunction = strict;
+    let halted;
+    try { func.startHalted(new Interpreter()).call(5); } catch (unwind) { halted = unwind.top.getThis(); }
+    expect([func(), func.call(5), func.forInterpretation(new Interpreter()).call(5), halted, restored.call('text')])
+      .deep.equals(['undefined', 'number', 'number', 5, 'string']);
+  });
 });
