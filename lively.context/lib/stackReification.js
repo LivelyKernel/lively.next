@@ -514,6 +514,14 @@ function returnFromFrame(continuation, frame, value, iteratorResult = false) {
   return new Continuation(parent);
 }
 
+/** Suspend the generator of `frame` at the yield that stopped it and continue in its caller with the iterator result. */
+function yieldToCaller(continuation, frame, stopped) {
+  frame.generator.state = 'yield';
+  const caller = returnFromFrame(continuation, frame, {value: stopped.error.value, done: false}, true);
+  frame.setParentFrame(null);
+  return caller;
+}
+
 /** Step out of the frames above `frame`, then run `frame` to its next statement (or call). */
 function step(continuation, action, frame) {
   while (frame && continuation.currentFrame !== frame) {
@@ -528,12 +536,7 @@ function step(continuation, action, frame) {
       ? interpreter.stepToNextCallOrStatement(current)
       : interpreter.stepToNextStatement(current);
   const next = continuationFromStepResult(result, continuation);
-  if (next?.reason === 'yield' && current.generator) {
-      current.generator.state = 'yield';
-      const caller = returnFromFrame(continuation, current, {value: next.error.value, done: false}, true);
-      current.setParentFrame(null);
-      return caller;
-  }
+  if (next?.reason === 'yield' && current.generator) return yieldToCaller(continuation, current, next);
   if (!next?.isContinuation) return returnFromFrame(continuation, current, next);
   return settleAndContinue(next, stopped => step(stopped, action));
 }
@@ -672,7 +675,10 @@ export class Continuation {
       return new Continuation(parent);
   }
 
-  /** Run the current frame until it reaches a statement on source `line` of its function. */
+  /**
+   * Run the current frame until it reaches a statement on source `line` of its function. A generator
+   * frame that yields first stops in its caller, like a step.
+   */
   runToLine(line, {frame} = {}) {
       if (frame && frame !== this.currentFrame) throw new DebuggerActionError('Select the active frame to run to a source line.');
       frame = this.currentFrame;
@@ -689,6 +695,7 @@ export class Continuation {
       catch (error) {
           const result = continuationFromStepResult(error, this);
           if (!result?.isContinuation) throw error;
+          if (result.reason === 'yield' && frame.generator) return yieldToCaller(this, frame, result);
           return settleAndContinue(result, stopped => stopped.runToLine(line));
       }
   }

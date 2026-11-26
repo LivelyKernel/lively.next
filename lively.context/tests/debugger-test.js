@@ -224,6 +224,10 @@ const scenarios = [
   ['steps across a yield and out into the iterator caller', {}, yieldTask,
     'stepOver', {pc: 'ExpressionStatement'}, 'stepOut', {fn: 'task'}, 'resume', {is: 6}],
   ['steps over a yield into the iterator caller', {}, yieldTask, 'stepOver', 'stepOver', {fn: 'task'}, 'resume', {is: 6}],
+  ['runs a generator frame toward a line after its next yield and stops in the iterator caller at that yield', {},
+    'function task() {\n function* values() {\n debugger;\n yield 1;\n yield 2;\n }\n const iterator = values();\n' +
+    ' const first = iterator.next();\n return [first, iterator.next()];\n}', {fn: 'values'}, ['runToLine', 5], {fn: 'task', frames: 1},
+  'resume', {is: [{value: 1, done: false}, {value: 2, done: false}]}],
   ['returns an override result to next', {}, 'function* values() { debugger; yield 2; } return values().next();',
     ['returnFrom', 7], 'resume', {is: {value: 7, done: true}}],
   ['resumes for await without replaying next and retains iteration closures', {source: {reads: 0, closes: 0,
