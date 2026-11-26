@@ -230,12 +230,15 @@ describe('module loading', () => {
   });
 
   it('preserves declaring-class super references in property descriptors', async () => {
-    await resource(module1).write('export class Parent { get value() { return 3; } } export class Child extends Parent {' +
-      ' static get properties() { return {value: {get() { return super.prototype.value + 1; }}}; } }');
-    const {Child} = await S.import(module1);
-    expect(Child.properties.value.get.call(new Child())).equals(4);
-    await module(S, module1).setDebuggingEnabled(true);
-    expect(Child.properties.value.get.call(new Child())).equals(4);
+    for (const [index, key] of ['properties', "'properties'"].entries()) {
+      const id = testDir + `property-descriptors-${index}.js`;
+      await resource(id).write('export class Parent { get value() { return 3; } } export class Child extends Parent {' +
+        ` static get ${key}() { return {value: {get() { return super.prototype.value + 1; }}}; } }`);
+      const {Child} = await S.import(id);
+      expect(Child.properties.value.get.call(new Child()), key).equals(4);
+      await module(S, id).setDebuggingEnabled(true);
+      expect(Child.properties.value.get.call(new Child()), key).equals(4);
+    }
   });
 
   it('imports cached frozen records before the live transpiler is installed', async () => {

@@ -823,7 +823,11 @@ impl ClassTransform {
                         );
                         rewriter.lowers_object_method_super = method.is_static
                             && method.kind == MethodKind::Getter
-                            && matches!(&method.key, PropName::Ident(key) if key.sym.as_ref() == "properties");
+                            && match &method.key {
+                                PropName::Ident(key) => key.sym.as_ref() == "properties",
+                                PropName::Str(key) => key.value.as_ref() == "properties",
+                                _ => false,
+                            };
                         function.visit_mut_with(&mut rewriter);
 
                         let mut props = vec![create_prop("key", key_expr)];
@@ -1107,15 +1111,19 @@ mod tests {
             "super in object literal methods refers to the object's prototype: {}",
             output
         );
-        let output = transform_code(
-            "class Child extends Base { static get properties() { return { value: { get() { return super.prototype.value + 1; } } }; } }",
-        );
-        assert!(
-            output.contains("initializeES6ClassForLively._get(Object.getPrototypeOf(__lively_class__), \"prototype\", this)")
-                && !output.contains("super."),
-            "super in the property descriptors of static get properties refers to the class: {}",
-            output
-        );
+        for key in ["properties", "'properties'"] {
+            let output = transform_code(&format!(
+                "class Child extends Base {{ static get {}() {{ return {{ value: {{ get() {{ return super.prototype.value + 1; }} }} }}; }} }}",
+                key
+            ));
+            assert!(
+                output.contains("initializeES6ClassForLively._get(Object.getPrototypeOf(__lively_class__), \"prototype\", this)")
+                    && !output.contains("super."),
+                "super in the property descriptors of static get {} refers to the class: {}",
+                key,
+                output
+            );
+        }
     }
 
     #[test]
