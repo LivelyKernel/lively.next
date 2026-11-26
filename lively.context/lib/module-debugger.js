@@ -44,7 +44,9 @@ export function installModuleDebugger (System, { open } = {}) {
         if (nativeFallback || rewritten && registry === currentRegistry) return rewritten;
         preparing = true;
         try {
-          rewritten = func.isInterpretableFunction || func.livelyDebuggingEnabled ? func : stackCaptureMode(func, null, currentRegistry);
+          // The compiler is a native caller: it runs the native Array methods also inside a computation.
+          rewritten = func.isInterpretableFunction || func.livelyDebuggingEnabled ? func
+            : withNativeCaller(prepare, () => stackCaptureMode(func, null, currentRegistry));
           registry = currentRegistry;
           return rewritten;
         }

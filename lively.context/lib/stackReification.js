@@ -102,7 +102,12 @@ function arraySortString(value) {
   return String(value);
 }
 
-const arrayHelpers = {arrayObject, arrayLength, arrayCallback, arraySpeciesCreate, arrayDefine, arraySet, arrayDelete, arraySortString};
+// The Array methods that the replacements below stand in for while debug support is enabled.
+const nativeArrayMethods = {};
+const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
+
+const arrayHelpers = {arrayObject, arrayLength, arrayCallback, arraySpeciesCreate, arrayDefine, arraySet, arrayDelete, arraySortString,
+  nativeArrayMethods, debuggerState};
 
 let NativeArrayFunctions = {
   sort: function(compare) {
@@ -252,7 +257,6 @@ export const debugReplacements = {
         }
     }
 
-const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
 debuggerState.supportDepth ||= 0;
 
 export function debugSupportEnabled() { return debuggerState.supportDepth > 0; }
@@ -266,14 +270,20 @@ export function enableDebugSupport(astRegistry) {
       (Global.lively.Config ||= {}).enableDebuggerStatements = true;
       astRegistry = astRegistry || getCurrentASTRegistry();
       var replacements = debugReplacements;
+      // Compile every replacement before installing any: the compiler uses the native methods.
       for (var method in replacements.Array) {
           if (!replacements.Array.hasOwnProperty(method)) continue;
           var spec = replacements.Array[method];
           if (spec.astRegistry !== astRegistry) {
               const closure = asRewrittenClosure(spec.dbg, arrayHelpers, astRegistry);
-              // Native methods keep null/undefined receivers; the compiled body
-              // needs a directive outside its generated try/catch for that too.
-              closure.ast.body.body.unshift({type: 'ExpressionStatement', directive: 'use strict', expression: {type: 'Literal', value: 'use strict'}});
+              // Native methods keep null/undefined receivers; the compiled body needs a directive outside its
+              // generated try/catch for that too. Called by a native caller, such as an uninstrumented helper, it
+              // runs the native method, whose exceptions and callbacks stay native.
+              if (!closure.ast.callsNativeMethod) closure.ast.body.body.unshift(
+                  {type: 'ExpressionStatement', directive: 'use strict', expression: {type: 'Literal', value: 'use strict'}},
+                  ...parseFunction('function () { if (__livelyClosureFrameState[1].debuggerState.nativeCaller) return Reflect.apply(' +
+                      '__livelyClosureFrameState[1].nativeArrayMethods.' + method + ', this, arguments); }').body.body);
+              closure.ast.callsNativeMethod = true;
               spec.rewritten = closure.getRewrittenFunc();
               Object.defineProperties(spec.rewritten, {
                   name: {value: method, configurable: true},
@@ -281,7 +291,11 @@ export function enableDebugSupport(astRegistry) {
               });
               spec.astRegistry = astRegistry;
           }
-          spec.original = Array.prototype[method];
+      }
+      for (var method in replacements.Array) {
+          if (!replacements.Array.hasOwnProperty(method)) continue;
+          var spec = replacements.Array[method];
+          spec.original = nativeArrayMethods[method] = Array.prototype[method];
           Array.prototype[method] = spec.rewritten;
       }
   } catch(e) {

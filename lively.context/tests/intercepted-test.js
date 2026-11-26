@@ -182,6 +182,14 @@ describe('intercepted module semantics', function () {
     await finish(stop);
   });
 
+  it('runs an Array method that an uninstrumented helper calls natively, whose stopping callback returns a promise', async () => {
+    const log = [], result = fixture.stopInMapThroughHelper((items, callback) => items.map(callback).join('+'), log);
+    expect([result, log]).deep.equals(['[object Promise]+20', ['callback 1', 'callback 2', 'after [object Promise]+20']]);
+    const stop = await nextStop();
+    expect(stop.continuation.frames()).length(1);
+    await finish(stop);
+  });
+
   it('continues the computation through bound methods and getters that instrumented code calls', async () => {
     const log = [], pending = fixture.stopInBoundAndGetter(log);
     const stop = await nextStop();

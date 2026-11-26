@@ -654,6 +654,17 @@ describe('native semantics of rewritten, interpreted and resumed frames', functi
     expect(Array.prototype.forEach).equals(forEach);
   });
 
+  it('runs the Array methods that native code calls during a computation natively', async () => {
+    const helper = () => {
+      const out = [];
+      try { [1, 2].forEach(x => { if (x === 2) throw new RangeError('r'); }); } catch (error) { out.push(error instanceof RangeError); }
+      try { [1].map(() => { throw 'text'; }); } catch (error) { out.push(error); }
+      return [...out, [3, 1, 2].sort((a, b) => a - b).join()];
+    };
+    expect(await outcomeOf(() => run(fn('function task(helper) { return helper(); }'), null, [helper])))
+      .equals(JSON.stringify([true, 'text', '1,2,3']));
+  });
+
   it('runs a function with class syntax that a resumed frame calls natively', async () => {
     const helper = fn('function helper() { class Local { value() { return 2; } } debugger; return new Local().value(); }');
     expect(await outcomeOf(() => run(fn('function task() { debugger; return helper() + 1; }'), null, [], {helper}))).equals('3');

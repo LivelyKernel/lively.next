@@ -310,3 +310,9 @@ export function stopThroughBoundForEach (log) {
   log.push('done');
   return log.length;
 }
+/** Maps two values through the uninstrumented `helper` with a callback that stops at the first value. */
+export function stopInMapThroughHelper (helper, log) {
+  const result = helper([1, 2], value => { log.push('callback ' + value); if (value === 1) debugger; return value * 10; });
+  log.push('after ' + result);
+  return result;
+}
