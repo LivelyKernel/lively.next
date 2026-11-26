@@ -60,6 +60,18 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('saves the arguments of frames whose arguments are not their parameters, as of default values, patterns, rest parameters and strict code', () => {
+    for (const [source, args] of [['function task(a = 1) { debugger; a++; return [a, arguments.length]; }', []],
+      ['function task({n} = {n: 2}, ...rest) { const read = () => arguments; debugger; return [n, rest, arguments.length, arguments[1],' +
+        ' read() === arguments]; }', [undefined, 3, 4]],
+      ['function task(a) { "use strict"; debugger; return [a, arguments[0], this === undefined]; }', [6]],
+      ['function task({n} = {n: 2}) { function helper() { debugger; return 1; } return helper() + n; }', []]]) {
+      let result = run(fn(source), null, args, {});
+      for (let stops = 0; result?.isContinuation && stops < 5; stops++) result = roundTrip(result).resume();
+      expect(result, source).deep.equals(fn(source)(...args));
+    }
+  });
+
   it('keeps the cooked and raw strings of template objects frozen when a continuation is saved', () => {
     const source = 'function task() { const seen = [], tag = (s, ...v) => { seen.push(s); debugger; return s.raw.join("|") + v.join(","); };' +
       ' const f = x => tag`a${x}\\nb`; return [f(1), f(2), Object.isFrozen(seen[0]), Object.isFrozen(seen[0].raw), seen[0][1]]; }';

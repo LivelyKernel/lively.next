@@ -10,7 +10,30 @@ import { unsupportedSyntax, inferFunctionNames, containsSyntax } from './rewrite
 let Global = getGlobal();
 
 const serializedModuleSources = new WeakMap();
-const serializedLexicalArguments = new WeakMap();
+const serializedArgumentLists = new WeakMap();
+
+/**
+ * The saved form of the arguments `args` of a frame or of the lexical arguments of an arrow: one wrapper of their
+ * values for each pool, which restores one array for the frames and closures that share `args`, as the interpreter
+ * uses argument arrays. The Arguments object of strict code or of a function with default values, patterns or a
+ * rest parameter has a callee that throws when it is read.
+ */
+function savedArguments(pool, args) {
+  const values = Array.from(args);
+  if (!pool) return {values};
+  let saved = serializedArgumentLists.get(pool);
+  if (!saved) serializedArgumentLists.set(pool, saved = new WeakMap());
+  let wrapper = saved.get(args);
+  if (!wrapper) saved.set(args, wrapper = {values});
+  else if (wrapper.values.length !== values.length || values.some((value, index) => value !== wrapper.values[index])) {
+    wrapper.values = values;
+    wrapper._rev = (wrapper._rev || 0) + 1;
+  }
+  return wrapper;
+}
+
+/** Whether `args` is a list of arguments that savedArguments saves: an array or an Arguments object. */
+function isArgumentList(args) { return Array.isArray(args) || Object.prototype.toString.call(args) === '[object Arguments]'; }
 
 export function RestoredFunction() {
   const fn = markInstrumented(function() { return fn.interpretedFunction.asFunction().apply(this, arguments); });
@@ -1692,19 +1715,7 @@ export class Function {
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     if (this.lexicalArguments !== undefined && lexicalCaptures(this.node).arguments) {
       const args = this.lexicalArguments;
-      if (Array.isArray(args) || Object.prototype.toString.call(args) === '[object Arguments]') {
-        let saved = serializedLexicalArguments.get(pool);
-        if (!saved) serializedLexicalArguments.set(pool, saved = new WeakMap());
-        // The interpreter uses argument arrays; intern their wrapper to keep sibling captures shared.
-        const values = Array.from(args);
-        let wrapper = saved.get(args);
-        if (!wrapper) saved.set(args, wrapper = {values});
-        else if (wrapper.values.length !== values.length || values.some((value, index) => value !== wrapper.values[index])) {
-          wrapper.values = values;
-          wrapper._rev = (wrapper._rev || 0) + 1;
-        }
-        addFn('serializedLexicalArguments', wrapper);
-      } else addFn('lexicalArguments', args);
+      addFn(isArgumentList(args) ? 'serializedLexicalArguments' : 'lexicalArguments', isArgumentList(args) ? savedArguments(pool, args) : args);
     }
     if (this.runtimeObjectMeta) {
       const {moduleSource, ...meta} = this.runtimeObjectMeta;
@@ -1946,7 +1957,7 @@ export class Function {
 
 export class Frame {
 
-  get __dont_serialize__() { return ['alreadyComputed', 'pc', 'pcStatement', 'callSite', 'resumeCaller']; }
+  get __dont_serialize__() { return ['alreadyComputed', 'pc', 'pcStatement', 'callSite', 'resumeCaller', 'arguments']; }
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     const computed = Object.fromEntries(Object.entries(this.alreadyComputed)
@@ -1954,9 +1965,15 @@ export class Frame {
     addFn('alreadyComputed', computed);
     addFn('serializedPC', this.pc && this.pc.astIndex);
     addFn('serializedPCStatement', this.pcStatement && this.pcStatement.astIndex);
+    if (isArgumentList(this.arguments)) addFn('serializedArguments', savedArguments(pool, this.arguments));
+    else if (this.arguments !== undefined) addFn('arguments', this.arguments);
   }
 
   __after_deserialize__() {
+    if (this.serializedArguments) {
+      this.arguments = this.serializedArguments.values;
+      delete this.serializedArguments;
+    }
     if (!this.func?.node) return;
     this.pc = this.serializedPC == null ? null : custom.findNodeByAstIndex(this.func.node, this.serializedPC);
     this.pcStatement = this.serializedPCStatement == null ? null : custom.findNodeByAstIndex(this.func.node, this.serializedPCStatement);
