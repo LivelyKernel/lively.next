@@ -29,6 +29,47 @@ function varNames(body) {
   return names;
 }
 
+const annexBCache = new WeakMap();
+/**
+ * The function declarations of the blocks and switch statements of the function `fn` that sloppy code also binds as
+ * variables of `fn` (ECMAScript Annex B.3.3): plain functions whose name neither a parameter nor a let, const or
+ * class declaration around them declares. Code with a 'use strict' directive binds them in their block only.
+ */
+export function annexBFunctions(fn) {
+  if (annexBCache.has(fn)) return annexBCache.get(fn);
+  const found = new Set(), body = fn.type === 'Program' ? fn : fn.body;
+  const strict = body?.type === 'BlockStatement' || body?.type === 'Program'
+    ? body.body.some(statement => statement.directive === 'use strict') : false;
+  const lexicalNames = statements => new Set([...lexicalDeclarations(statements).map(([name]) => name),
+    ...statements.filter(node => node.type === 'ClassDeclaration' && node.id).map(node => node.id.name)]);
+  const visit = (node, outer) => {
+    if (!node || typeof node.type !== 'string' || functionTypes.includes(node.type)) return;
+    let statements;
+    if (node.type === 'BlockStatement') statements = node.body;
+    else if (node.type === 'SwitchStatement') { visit(node.discriminant, outer); statements = node.cases.flatMap(switchCase => switchCase.consequent); }
+    if (statements) {
+      for (const statement of statements) if (statement.type === 'FunctionDeclaration' && !statement.generator && !statement.async &&
+          !outer.some(names => names.has(statement.id.name))) found.add(statement);
+      const inner = [...outer, blockNames(statements), lexicalNames(statements)];
+      return statements.forEach(statement => visit(statement, inner));
+    }
+    let scope = outer;
+    if (node.type === 'CatchClause' && node.param) scope = [...outer, declaredNames([node.param])];
+    const head = node.type === 'ForStatement' ? node.init : ['ForInStatement', 'ForOfStatement'].includes(node.type) ? node.left : null;
+    if (head?.type === 'VariableDeclaration' && head.kind !== 'var') scope = [...outer, declaredNames(head.declarations.map(decl => decl.id))];
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(child => visit(child, scope));
+      else if (value && typeof value.type === 'string') visit(value, scope);
+    }
+  };
+  if (!strict && body && (body.type === 'BlockStatement' || body.type === 'Program')) {
+    const outer = [declaredNames(fn.params || []), lexicalNames(body.body)];
+    body.body.forEach(statement => visit(statement, outer));
+  }
+  annexBCache.set(fn, found);
+  return found;
+}
+
 /**
  * The Identifier nodes in the function `fn` that reference a binding outside of `fn`. A function binds its
  * parameters, `arguments`, its var and function declarations and, as a function expression, its name;

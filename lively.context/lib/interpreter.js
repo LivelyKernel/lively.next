@@ -4,7 +4,7 @@ import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __g
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
 
-import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
+import { lexicalCaptures, lexicalDeclarations, annexBFunctions } from './lexical-captures.js';
 import { unsupportedSyntax, inferFunctionNames, containsSyntax } from './rewriter.js';
 
 let Global = getGlobal();
@@ -217,8 +217,10 @@ export class Interpreter {
         });
       },
       FunctionDeclaration: (node, state, depth, type) => {
-        if (type != 'FunctionDeclaration' || !functions.has(node)) return;
-        self.visitFunctionDeclaration(node, { currentFrame: frame });
+        if (type != 'FunctionDeclaration') return;
+        if (functions.has(node)) return self.visitFunctionDeclaration(node, { currentFrame: frame });
+        // Sloppy code also binds the function of a block as a variable of the function (see bindBlockFunction).
+        if (annexBFunctions(frame.getOriginalAst()).has(node)) frame.getScope().addToMapping(node.id.name);
       }
     }, null, { visitors: custom.visitors.stopAtFunctions });
   }
@@ -517,10 +519,17 @@ export class Interpreter {
     }
     for (var i = 0; i < node.body.length; i++) {
       this.accept(node.body[i], state);
+      this.bindBlockFunction(node.body[i], frame);
       if (frame.returnTriggered || frame.breakTriggered || frame.continueTriggered)
         break;
     }
     if ((declarations.length || functions.length) && blockScope.lexicalNodeIndex === node.astIndex) frame.setScope(blockScope.getParentScope());
+  }
+
+  /** When sloppy code evaluates the function declaration `node` of a block, it assigns the function to the variable of the function. */
+  bindBlockFunction(node, frame) {
+    if (node.type === 'FunctionDeclaration' && !frame.isResuming() && annexBFunctions(frame.getOriginalAst()).has(node))
+      frame.getFunctionScope().set(node.id.name, frame.lookup(node.id.name));
   }
 
   visitExpressionStatement(node, state) {
@@ -1405,6 +1414,7 @@ export class Interpreter {
     var frame = state.currentFrame;
     for (var i = 0; i < node.consequent.length; i++) {
       this.accept(node.consequent[i], state);
+      this.bindBlockFunction(node.consequent[i], frame);
       if (frame.returnTriggered || frame.breakTriggered || frame.continueTriggered)
         return;
     }

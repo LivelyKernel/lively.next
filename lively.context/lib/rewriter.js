@@ -1,7 +1,7 @@
 /*global global, module, Global,LivelyDebuggingASTRegistry*/
 import { acorn, parse, walk, custom, query, escodegen, withMozillaAstDo } from "lively.ast";
 import { obj, arr } from "lively.lang";
-import { lexicalCaptures, lexicalDeclarations, freeIdentifiers } from "./lexical-captures.js";
+import { lexicalCaptures, lexicalDeclarations, freeIdentifiers, annexBFunctions } from "./lexical-captures.js";
 
 const debuggerState = globalThis[Symbol.for('lively-debugger-state')] ||= {};
 export let LivelyDebuggingASTRegistry = debuggerState.astRegistry ||= {};
@@ -242,11 +242,12 @@ export class Rewriter {
       }, []);
   }
 
-  registerDeclarations(ast, visitor) {
+  registerDeclarations(ast, visitor, fn = ast) {
       if (!this.scopes.length) return;
       var scope = arr.last(this.scopes), that = this, decls = {};
       const body = ast.type === 'BlockStatement' || ast.type === 'Program' ? ast : ast.body;
       scope.functionBody = body;
+      const annexB = scope.annexBFunctions = annexBFunctions(fn === body && body.type === 'BlockStatement' ? {params: [], body} : fn);
       const directDeclarations = new Set(body.body);
       const declarations = lexicalDeclarations(body.body);
       this.registerVars(declarations.map(([name]) => ({ name })));
@@ -270,8 +271,17 @@ export class Rewriter {
           },
           'FunctionDeclaration': function(node, state, depth, type) {
               if (node.type != type) return; // skip Expression, Statement, etc.
-              // A function declaration of a nested block or switch is bound in the scope of that block.
-              if (!directDeclarations.has(node)) { hasLexicalScopes = true; return; }
+              // A function declaration of a nested block or switch is bound in the scope of that block. Sloppy code
+              // also binds it as a variable of the function, undefined until the declaration is evaluated.
+              if (!directDeclarations.has(node)) {
+                  hasLexicalScopes = true;
+                  if (annexB.has(node) && !state[node.id.name] && scope.localVars.indexOf(node.id.name) == -1) {
+                      state[node.id.name] = {key: that.newNode('Literal', {value: node.id.name}), type: 'Property', kind: 'init',
+                          value: that.newNode('Identifier', {name: 'undefined'})};
+                      scope.localVars.push(node.id.name);
+                  }
+                  return;
+              }
               state[node.id.name] = node; // rewrite is done below (to know all local vars first)
               if (scope.localVars.indexOf(node.id.name) == -1)
                   scope.localVars.push(node.id.name);
@@ -671,7 +681,7 @@ export class Rewriter {
       this.enterScope();
       var args = this.registerVars(node.params), // arguments
           rewriteVisitor = this.createVisitor(originalRegistryIndex),
-          decls = this.registerDeclarations(node.body, rewriteVisitor), // locals
+          decls = this.registerDeclarations(node.body, rewriteVisitor, node), // locals
           rewritten = rewriteVisitor.accept(node.body, this);
       this.exitScope();
       var wrapped = this.wrapClosure({
@@ -2011,12 +2021,13 @@ export class RewriteVisitor extends BaseVisitor {
   }
 
   visitFunctionDeclaration(n, rewriter) {
-      // FunctionDeclarations are handled in registerDeclarations
-      // only advance the pc
-      return {
-          type: 'ExpressionStatement',
-          expression: rewriter.lastNodeExpression(n.astIndex)
-      };
+      // FunctionDeclarations are handled in registerDeclarations and at the start of their block; the declaration
+      // advances the pc. Sloppy code assigns the function of a block to the variable of the function here.
+      const advance = rewriter.lastNodeExpression(n.astIndex), level = rewriter.lastFunctionScopeId();
+      if (!rewriter.scopes[level]?.annexBFunctions?.has(n)) return {type: 'ExpressionStatement', expression: advance};
+      return {type: 'ExpressionStatement', expression: rewriter.newNode('SequenceExpression', {expressions: [advance,
+          rewriter.newNode('AssignmentExpression', {operator: '=', right: rewriter.wrapVar(n.id.name), left: rewriter.newNode('MemberExpression', {
+              object: rewriter.newNode('Identifier', {name: '_' + level}), property: rewriter.newNode('Identifier', {name: n.id.name}), computed: false})})]})};
   }
 
   visitArrowFunctionExpression(n, rewriter) {
@@ -2072,7 +2083,7 @@ export class RewriteVisitor extends BaseVisitor {
       var body = n.body.type === "BlockStatement" ? n.body :
             {type: "BlockStatement", body: [{type: "ReturnStatement", argument: n.body}]},
           args = rewriter.registerVars(n.params), // arguments
-          decls = rewriter.registerDeclarations(body, this), // locals
+          decls = rewriter.registerDeclarations(body, this, n.body.type === 'BlockStatement' ? n : {params: n.params, body}), // locals
           rewritten = this.accept(body, rewriter);
       rewriter.exitScope();
       var wrapped = rewriter.wrapClosure({

@@ -654,6 +654,10 @@ const semantics = {
     ' for (let i = 0; i < 2; i++) { const k = i * 10; function f() { return k; } out.push(f()); }' +
     ' switch (1) { case 1: function s() { return 3; } out.push(s()); }' +
     ' switch (1) { case 1: let v = 4; function t() { return v; } out.push(t()); } return out;',
+  'function declarations of blocks, which sloppy code also binds as variables of their function, unless a let declares the name':
+    'const before = typeof h; { function h() { return 1; } } const after = typeof h; if (true) { function k() { return 2; } }' +
+    ' switch (1) { case 1: function s() { return 3; } } const shadow = (() => { let q = 0; { function q() {} } return typeof q; })();' +
+    ' const late = (() => { const r = typeof g; { function g() {} } return [r, typeof g]; })(); return [before, after, h(), typeof k, typeof s, shadow, late];',
   'a function declaration of a block after a stop in that block': '{ function b() { return 1; } if (b) debugger; return b(); }',
   'a function declaration of a switch case after a stop in that case': 'switch (1) { case 1: function s() { return 3; }' +
     ' if (s) debugger; return s(); }',
