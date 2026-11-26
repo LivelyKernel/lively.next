@@ -2,7 +2,7 @@
 import { Scope, Frame, Function as AcornFunction, serializeManagedFunction } from "./interpreter.js";
 import { getCurrentASTRegistry } from "lively.context";
 import { custom, query, escodegen, parseFunction, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
-import { addRecorderBindings } from './stackReification.js';
+import { addRecorderBindings, callAtNativeBoundary } from './stackReification.js';
 import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/src/runtime-closure.js';
 
 let Global = typeof window !== "undefined" ? window : globalThis;
@@ -278,6 +278,9 @@ export function markInstrumented(func) {
 /** The uninstrumented function that runs on top of instrumented code, or null. */
 export function nativeCaller() { return debuggerState.nativeCaller || null; }
 
+/** Whether instrumented code runs: null as native caller, rather than a function or no computation at all. */
+export function instrumentedCodeRuns() { return debuggerState.nativeCaller === null; }
+
 /** Run `body` with `caller` as the native caller (null: instrumented code runs). */
 export function withNativeCaller(caller, body) {
   const previous = debuggerState.nativeCaller;
@@ -291,10 +294,41 @@ export function withNativeCaller(caller, body) {
  * Reflect.construct or a function that instrumented code bound to an instrumented target), else `func`.
  */
 export function nativeCallerFor(func, thisArg, args) {
-  let target = func;
-  if (func === functionCall || func === functionApply) target = thisArg;
-  else if (func === Reflect.apply || func === Reflect.construct) target = args[0];
-  return instrumentedFunctions.has(target) ? null : func;
+  return instrumentedFunctions.has(forwardedTarget(func, thisArg, args)) ? null : func;
+}
+
+/** The function that a call of `func` with `thisArg` and `args` reaches through call, apply, Reflect.apply or Reflect.construct. */
+function forwardedTarget(func, thisArg, args) {
+  if (func === functionCall || func === functionApply) return thisArg;
+  if (func === Reflect.apply || func === Reflect.construct) return args[0];
+  return func;
+}
+
+/**
+ * Enter a call of `func` with `thisArg` and `args` from instrumented code: an uninstrumented `func` runs as
+ * the native caller of the functions it calls, an instrumented target is called directly. Returns the
+ * native caller to restore with `leaveCall`.
+ */
+export function enterCall(func, thisArg, args) {
+  const previous = debuggerState.nativeCaller, target = forwardedTarget(func, thisArg, args);
+  const caller = debuggerState.nativeCaller = instrumentedFunctions.has(target) ? null : func;
+  debuggerState.directCallee = caller ? null : target;
+  return previous;
+}
+
+export function leaveCall(previous) {
+  debuggerState.nativeCaller = previous;
+  debuggerState.directCallee = null;
+}
+
+/**
+ * Whether instrumented code calls `func` directly, rather than native code or a JavaScript operation such as
+ * a conversion or the iteration of a spread. Consumes the direct call.
+ */
+export function isDirectCall(func) {
+  if (debuggerState.directCallee !== func) return false;
+  debuggerState.directCallee = null;
+  return true;
 }
 
 /** The result of calling `func` with `thisArg`: a function bound to an instrumented target forwards to instrumented code. */
@@ -306,9 +340,8 @@ export function markBoundFunction(func, thisArg, result) {
 /** Call `func` (described by `text`) with `thisArg` and `args` from rewritten code. */
 export function __lvCall(thisArg, func, args, text) {
   if (typeof func !== 'function') throw new TypeError(text + ' is not a function');
-  const previous = debuggerState.nativeCaller;
-  debuggerState.nativeCaller = nativeCallerFor(func, thisArg, args);
-  try { return markBoundFunction(func, thisArg, Reflect.apply(func, thisArg, args)); } finally { debuggerState.nativeCaller = previous; }
+  const previous = enterCall(func, thisArg, args);
+  try { return markBoundFunction(func, thisArg, Reflect.apply(func, thisArg, args)); } finally { leaveCall(previous); }
 }
 
 /** The receiver and the method `key` of `object`, read before the arguments of a method call. */
@@ -322,14 +355,26 @@ function isConstructor(func) {
 /** Construct `func` (described by `text`) with `args` from rewritten code. */
 export function __lvConstruct(func, args, text) {
   if (!isConstructor(func)) throw new TypeError(text + ' is not a constructor');
-  const previous = debuggerState.nativeCaller;
-  debuggerState.nativeCaller = nativeCallerFor(func, undefined, args);
-  try { return Reflect.construct(func, args); } finally { debuggerState.nativeCaller = previous; }
+  const previous = enterCall(func, undefined, args);
+  try { return Reflect.construct(func, args); } finally { leaveCall(previous); }
 }
 
 Object.assign(Global, { __lvCall, __lvMethod, __lvConstruct });
 
-export function __createClosure(namespace, idx, parentFrameState, f, lexical) {
+const nativeBoundaries = {
+  get(target, key, receiver) { return key === 'toString' ? target.toString.bind(target) : Reflect.get(target, key, receiver); },
+  apply(target, receiver, args) {
+    return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), !!target._cachedAst?.async && !target._cachedAst.generator);
+  },
+  construct(target, args, newTarget) { return callAtNativeBoundary(() => Reflect.construct(target, args, newTarget)); }
+};
+
+/**
+ * Register the rewritten closure `f` with its AST and the frame state that it closes over. A closure of an
+ * intercepted module is wrapped by the module debugger; another closure is the boundary of its native callers
+ * unless `nativeBoundary` is false.
+ */
+export function __createClosure(namespace, idx, parentFrameState, f, lexical, nativeBoundary = true) {
   // FIXME: Either save idx and use __getClosure later or attach the AST here and now (code dup.)?
   var registry = getCurrentASTRegistry();
   f._cachedAst = registry && registry[namespace] && registry[namespace][idx];
@@ -362,7 +407,7 @@ export function __createClosure(namespace, idx, parentFrameState, f, lexical) {
     });
     return module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module);
   }
-  return f;
+  return nativeBoundary ? markInstrumented(new Proxy(f, nativeBoundaries)) : f;
 }
 
 Global.__createClosure = __createClosure;

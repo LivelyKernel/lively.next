@@ -3,7 +3,7 @@ import { expect } from 'mocha-es6';
 import { Path } from 'lively.lang';
 import { walk } from 'lively.ast';
 import { serialize, deserialize } from 'lively.serializer2';
-import { run, enableDebugSupport, disableDebugSupport, debugReplacements } from '../lib/stackReification.js';
+import { run, enableDebugSupport, disableDebugSupport, debugReplacements, setNativeBoundaryRuntime, Continuation } from '../lib/stackReification.js';
 
 /** A function from its source; a statement list (ending with `;`) becomes the body of `function task()`. */
 const fn = source => globalThis.Function('return (' + (source.endsWith(';') ? `function task() { ${source} }` : source) + ')')();
@@ -678,4 +678,39 @@ describe('native semantics of rewritten, interpreted and resumed frames', functi
       for (const [mode, prefix] of Object.entries(modes)) expect(await outcomeOf(() => run(fn(source(prefix)))), mode).equals(native);
     });
   }
+});
+
+describe('native callers of computations without module', function () {
+  /** Run `body` with `runtime` as the debugger of native boundaries, collecting console warnings. */
+  async function withBoundaryRuntime (runtime, body) {
+    const previous = setNativeBoundaryRuntime(runtime), warn = console.warn, warnings = [];
+    console.warn = (...args) => warnings.push(args.join(' '));
+    try { return await body(warnings); } finally { console.warn = warn; setNativeBoundaryRuntime(previous); }
+  }
+  const interpreted = 'for (const _ of [0]) {} ';
+
+  it('runs callbacks that native code calls past their stops without a debugger for native boundaries', async () => {
+    const helper = callback => 'h(' + callback() + ')', map = new Map([[1, 'a'], [2, 'b']]);
+    const catching = callback => { try { return callback(); } catch (error) { return error instanceof TypeError; } };
+    for (const prefix of ['', interpreted]) {
+      await withBoundaryRuntime(undefined, async warnings => {
+        const task = fn('function task(helper, map, catching) { ' + prefix + 'const log = [], r = helper(() => { debugger; return 1; });' +
+          ' map.forEach((v, k) => { log.push(k); if (k === 1) debugger; }); return [r + "!", log, catching(() => null.boom)]; }');
+        expect(await outcomeOf(() => run(task, null, [helper, map, catching])), prefix).equals(JSON.stringify(['h(1)!', [1, 2], true]));
+        expect(warnings.length, prefix).greaterThan(0);
+      });
+    }
+  });
+
+  it('delivers stops of callbacks that native code calls to the debugger of native boundaries', async () => {
+    for (const prefix of ['', interpreted]) {
+      const stops = [], runtime = {capture: unwind => { stops.push(Continuation.fromUnwindException(unwind)); return Promise.resolve(2); }};
+      await withBoundaryRuntime(runtime, async () => {
+        const helper = callback => { const value = callback(); return value instanceof Promise ? 'promise' : value; };
+        const task = fn('function task(helper) { ' + prefix + 'return helper(() => { debugger; return 1; }); }');
+        expect([await outcomeOf(() => run(task, null, [helper])), stops.length, stops[0].frames().length]).deep.equals(['"promise"', 1, 1]);
+        expect(stops[0].resume()).equals(1);
+      });
+    }
+  });
 });

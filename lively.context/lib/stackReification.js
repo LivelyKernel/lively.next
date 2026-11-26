@@ -2,7 +2,7 @@
 import { Path, arr, Closure } from "lively.lang";
 import { ReplaceVisitor, escodegen, parseFunction, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
-import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 
 import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
@@ -284,7 +284,8 @@ export function enableDebugSupport(astRegistry) {
                   ...parseFunction('function () { if (__livelyClosureFrameState[1].debuggerState.nativeCaller) return Reflect.apply(' +
                       '__livelyClosureFrameState[1].nativeArrayMethods.' + method + ', this, arguments); }').body.body);
               closure.ast.callsNativeMethod = true;
-              spec.rewritten = closure.getRewrittenFunc();
+              // A native caller of a replacement runs the native method instead.
+              spec.rewritten = closure.getRewrittenFunc(false);
               Object.defineProperties(spec.rewritten, {
                   name: {value: method, configurable: true},
                   length: {value: Array.prototype[method].length, configurable: true}
@@ -313,6 +314,65 @@ export function disableDebugSupport() {
           original = spec.original || Array.prototype[method];
       Array.prototype[method] = original;
   }
+}
+
+/**
+ * The debugger that handles the stops of instrumented functions without module that native code calls:
+ * the module debugger, which opens a debugger window and returns a promise of the result. Returns the
+ * previous one.
+ */
+export function setNativeBoundaryRuntime(runtime) {
+  const previous = debuggerState.nativeBoundaryRuntime;
+  debuggerState.nativeBoundaryRuntime = runtime;
+  return previous;
+}
+
+/**
+ * Call an instrumented function without module (`invoke` runs it): instrumented code continues its
+ * computation in it. A native caller, or no computation, makes it the boundary of its own computation:
+ * its exceptions reach the caller as they are, its stops go to the native boundary runtime, without one it
+ * runs past them, and an async function returns a promise.
+ */
+export function callAtNativeBoundary(invoke, async = false) {
+  if (instrumentedCodeRuns()) return invoke();
+  return withNativeCaller(null, () => {
+    if (async) return new Promise((resolve, reject) => {
+      try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error)); } catch (error) { reject(error); } }
+    });
+    try { return invoke(); } catch (error) { return settleAtNativeBoundary(error); }
+  });
+}
+
+/**
+ * The result for the native caller of a function whose computation unwound with `error`: `runtime` (null:
+ * none) handles a stop.
+ */
+export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoundaryRuntime) {
+  const unwind = error?.isUnwindException ? error : error?.unwindException;
+  if (!unwind) throw error;
+  if (!isControlSignal(unwind.error)) {
+    // An exception reaches the native caller as it is; the iterators that its unwind left open close.
+    __closeIteratorsAfterCatch(unwind);
+    throw unwind.release();
+  }
+  return runtime ? runtime.capture(unwind) : continuePastStops(Continuation.fromUnwindException(unwind));
+}
+
+const stopsRunPast = debuggerState.stopsRunPast ||= new WeakSet();
+/**
+ * Resume the stopped `continuation` until its computation completes, for a native caller that cannot wait
+ * for the debugger, such as the iteration of a spread. Warns once for each function that runs past a stop.
+ */
+export function continuePastStops(continuation) {
+  if (typeof continuation?.then === 'function') return continuation.then(continuePastStops);
+  if (!continuation?.isContinuation) return continuation;
+  if (continuation.reason === 'exception') throw continuation.exception;
+  const frames = continuation.frames(), entry = frames[frames.length - 1].func.node;
+  if (!['await', 'bindings'].includes(continuation.reason) && !stopsRunPast.has(entry)) {
+    stopsRunPast.add(entry);
+    console.warn(`Lively debugger: ${frames[frames.length - 1].func.name() || '<anonymous>'} runs past its stop: its native caller cannot wait for the debugger`);
+  }
+  return continuePastStops(continuation.resume());
 }
 
 export function run(func, astRegistry, args, optMapping) {
@@ -434,7 +494,8 @@ export class RewrittenClosure extends Closure {
       this.ast = null;
   }
 
-  getRewrittenFunc() {
+  /** The rewritten function; `nativeBoundary` false keeps it without the boundary of native callers. */
+  getRewrittenFunc(nativeBoundary = true) {
       const original = this.getFunc();
       originalFunctions.set(this.originalAst, original);
       frameFunctions.set(this.frameState, {ast: this.originalAst, func: original});
@@ -448,7 +509,7 @@ export class RewrittenClosure extends Closure {
       }
       const prototype = original.prototype;
       if (prototype && func.prototype) func.prototype = prototype;
-      return __createClosure('[runtime]', this.originalAst.registryId, this.frameState, func);
+      return __createClosure('[runtime]', this.originalAst.registryId, this.frameState, func, undefined, nativeBoundary);
   }
 
   getRewrittenSource() {

@@ -1,4 +1,4 @@
-import { stackCaptureMode, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation } from './stackReification.js';
+import { stackCaptureMode, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
 import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller } from './exception.js';
 
@@ -116,5 +116,7 @@ export function installModuleDebugger (System, { open } = {}) {
       }));
     }
   };
+  // Instrumented functions without module that native code calls deliver their stops here, too.
+  setNativeBoundaryRuntime(runtime);
   return runtime;
 }

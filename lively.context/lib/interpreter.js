@@ -1,8 +1,8 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parseFunction, query } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, nativeCallerFor, withNativeCaller } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, withNativeCaller } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
-import { Continuation, debugSupportEnabled, defineRecorderBindings } from './stackReification.js';
+import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
 import { unsupportedSyntax } from './rewriter.js';
@@ -126,7 +126,8 @@ export class Interpreter {
     if (!frame.isResuming()) this.evaluateDeclarations(node, frame);
 
     try {
-      this.accept(node, state);
+      // Interpreted code is instrumented: the functions it calls have no native caller.
+      withNativeCaller(null, () => this.accept(node, state));
     } catch (e) {
       if (lively.Config && lively.Config.loadRewrittenCode && e.unwindException)
         e = e.unwindException;
@@ -255,17 +256,23 @@ export class Interpreter {
       }
     }
     // An uninstrumented callee is the native caller of the instrumented functions it calls.
-    const caller = interpreted ? null : nativeCallerFor(func, recv, argValues);
     if (isNew) {
       // Constructors that run natively, such as ES classes, need construct semantics and their own new.target.
-      if (!interpreted) return withNativeCaller(caller, () => Reflect.construct(func, argValues));
+      if (!interpreted) return this.callAsInstrumentedCode(func, undefined, argValues, () => Reflect.construct(func, argValues));
       recv = this.newObject(origFunc);
     }
 
-    var result = markBoundFunction(func, recv, withNativeCaller(caller, () => func.apply(recv, argValues)));
+    var result = interpreted ? withNativeCaller(null, () => func.apply(recv, argValues))
+      : this.callAsInstrumentedCode(func, recv, argValues, () => markBoundFunction(func, recv, func.apply(recv, argValues)));
     if (isNew && !obj.isObject(result) && typeof result !== 'function')
       return recv;
     return result;
+  }
+
+  /** Run `call` of the function `func` that interpreted code calls with `recv` and `args`. */
+  callAsInstrumentedCode(func, recv, args, call) {
+    const previous = enterCall(func, recv, args);
+    try { return call(); } finally { leaveCall(previous); }
   }
 
   /**
@@ -1665,7 +1672,7 @@ export class Function {
     var self = this,
         forwardFn = function FNAME(/*args*/) {
           'use strict';
-          return self.apply(this, Array.from(arguments), undefined, new.target);
+          return self.callFromOutside(this, Array.from(arguments), new.target);
         },
         forwardSrc = forwardFn.toStringRewritten ? forwardFn.toStringRewritten() : forwardFn.toString();
     
@@ -1714,6 +1721,15 @@ export class Function {
     const module = this.lexicalScope?.debugModule();
     if (module) fn = module.System.get('@lively-env').moduleDebugger.wrapFunction(fn, module);
     this._cachedFunction = fn;
+  }
+
+  /**
+   * Run the function for a caller outside the interpreter. A function without module is the boundary of a
+   * native caller; the module debugger wraps the function of a module.
+   */
+  callFromOutside(thisObj, argValues, newTarget) {
+    if (this.lexicalScope?.debugModule()) return this.apply(thisObj, argValues, undefined, newTarget);
+    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), !!this.node.async && !this.node.generator);
   }
 
   argNames() {
