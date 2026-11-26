@@ -25,7 +25,7 @@ function classTemplate (className, superClassName, methodString, classMethodStri
     end: ${end}${evalId ? `,\n    evalId: ${evalId}` : ''}
   }`;
   }
-  return `${useClassHolder ? 'function (superclass)' : '(superclass =>'} {
+  return `(superclass => {
   var __lively_classholder__ = ${classHolder};
   var ${useClassHolder ? '__lively_class__' : (className ? 'Foo' : '__lively_class__')} = ${classFunctionHeader}(__first_arg__) {
     if (__first_arg__ && __first_arg__[Symbol.for("lively-instance-restorer")]) {
@@ -37,7 +37,7 @@ function classTemplate (className, superClassName, methodString, classMethodStri
     return __lively_class__;
   }
   return initializeClass(__lively_class__, superclass, ${methodString}, ${classMethodString}, ${ useClassHolder ? '__lively_classholder__' : 'null'}, ${moduleMeta}${pos});
-}${useClassHolder ? '' : ')'}(${superClassName});`;
+})(${superClassName});`;
 }
 
 function classTemplateDecl (className, superClassName, methodString, classMethodString, classHolder, moduleMeta, start, end) {
@@ -70,7 +70,13 @@ describe('class transform', () => {
       ' [new A().m(), A.y, A.z, Object.hasOwn(new A(), "y")];', [2, 4, 5, false]],
     ['binds classes named like the variables of their definition function',
       'class superclass { m() { return new superclass().constructor === superclass; } }' +
-      ' class __lively_class__ { m() { return 2; } } [new superclass().m(), new __lively_class__().m()];', [true, 2]]
+      ' class __lively_class__ { m() { return 2; } } [new superclass().m(), new __lively_class__().m()];', [true, 2]],
+    ['evaluates computed keys with the this and arguments around the class',
+      'var factory = {key: "dyn", make() { class Inner { [this.key]() { return 2; } [arguments[0]]() { return 3; }' +
+      ' static [this.key + 2] = 4; } return [new Inner().dyn(), new Inner().arg(), Inner.dyn2]; }}; factory.make("arg");', [2, 3, 4]],
+    ['evaluates computed field keys once, in their order, when the class is defined',
+      'var i = 0; class A { ["f" + i++] = 1; static ["s" + i++] = 2; } var a = new A(), b = new A();' +
+      ' [Object.keys(a), Object.keys(b), Object.hasOwn(A, "s1"), i];', [['f0'], ['f0'], true, 2]]
   ]) {
     it(title, () => {
       const _rec = {};

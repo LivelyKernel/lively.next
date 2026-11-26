@@ -120,6 +120,12 @@ describe('module debugger interception', function () {
       ({A}) => [typeof A.prototype[Symbol.for('lively-test-key')], Object.hasOwn(A.prototype, 'sym'), A.dyn(), A.name], ['function', false, 2, 'A'], 1],
     ['computed generator keys of a block-scoped variable', 'export let A; { const s = Symbol.iterator; A = class { *[s]() { yield 1; } }; }',
       ({A}) => [...new A()], [1]],
+    // The function with the class runs natively and warns; the class warns about its methods with computed keys.
+    ['computed keys of the this and arguments around a class', 'export function make() { class Inner {' +
+      ' [this.key]() { return 2; } [arguments[0]]() { return 3; } static [this.key + 2] = 4; } return [new Inner().dyn(), new Inner().arg(), Inner.dyn2]; }',
+    ({make}) => make.call({key: 'dyn'}, 'arg'), [2, 3, 4], 2],
+    ['computed field keys', 'let i = 0; export class A { ["f" + i++] = 1; static ["s" + i++] = 2; } export const count = () => i;',
+      ({A, count}) => [Object.keys(new A()), Object.keys(new A()), Object.hasOwn(A, 's1'), count()], [['f0'], ['f0'], true, 2]],
     ['computed super member keys', 'class B { v() { return 2; } get w() { return 3; } set w(x) { this.x = x; } }' +
       ' export class A extends B { m(k, j) { super[j] = 4; return [super[k](), super[j], super[Symbol.for("lively-test-key")], this.x]; } }',
     ({A}) => new A().m('v', 'w'), [2, 3, undefined, 4]]

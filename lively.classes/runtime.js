@@ -250,10 +250,10 @@ export function initializeClass (
   // This is being used as the compile target for es6 class syntax by the
   // lively.ast capturing / transform logic
   // Example:
-  // var Foo = function(superclass) {
+  // var Foo = (superclass => {
   //   function Foo() {}
   //   return initializeClass(Foo, superclass, [{key: "m", value: function m() { return 23 }}])
-  // }();
+  // })();
   // new Foo().m() // => 23
 
   // 1. create a new constructor function if necessary, re-use an exisiting if the

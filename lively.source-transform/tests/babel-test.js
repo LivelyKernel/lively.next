@@ -77,7 +77,7 @@ function classTemplate (className, superClassName, methodString, classMethodStri
     end: ${end}${evalId ? `,\n    evalId: ${evalId}` : ''}
   }`;
   }
-  return `${useClassHolder ? 'function(superclass)' : '(superclass =>'} {
+  return `(superclass => {
   var __lively_classholder__ = ${classHolder};
   var ${useClassHolder ? '__lively_class__' : 'Foo'} = ${classFunctionHeader}(__first_arg__) {
     if (__first_arg__ && __first_arg__[Symbol.for("lively-instance-restorer")])
@@ -89,7 +89,7 @@ function classTemplate (className, superClassName, methodString, classMethodStri
     return __lively_class__;
   }
   return _createOrExtendClass(__lively_class__, superclass, ${methodString}, ${classMethodString}, ${ useClassHolder ? '__lively_classholder__' : 'null'}, ${moduleMeta}${pos});
-}${useClassHolder ? '' : ')'}(${superClassName})`;
+})(${superClassName})`;
 }
 
 function classTemplateDecl (className, superClassName, methodString, classMethodString, classHolder, moduleMeta, start, end, evalId) {

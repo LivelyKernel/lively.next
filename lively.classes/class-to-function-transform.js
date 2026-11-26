@@ -67,12 +67,26 @@ export function privateKeyName (key) {
   if (key.type === 'PrivateName') return '_' + key.id.name;
 }
 
-/** The member expression `this.<key>` of the class field `field`. */
-function fieldTarget ({ key, computed }, options) {
+/**
+ * The member expression `this.<key>` of the class field `field`. A computed key is the variable that holds the
+ * value of its key expression.
+ */
+function fieldTarget (field, options) {
   const { member, id, literal } = options.nodes;
+  const { key, computed } = field;
   const name = privateKeyName(key) || (!computed && key.type === 'Identifier' && key.name);
   if (name) return member(id('this'), id(name));
-  return member(id('this'), computed ? key : literal(key.value), true);
+  return member(id('this'), computed ? id(field[fieldKeySymbol]) : literal(key.value), true);
+}
+
+/**
+ * Declarations of the variables that hold the keys of the computed fields of `members`, in their order: a class
+ * evaluates its computed keys once, when it is defined, not when it initializes an instance.
+ */
+function computedFieldKeys (members, options) {
+  const { varDecl, id } = options.nodes;
+  return members.filter(member => member.computed && ['PropertyDefinition', 'ClassProperty'].includes(member.type))
+    .map((field, i) => varDecl(id(field[fieldKeySymbol] = `__lively_field_key_${i}__`), field.key));
 }
 
 function classFieldsInitialization (nodes, options) {
@@ -144,6 +158,7 @@ function constructorTemplate (name, fields, options) {
 
 const isTransformedClassVarDeclSymbol = Symbol();
 const methodKindSymbol = Symbol();
+const fieldKeySymbol = Symbol();
 const propertiesGetterSymbol = Symbol();
 const tempLivelyClassVar = '__lively_class__';
 const tempLivelyClassHolderVar = '__lively_classholder__';
@@ -316,7 +331,7 @@ function replaceClass (node, state, options) {
       // of the class syntax. That's the reason for making it a little cryptic
       let methodId;
       if (key.type === 'MemberExpression') {
-        methodId = n.id(className + '_' + stringify(key.property).replaceAll('.', '_') + '_');
+        methodId = n.id(className + '_' + ensureIdentifier(String(key.property.name ?? key.property.value ?? 'computed')) + '_');
       } else methodId = n.id(className + '_' + ensureIdentifier(String(privateName ?? key.name ?? key.value ?? Path('arguments.0.value').get(key) ?? 'computed')) + '_');
 
       let props = [
@@ -399,6 +414,7 @@ function replaceClass (node, state, options) {
   let funcParts = [[n.id(superclassParam)],
     n.block([
       n.varDecl(n.id(tempLivelyClassHolderVar), state.classHolder),
+      ...computedFieldKeys(body, options),
       ...useClassHolder
         ? [n.varDecl(n.id(tempLivelyClassVar),
             n.conditional(
@@ -437,9 +453,10 @@ function replaceClass (node, state, options) {
             locNode]
         ), statics, options))])];
 
-  if (type === 'ClassExpression') return n.funcCall(n.arrowFuncExpr(...funcParts), [superClassSpec]);
+  // An arrow function, so that computed keys see the `this` and `arguments` around the class.
+  let result = n.funcCall(n.arrowFuncExpr(...funcParts), [superClassSpec]);
 
-  let result = n.funcCall(n.funcExpr(null, ...funcParts), [superClassSpec]);
+  if (type === 'ClassExpression') return result;
 
   if (options.declarationWrapper && state.classHolder === options.classHolder /* i.e. toplevel */) {
     result = n.funcCall(
