@@ -5,8 +5,9 @@ Rewriting JavaScript code to introduce first-class contexts and tools to manipul
 ## The Lively debugger
 
 `run(fn, registry, args, mapping)` (`lib/stackReification.js`) executes a rewritten
-version of `fn` natively. The rewritten code records scopes, the current AST node and
-computed expression results; a `debugger` statement or an exception unwinds through
+version of `fn` natively, or interprets `fn` when it is a generator or contains a `for…of`
+loop. The rewritten code records scopes, the current AST node and computed expression
+results; a `debugger` statement or an exception unwinds through
 `UnwindException`, and `Continuation.fromUnwindException` turns the recorded state into
 interpreter `Frame`s. A `Continuation` continues in the AST interpreter (`lib/interpreter.js`):
 `resume()` takes no arguments; `stepOver()`, `stepInto()`, `stepOut()`, `runToLine(line)`,
@@ -22,38 +23,79 @@ the original module source and a workspace, while the world keeps running.
 - In the IDE, `System.debuggerInterception` is `true` unless it is set before studio
   initialization. A module loaded or saved with an actual `debugger;` statement is then
   intercepted: calling its functions normally, from buttons or callbacks, stops at the
-  statement and opens the debugger. Exceptions propagate as usual.
+  statement and opens the debugger. Exceptions propagate as usual. Non-ES modules, mocha test
+  modules and modules whose id starts with `esm:` or contains `/node_modules/` are not
+  intercepted automatically, so calling their functions does not stop at their `debugger;`
+  statements.
 - The System Browser's module menu entry **Toggle module debugger interception**, or
   `await module('my-project/file.js').setDebuggingEnabled(true)` (`module` from
-  `lively.modules`), enables interception explicitly. It wraps the current definitions without
-  rerunning the module, and also opens the debugger on uncaught exceptions while the module is
-  on the captured stack.
-- An intercepted module runs all of its functions rewritten, not only those with a `debugger;`
-  statement. The rewritten code records its scopes and expression results, which costs time in
+  `lively.modules`), enables interception explicitly, also for a module without a `debugger;`
+  statement. It wraps the current definitions without rerunning the module; the debugger
+  reaches the module's variables and also opens on uncaught exceptions while the module is on
+  the captured stack. When interception is turned off, the module's functions run natively
+  again; closures created while it was on run past their stops with a one-time warning, and
+  their exceptions reach their callers unchanged.
+- An intercepted module runs its functions rewritten, not only those with a `debugger;`
+  statement. Generators and functions with a `for…of` loop run natively: a module function
+  unless it contains a `debugger;` statement of its own, a nested one unless a `debugger` or
+  `with` statement appears anywhere in it. The debugger interprets the others, and a call of a
+  native one that Step Into enters. A nested native one reads and assigns the variables of the
+  frames around it. A function that runs natively is a native caller of the functions it calls
+  (see Native callers); an exception that its own code throws does not open the debugger.
+  Parameter default values see the variables around the function, not the declarations of its
+  body.
+- The rewritten code records its scopes and expression results, which costs time in
   proportion to the work a function does: a computation-heavy function runs two to three orders
   of magnitude slower than natively. Remove `debugger;` statements after debugging; Lively's
   package sources outside tests, examples and docs have none
   (`lively.modules/tests/debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements. References to
   native functions taken before interception was enabled stay native. Computed class member
-  keys are not intercepted. A function whose syntax the rewriter does not support runs natively
-  and warns once. So do the methods of a class whose source neither lively.ast nor the module's
-  transpiler parses, and methods whose property cannot be redefined, such as those of a frozen
-  prototype. Babel compiles intercepted modules; a module with a `debugger;` statement that
-  Babel cannot compile for debugging is compiled by SWC, runs without interception and warns.
+  keys are not intercepted. A function that contains syntax the debugger does not run runs
+  natively and warns once: class syntax (also fields and private names), `super`, `import()`,
+  `import.meta`, a direct `eval`, or, in a sloppy function with simple parameters, a use of the
+  elements of `arguments` together with an assignment to a parameter or an element of
+  `arguments`. `run` and `runWithCapturedBindings` throw
+  `The Lively debugger cannot run … syntax` for such a function, and Step Into calls it
+  natively. The methods of a class whose source neither lively.ast nor the module's transpiler
+  parses, and methods whose property cannot be redefined, such as those of a frozen prototype,
+  also run natively and warn. Babel compiles intercepted modules; a module with a `debugger;`
+  statement that Babel cannot compile for debugging is compiled by SWC, runs without
+  interception and warns.
+
+### Native callers
 
 A native caller, an uninstrumented function or a built-in, is the boundary of a captured
-computation. Calls that instrumented code makes through `call`, `apply`, `Reflect.apply`,
-`Reflect.construct` or a bound function, its implicit calls such as getters, and the callbacks
-of the Array methods `sort`, `filter`, `forEach`, `some`, `every`, `map`, `reduce` and
-`reduceRight`, which have rewritten versions while a captured computation runs, stay in the
-computation; other built-ins are native callers. A function that a native caller calls and that
-completes keeps its synchronous result; one that stops returns a promise of the result the
+computation. Calls that debugged code makes through `call`, `apply`, `Reflect.apply`,
+`Reflect.construct` or a function that it bound with `.bind` to a debugged function, the
+getters and setters of debugged code, and the callbacks of the Array methods `sort`, `filter`,
+`forEach`, `some`, `every`, `map`, `reduce` and `reduceRight`, which have rewritten versions
+while a captured computation runs, stay in the computation. Other built-ins and functions
+bound by other code or through `Function.prototype.bind.call` are native callers. An async
+function owns its suspension: debugged code that calls it receives its promise and continues at
+the function's first `await`, as natively, and the function's stops are stops below a native
+caller.
+
+The IDE installs the module debugger when the studio starts, lively.modules when it intercepts
+a module. A function that a native caller calls and that completes keeps its synchronous
+result. One that stops opens a debugger window and returns a promise of the result the
 debugger eventually completes with, and the native caller continues with that promise: `find`
-takes it as a match, `Map#forEach` visits the next entry. Closing the debugger abandons the
-computation and resolves that promise to `undefined`. While an action runs the computation,
-e.g. a Proceed waiting for an `await`, the debugger ignores other actions; closed meanwhile, it
-still delivers a completion, and a new stop or a failure resolves the promise to `undefined`.
+takes it as a match, `Map#forEach` visits the next entry. Without the module debugger, the
+stop runs past with a one-time warning. Closing the debugger abandons the computation and
+resolves that promise to `undefined`. While an action runs the computation, e.g. a Proceed
+waiting for an `await`, the debugger ignores other actions; closed meanwhile, it still delivers
+a completion, and a new stop or a failure resolves the promise to `undefined`.
+
+Some native callers cannot wait for the debugger: conversions to primitive values for
+operators and template literals (`valueOf`, `toString` and `Symbol.toPrimitive` that debugged
+code does not call directly), and the iteration of a spread in an array literal or in the
+arguments of a call or `new`, or of the array destructuring of a declaration, which calls
+iterator methods and what the body of a native generator calls. What they call does not stop:
+closures of debugged code run past their stops with a one-time warning, the other functions of
+an intercepted module run natively. A synchronous generator that the debugger interprets runs
+past its stops to its next `yield` when code other than a call of debugged code or an
+interpreted `for…of` loop requests its next value: a spread, `Array.from`, a destructuring or a
+`for…of` loop that runs natively.
 
 ### Retained runtime closures
 
@@ -91,14 +133,39 @@ Node: it reads the scopes of any function they pass, Node functions included.
 - Resuming adds microtasks, so the interleaving with unrelated promise chains can differ from
   native execution; the effects of each chain keep their order.
 - Rewritten async functions are ordinary `Function`s: they have no `AsyncFunction` tag or
-  constructor.
+  constructor. Generators that the debugger interprets are objects of the debugger: their
+  `Object.prototype.toString` is `[object Object]`, their prototype differs from the native
+  one, and they are no instances of their function.
+- Interpreted functions carry enumerable helper properties, such as `isInterpretableFunction`
+  and `ast`; closures that rewritten code creates carry non-enumerable `_cachedAst`,
+  `_cachedScopeObject` and `livelyDebuggingEnabled`. The `toString` of such a closure returns
+  its source as written in the module, from which lively.bindings recreates converters; the
+  same closure of a module that is not intercepted returns its compiled source.
+- Closures that an interpreted (resumed or stepped) frame creates stay interpreted, also
+  generators and functions with a `for…of` loop. Step Into cannot enter a generator object
+  that a native generator function created before stepping; Step Into the call that creates it.
+- The interpreter calls the accessors of debugged code itself, so a Proxy's `get` and `set`
+  traps do not run for them, while its descriptor and prototype traps do; other accessors run
+  natively, through the traps.
+- The debugger treats a function as strict only with a `'use strict'` directive of its own:
+  the interpreter converts the primitive receivers of other functions to objects, and their
+  block function declarations are also variables of the function (Annex B). Arrow functions in
+  resumed or restored frames read `new.target` as `undefined`.
+- Unlike that of a declaration, the array destructuring of an assignment, a parameter or a
+  nested pattern iterates as part of the computation: a stop in what that iteration calls, such
+  as in the body of a native generator, ends that generator, and resuming does not continue the
+  destructuring where it stopped.
 - A world saved while an `await` is pending restores it as a checkpoint without its operation:
   Proceed asks for the awaited result.
 - Timers, sockets and OS handles are not saved. Array and string iteration can be saved
-  mid-loop; saving an active native iterator without a serializable cursor fails. The debugger
-  does not step into native code.
+  mid-loop; saving an active native iterator without a serializable cursor fails. Arrays and
+  template objects are saved by value, so each reference restores as a copy of its own;
+  accessor properties restore as data properties. The debugger does not step into native code.
 - Restart Frame repeats the effects of the statements it runs again. Apply Saved Method
-  continues in saved source only if the executed code and the arguments are unchanged.
+  continues in saved source only if the executed code, the arguments and the `let`, `const` and
+  function declarations of the blocks around the current statement are unchanged; otherwise it
+  asks for Restart Frame ("Executed code or arguments changed. …" or "The let, const or
+  function declarations of a block around the current statement changed; …").
 
 ### Tests
 
@@ -146,7 +213,7 @@ openLiveCounter();
 | `nestedLesson` | Step Over, Step Into `double`, inspect `value`, Step Out | The caller receives the result of the single call. |
 | `nestedLesson` | Step Into `double`, **Return** `7` | The caller continues with `7`. |
 | `missingMethodLesson` | Inspect `exception`; **Edit Method** adds `convertStep(value) { return Number(value); }`; **Retry** | The failed call runs again; `this.lessonVisits` stays `1`. |
-| `awaitLesson` | Move a window during the timer; repair `amount`; Proceed | The frame stops after the await; the repair reaches the count. |
+| `awaitLesson` | Move a window during the timer; repair `amount`; Proceed | The frame stops after the await; the repair reaches the count, and the status message shows the lesson result once the computation completes. |
 | `exceptionLesson` | Set `this.rejectLesson = true`, Proceed into the catch | The catch binding is visible; `finally` runs once on completion. |
 | any | Select a line, **Run to Cursor** | The earlier statements run; the selected one has not. |
 | any | Save an edit after the current statement, **Apply Saved Method** | The edit runs with the existing locals; an edit before it requires Restart Frame. |
