@@ -1,4 +1,4 @@
-/* global describe, it, afterEach, $world */
+/* global describe, it, afterEach, $world, System */
 import { expect } from 'mocha-es6';
 import { pt, Color } from 'lively.graphics';
 import { promise } from 'lively.lang';
@@ -447,18 +447,32 @@ describe('lively debugger', function () {
     let resolveAwait, model, completed = false;
     const pending = new Promise(resolve => { resolveAwait = resolve; });
     const stopped = run(fn('function task () { debugger; return pending; }'), null, [], { pending });
-    const runtime = installModuleDebugger({ get () { return {}; } }, { async open (continuation, callbacks) { model = await debuggerFor(continuation, callbacks); } });
-    const caller = runtime.deliver(stopped).then(value => { completed = true; return value; });
-    while (!model) await new Promise(resolve => setTimeout(resolve, 10));
-    const proceeding = model.proceed();
+    // The module debugger of the IDE opens the stop through `debuggerFor` while the test runs.
+    const runtime = installModuleDebugger(System), open = runtime.open;
+    runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
     try {
+      const caller = runtime.deliver(stopped).then(value => { completed = true; return value; });
+      while (!model) await new Promise(resolve => setTimeout(resolve, 10));
+      const proceeding = model.proceed();
       await model.closeDebugger();
       await Promise.resolve(); await Promise.resolve();
       expect(completed, 'closing a running Proceed does not resolve the caller').equals(false);
       resolveAwait(42);
       expect(await proceeding).equals(42);
       expect(await caller, 'the caller receives the result').equals(42);
-    } finally { resolveAwait(42); }
+    } finally {
+      runtime.open = open;
+      resolveAwait(42);
+    }
+  });
+
+  it('delivers the stops of computations at native callers to the module debugger of the IDE', async () => {
+    const runtime = System.get('@lively-env').moduleDebugger, open = runtime.open, reasons = [];
+    runtime.open = (continuation, { onComplete }) => { reasons.push(continuation.reason); onComplete(); };
+    try {
+      const { returnValue } = run(fn('function task () { const log = []; new Map([[1, "a"]]).forEach(function (value) { debugger; log.push(value); }); return log; }'));
+      expect([returnValue, reasons]).deep.equals([[], ['debugger']]);
+    } finally { runtime.open = open; }
   });
 
   it('ignores further actions while the resumed computation waits for its await', async () => {
