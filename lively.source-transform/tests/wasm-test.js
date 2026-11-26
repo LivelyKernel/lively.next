@@ -1,8 +1,10 @@
 /* global before, after, describe, it, System */
 import { expect } from 'mocha-es6';
 import { parse } from 'lively.ast';
+import { fun } from 'lively.lang';
 import { resource } from 'lively.resources';
 import { getSystem, removeSystem } from 'lively.modules';
+import module from 'lively.modules/src/module.js';
 import { initializeClass } from 'lively.classes/runtime.js';
 import { initWasm, isAvailable, swcTransform } from '../swc/browser-transform.js';
 import { setupSwcTranspiler, SwcBrowserTranspiler } from '../swc/transpiler-setup.js';
@@ -178,14 +180,14 @@ describe('classes in modules compiled by SWC and by Babel', function () {
     }
   };
   let count = 0;
-  /** Loads `source` with `engine` and answers its export `result`. */
-  async function resultOf (engine, source) {
+  /** Loads `source` with `engine` and answers what `check` answers for its exports and module. */
+  async function withModule (engine, source, check) {
     const name = 'class-engines-' + engine, S = getSystem(name, { baseURL: dir }), id = dir + `module${count++}.js`;
     S.useModuleTranslationCache = false;
     try {
       await engines[engine](S);
       await resource(id).write(source);
-      return (await S.import(id)).result;
+      return await check(await S.import(id), module(S, id));
     } finally { removeSystem(name); }
   }
 
@@ -216,7 +218,17 @@ describe('classes in modules compiled by SWC and by Babel', function () {
       'export class superclass { m() { return new superclass().constructor === superclass; } } export const result = new superclass().m();', true]
   ]) {
     for (const engine of Object.keys(engines)) {
-      it(`${title} (${engine})`, async () => expect(await resultOf(engine, source)).deep.equals(expected));
+      it(`${title} (${engine})`, async () => expect(await withModule(engine, source, ({ result }) => result)).deep.equals(expected));
     }
+  }
+
+  for (const engine of Object.keys(engines)) {
+    it(`locates declarations that follow non-ASCII characters, also to enable debugging (${engine})`, () =>
+      withModule(engine, '// λ → 😀\nexport class A { m() { return 1; } }\nexport function f(a) { return a + 1; }', async ({ A, f }, mod) => {
+        const meta = A[Symbol.for('lively-object-meta')];
+        expect([meta.moduleSource.slice(meta.start, meta.end), fun.extractBody(f)]).deep.equals(['class A { m() { return 1; } }', 'return a + 1;']);
+        await mod.setDebuggingEnabled(true);
+        expect([new A().m(), typeof A.prototype.m[Symbol.for('lively-debug-function-source')]]).deep.equals([1, 'string']);
+      }));
   }
 });

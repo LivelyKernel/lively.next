@@ -35,7 +35,8 @@ impl swc_ecma_visit::VisitMut for LivelyTransformVisitor {
                 self.config.module_id.clone(),
                 self.config.package_name.clone(),
                 self.config.package_version.clone(),
-            );
+            )
+            .with_original_source(self.config.original_source.as_deref());
             program.visit_mut_with(&mut class_transform);
         }
 
@@ -175,6 +176,37 @@ mod tests {
         let input = "export class Color {}";
         let output = transform_code(input, config);
         assert!(output.contains("__varRecorder__.Color = Color"));
+    }
+
+    #[test]
+    fn test_source_locations_are_offsets_of_the_original_source_string() {
+        let input = "// λλ → 😀\nexport class A { m() { return 1; } }\nexport function f() { return 2; }";
+        let mut config = LivelyTransformConfig {
+            declaration_wrapper: Some("defVar_test".to_string()),
+            source_accessor_name: Some("__lvOriginalCode".to_string()),
+            original_source: Some(input.to_string()),
+            ..Default::default()
+        };
+        config.class_to_function = Some(config::ClassToFunctionConfig {
+            class_holder: "__varRecorder__".to_string(),
+            function_node: "initializeES6ClassForLively".to_string(),
+            current_module_accessor: "module.id".to_string(),
+            source_accessor_name: Some("__lvOriginalCode".to_string()),
+        });
+        let output = transform_code(input, config);
+        // JavaScript indexes strings in UTF-16 code units.
+        let offset = |text: &str| input[..input.find(text).unwrap()].encode_utf16().count();
+        for declaration in ["class A { m() { return 1; } }", "function f() { return 2; }"] {
+            let (start, end) = (offset(declaration), offset(declaration) + declaration.len());
+            assert!(
+                output.contains(&format!("start: {},", start)) && output.contains(&format!("end: {},", end)),
+                "{} is located at {}-{}: {}",
+                declaration,
+                start,
+                end,
+                output
+            );
+        }
     }
 
     #[test]

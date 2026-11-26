@@ -5,6 +5,7 @@ use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::utils::ast_helpers::*;
 use crate::utils::scope_analyzer::ScopeAnalyzer;
+use crate::utils::source_positions::SourcePositions;
 
 /// Transform that captures top-level variables into a recorder object
 ///
@@ -45,6 +46,9 @@ pub struct ScopeCapturingTransform {
 
     /// Original module source, embedded into source metadata when present.
     original_source: Option<String>,
+
+    /// Converts span positions into the `start`/`end` offsets of source metadata.
+    positions: SourcePositions,
 
     /// Top-level variables that should be captured
     capturable_vars: HashSet<Id>,
@@ -332,6 +336,7 @@ impl ScopeCapturingTransform {
             module_id,
             current_module_accessor,
             source_accessor_name,
+            positions: SourcePositions::new(original_source.as_deref()),
             original_source,
             capturable_vars: HashSet::new(),
             exported_vars: HashSet::new(),
@@ -466,7 +471,7 @@ impl ScopeCapturingTransform {
                 "start",
                 Expr::Lit(Lit::Num(Number {
                     span: DUMMY_SP,
-                    value: span.lo.0.saturating_sub(1) as f64,
+                    value: self.positions.offset(span.lo) as f64,
                     raw: None,
                 })),
             ),
@@ -474,7 +479,7 @@ impl ScopeCapturingTransform {
                 "end",
                 Expr::Lit(Lit::Num(Number {
                     span: DUMMY_SP,
-                    value: span.hi.0.saturating_sub(1) as f64,
+                    value: self.positions.offset(span.hi) as f64,
                     raw: None,
                 })),
             ),

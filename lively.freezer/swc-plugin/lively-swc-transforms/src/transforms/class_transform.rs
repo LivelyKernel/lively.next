@@ -5,6 +5,7 @@ use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 use crate::config::ClassToFunctionConfig;
 use crate::utils::ast_helpers::*;
+use crate::utils::source_positions::SourcePositions;
 
 fn create_this_expr() -> Expr {
     Expr::This(ThisExpr { span: DUMMY_SP })
@@ -54,6 +55,8 @@ pub struct ClassTransform {
     /// nested classes, but uses a local class holder and does not subscribe to
     /// top-level superclass binding changes there.
     fn_depth: u32,
+    /// Converts span positions into the `start`/`end` offsets of the class metadata.
+    positions: SourcePositions,
 }
 
 struct SuperRewriter {
@@ -270,7 +273,14 @@ impl ClassTransform {
             _package_version: package_version,
             default_class_counter: 0,
             fn_depth: 0,
+            positions: SourcePositions::new(None),
         }
+    }
+
+    /// Offsets in class metadata index `source`, the source the transformed module was parsed from.
+    pub fn with_original_source(mut self, source: Option<&str>) -> Self {
+        self.positions = SourcePositions::new(source);
+        self
     }
 
     fn private_name_to_string(&self, private_name: &PrivateName) -> String {
@@ -428,7 +438,7 @@ impl ClassTransform {
                 "start",
                 Expr::Lit(Lit::Num(Number {
                     span: DUMMY_SP,
-                    value: class.span.lo.0.saturating_sub(1) as f64,
+                    value: self.positions.offset(class.span.lo) as f64,
                     raw: None,
                 })),
             ),
@@ -436,7 +446,7 @@ impl ClassTransform {
                 "end",
                 Expr::Lit(Lit::Num(Number {
                     span: DUMMY_SP,
-                    value: class.span.hi.0.saturating_sub(1) as f64,
+                    value: self.positions.offset(class.span.hi) as f64,
                     raw: None,
                 })),
             ),
