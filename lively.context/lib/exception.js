@@ -286,6 +286,9 @@ export function markInstrumented(func) {
   return func;
 }
 
+/** Whether `func` is a function of the debugger whose code reports its calls (see markInstrumented). */
+export function isInstrumented(func) { return instrumentedFunctions.has(func); }
+
 /** The uninstrumented function that runs on top of instrumented code, or null. */
 export function nativeCaller() { return debuggerState.nativeCaller || null; }
 
@@ -628,7 +631,7 @@ export class UnwindException {
     get isUnwindException() { return true }
 
     toString() {
-      return '[UNWIND] ' + this.error.toString();
+      return '[UNWIND] ' + String(this.error);
     }
 
     storeFrameInfo(/*...*/) {
@@ -659,6 +662,8 @@ export class UnwindException {
         const origin = frameFunction(frameState);
         const original = origin?.ast === ast ? origin.func : originalFunctions.get(ast);
         func = new AcornFunction(ast, functionScope.getParentScope(), original);
+        // The scope of a named function expression's own name is the parent of the function's scope.
+        functionScope.setParentScope(func.lexicalScope);
         if (ast.type === 'ArrowFunctionExpression') {
             func.lexicalThis = thiz;
             if (functionScope.has('arguments')) func.lexicalArguments = functionScope.get('arguments');

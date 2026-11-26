@@ -137,9 +137,9 @@ export function freeIdentifiers(fn) {
 
 /** Find the lexical receiver/arguments used by an arrow, including nested arrows. */
 export function lexicalCaptures(node) {
-  if (node.type !== 'ArrowFunctionExpression') return {this: false, arguments: false};
+  if (node.type !== 'ArrowFunctionExpression') return {this: false, arguments: false, newTarget: false};
   if (captures.has(node)) return captures.get(node);
-  const result = {this: false, arguments: false};
+  const result = {this: false, arguments: false, newTarget: false};
   const visit = (scope, argumentsBound = false) => {
     if (['FunctionDeclaration', 'FunctionExpression'].includes(scope.node.type)) return;
     argumentsBound ||= query.declarationsOfScope(scope, true).some(id => id.name === 'arguments');
@@ -147,7 +147,15 @@ export function lexicalCaptures(node) {
     result.arguments ||= !argumentsBound && scope.refs.some(ref => ref.name === 'arguments');
     scope.subScopes.forEach(child => visit(child, argumentsBound));
   };
-  visit(query.scopes(parseFunction(escodegen.generate(node), {sourceType: 'script'})));
+  // Parsed inside a function, the arrow may read new.target.
+  let scope = query.scopes(parseFunction('function () { return ' + escodegen.generate(node) + '; }', {sourceType: 'script'}));
+  while (scope.node.type !== 'ArrowFunctionExpression') scope = scope.subScopes[0];
+  visit(scope);
+  withMozillaAstDo(node, null, (next, child) => {
+    if (child.type === 'FunctionDeclaration' || child.type === 'FunctionExpression') return;
+    if (child.type === 'MetaProperty' && child.meta.name === 'new') result.newTarget = true;
+    next();
+  });
   captures.set(node, result);
   return result;
 }

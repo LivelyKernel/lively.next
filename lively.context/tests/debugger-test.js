@@ -615,6 +615,19 @@ const semantics = {
   'delete expressions of optional chains, which delete the last member unless the chain short-circuits':
     'const o = {a: {b: 1, c: 2, d: {e: 3}}}, frozen = Object.freeze({x: {y: 1}}); const r = [delete o?.a.b, delete o.a?.c, delete o.missing?.x,' +
     ' delete o?.a.d.e, delete o.a?.["d"], delete frozen?.x]; return [r, o];',
+  'thrown null and undefined, which catch clauses receive as they are': 'const out = []; try { throw null; } catch (e) { out.push(e === null); }' +
+    ' try { throw undefined; } catch (e) { out.push(e === undefined); } return out;',
+  'computed member keys, which convert once for each access': 'let n = 0; const k = {toString() { n++; return "a"; }}, o = {a: 1};' +
+    ' const v = o[k]; o[k] = 2; return [v, o.a, n];',
+  'proxies, whose traps run for reads and assignments of native accessors and for calls': 'const seen = [];' +
+    ' const map = new Proxy(new Map([[1, 2]]), {get(t, k) { return k === "size" ? 42 : Reflect.get(t, k); }});' +
+    ' const object = new Proxy({}, {set(t, k, v) { seen.push(String(k)); return true; }}); object.__proto__ = null;' +
+    ' const callable = new Proxy(function () { return 1; }, {apply() { return 2; }}); return [map.size, seen, callable()];',
+  'new.target in arrows, the receivers of sloppy functions and the names of function expressions':
+    'function C() { const read = () => new.target === C; this.r = read(); } function f() { return this; }' +
+    ' const fact = function self(n) { return n ? n * self(n - 1) : 1; };' +
+    ' return [new C().r, (() => typeof new.target)(), typeof f.call(5), f.call(null) === globalThis,' +
+    ' (function () { "use strict"; return this; }).call(5), fact(5)];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +

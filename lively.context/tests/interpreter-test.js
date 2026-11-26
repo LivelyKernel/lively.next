@@ -144,8 +144,10 @@ describe('interpretation', function() {
   });
 
   it('handles this in function calls', function() {
+    // A sloppy function receives a primitive receiver as its wrapper object.
     var node = parse('function foo() { return this; } foo.bind(4)();');
-    expect(interpret(node)).to.equal(4);
+    const result = interpret(node);
+    expect([typeof result, result.valueOf()]).deep.equals(['object', 4]);
   });
 
   it('handles this when bound using bind()', function() {

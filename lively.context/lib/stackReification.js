@@ -396,7 +396,7 @@ export function run(func, astRegistry, args, optMapping) {
       return { isContinuation: false, returnValue: withNativeCaller(null, () => func.apply(optMapping && optMapping.this, args || [])) };
   } catch (e) {
       // e will not be an UnwindException in rewritten system (gets unwrapped)
-      if (!e.isUnwindException && !e.unwindException) throw e;
+      if (!e?.isUnwindException && !e?.unwindException) throw e;
       e = e.isUnwindException ? e : e.unwindException;
       const continuation = Continuation.fromUnwindException(e);
       if (continuation.reason !== 'await') return continuation;
@@ -868,7 +868,7 @@ export class Continuation {
       const current = savedMethodForFrame(frame);
       if (current) {
           const ast = asRewrittenClosure(current).originalAst;
-          frame.func = new AcornFunction(ast, frame.func.lexicalScope, current);
+          frame.func = new AcornFunction(ast, frame.func.outerScope(), current);
       }
       frame.reset();
       return continuationFromStepResult(new Interpreter({captureErrors: true}).stepToNextStatement(frame));
@@ -929,7 +929,9 @@ export class Continuation {
       for (const pending of [frame.pendingIterator, frame.pendingDelegate]) {
           if (pending) pending.key = remapKey(pending.key);
       }
-      frame.func = new AcornFunction(newAst, frame.func.lexicalScope, current);
+      const functionScope = frame.getFunctionScope();
+      frame.func = new AcornFunction(newAst, frame.func.outerScope(), current);
+      functionScope.setParentScope(frame.func.lexicalScope);
       frame.alreadyComputed = computed;
       frame.setPC(pc);
       for (let scope = frame.getScope(); scope; scope = scope.getParentScope()) {

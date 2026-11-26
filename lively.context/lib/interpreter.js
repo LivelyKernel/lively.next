@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, parseFunction, query } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, withNativeCaller, nativeFrameClosure } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
 
@@ -77,9 +77,13 @@ const unassigned = Symbol('unassigned');
 /** The Number or BigInt that `++` and `--` convert `value` to. */
 function toNumeric(value) { return -(-value); }
 
+/** The property key that `value` converts to, as a member access converts its computed key once. */
+function toPropertyKey(value) {
+  return value !== null && (typeof value === 'object' || typeof value === 'function') ? Reflect.ownKeys({[value]: undefined})[0] : value;
+}
+
 /** The getter or setter (`kind`) of the property `key` that `object` owns or inherits, as __lookupGetter__ finds it. */
 function lookupAccessor(object, key, kind) {
-  if (key !== null && (typeof key === 'object' || typeof key === 'function')) key = Reflect.ownKeys({[key]: undefined})[0];
   for (let owner = Object(object); owner; owner = Reflect.getPrototypeOf(owner)) {
     const descriptor = Reflect.getOwnPropertyDescriptor(owner, key);
     if (descriptor) return descriptor[kind];
@@ -141,9 +145,9 @@ export class Interpreter {
       // Interpreted code is instrumented: the functions it calls have no native caller.
       withNativeCaller(null, () => this.accept(node, state));
     } catch (e) {
-      if (lively.Config && lively.Config.loadRewrittenCode && e.unwindException)
+      if (lively.Config && lively.Config.loadRewrittenCode && e?.unwindException)
         e = e.unwindException;
-      if (e.isUnwindException && !frame.isResuming()) {
+      if (e?.isUnwindException && !frame.isResuming()) {
         frame.setPC(custom.findNodeByAstIndex(frame.getOriginalAst(), e.error.astIndex));
         e.shiftFrame(frame);
       }
@@ -171,9 +175,18 @@ export class Interpreter {
     let key = node.property.name;
     if (node.property.type !== 'Identifier' || node.computed) {
       this.accept(node.property, state);
-      key = state.result;
+      key = toPropertyKey(state.result);
     }
     return state.memberReference = {node, object, key};
+  }
+
+  /**
+   * Whether the interpreter calls the accessor `func` itself, as an implicit call that can stop and that Step Into
+   * enters: an accessor of debugged code or one with a debugger statement. Other accessors run natively, through
+   * the traps of proxies.
+   */
+  callsAccessor(func) {
+    return !!func && (isInstrumented(func) || func.livelyDebuggingEnabled === true || this.functionHasDebugger(func));
   }
 
   /**
@@ -190,7 +203,7 @@ export class Interpreter {
     }
     var {object: obj, key: prop} = reference;
     var setter = obj != null && lookupAccessor(obj, prop, 'set');
-    if (setter) {
+    if (this.callsAccessor(setter)) {
       const frame = state.currentFrame;
       // A resumed setter completes the expression with its value instead of the setter result.
       frame.setterResult = {astIndex: site.astIndex, value: siteValue};
@@ -254,11 +267,13 @@ export class Interpreter {
     // when their caller is being resumed by the interpreter.
     if (!isNew && func[Symbol.for('lively-debug-async')]) return this.callAsInstrumentedCode(func, recv, argValues, () => Reflect.apply(func, recv, argValues));
     var origFunc = func;
+    // A wrapper of debugged code that is no function of the debugger, such as a Proxy with an apply trap, is called as it is.
+    const wrapper = !isInstrumented(func) && !this.isNative(func) && (func.isInterpretableFunction === true || func.livelyDebuggingEnabled === true);
 
-    if (this.shouldHaltAtNextCall() || !this.isNative(func) && func.livelyDebuggingEnabled || this.functionHasDebugger(func))
+    if (!wrapper && (this.shouldHaltAtNextCall() || !this.isNative(func) && func.livelyDebuggingEnabled || this.functionHasDebugger(func)))
       func = this.fetchInterpretedFunction(func) || func;
 
-    const interpreted = this.shouldInterpret(frame, func);
+    const interpreted = !wrapper && this.shouldInterpret(frame, func);
     if (interpreted) {
       func.setParentFrame(frame);
       if (this.shouldHaltAtNextCall()) {
@@ -298,7 +313,7 @@ export class Interpreter {
     frame.callSite = node;
     try { return this.invoke(recv, func, args, frame, false); }
     catch (e) {
-      if (lively.Config && lively.Config.loadRewrittenCode && e.unwindException) e = e.unwindException;
+      if (lively.Config && lively.Config.loadRewrittenCode && e?.unwindException) e = e.unwindException;
       if (e?.isUnwindException && !frame.isResuming()) {
         frame.setPC(node);
         e.shiftFrame(frame);
@@ -347,7 +362,7 @@ export class Interpreter {
         this.runWithFrame(frame.getOriginalAst(), frame);
     } catch (e) {
       // TODO: create continuation
-      if (!e.isUnwindException && !e.unwindException) throw e;
+      if (!e?.isUnwindException && !e?.unwindException) throw e;
       if (e.isUnwindException && e.error.toString() == 'Break')
         e = e.error;
       return e;
@@ -482,7 +497,8 @@ export class Interpreter {
           e.shiftFrame(frame);
         }
       }
-      if (!frame.isResuming() && e.error && e.error.toString() != 'Break') {
+      // Any value can be thrown, also null and undefined.
+      if (!frame.isResuming() && e?.error && e.error.toString() != 'Break') {
         frame.setPC(node);
         e.shiftFrame(frame);
       }
@@ -1163,6 +1179,7 @@ export class Interpreter {
     const fn = new Function(node, frame.getScope());
     if (lexicalCaptures(node).this) fn.lexicalThis = frame.getThis();
     if (lexicalCaptures(node).arguments) try { fn.lexicalArguments = frame.getArguments(); } catch (error) {}
+    if (lexicalCaptures(node).newTarget) fn.lexicalNewTarget = frame.getNewTarget();
     state.result = fn.asFunction();
   }
 
@@ -1376,7 +1393,7 @@ export class Interpreter {
       state.result = this.invoke(recv, fn, args, state.currentFrame, node.type === 'NewExpression');
     } catch (e) {
       if (e?.isUnwindException && e.error?.reason === 'bindings') frame.pendingCall = {node, recv, fn, args};
-      if (lively.Config && lively.Config.loadRewrittenCode && e.unwindException)
+      if (lively.Config && lively.Config.loadRewrittenCode && e?.unwindException)
         e = e.unwindException;
       state.result = e;
       state.currentFrame.setPC(node);
@@ -1399,11 +1416,11 @@ export class Interpreter {
         property = node.property.name;
       else {
         this.accept(node.property, state);
-        property = state.result;
+        property = toPropertyKey(state.result);
       }
     }
     var getter = object != null && lookupAccessor(object, property, 'get');
-    if (getter) {
+    if (this.callsAccessor(getter)) {
       state.result = this.invokeImplicitly(node, object, getter, [], state);
     } else {
       state.result = object[property];
@@ -1426,7 +1443,7 @@ export class Interpreter {
 
   visitMetaProperty(node, state) {
     if (node.meta.name !== 'new' || node.property.name !== 'target') throw new Error('Unsupported meta property');
-    state.result = state.currentFrame.newTarget;
+    state.result = state.currentFrame.getNewTarget();
   }
 
   visitLiteral(node, state) {
@@ -1625,7 +1642,7 @@ for (const method of ['next', 'throw', 'return']) markInstrumented(ManagedGenera
 
 export class Function {
 
-  get __dont_serialize__() { return ['_cachedFunction', 'originalFunction', 'capturedFrameState', '_restoredFunction', 'runtimeObjectMeta', 'lexicalArguments', 'lexicalThis']; }
+  get __dont_serialize__() { return ['_cachedFunction', 'originalFunction', 'capturedFrameState', '_restoredFunction', 'runtimeObjectMeta', 'lexicalArguments', 'lexicalThis', 'lexicalNewTarget']; }
 
   __after_deserialize__() {
     restoreNodePrototypes(this.node);
@@ -1697,6 +1714,25 @@ export class Function {
       }
     }
     this.prepareFunction(optFunc);
+    this.lexicalScope = this.withOwnName(scope);
+  }
+
+  /** `scope`, or for a named function expression a scope around it that binds the name to the function, as JavaScript does. */
+  withOwnName(scope) {
+    const name = this.node.type === 'FunctionExpression' && this.node.id?.name;
+    if (!name) return scope;
+    const ownName = new Scope({[name]: this.originalFunction || this._cachedFunction}, scope);
+    ownName.isFunctionNameScope = true;
+    return ownName;
+  }
+
+  /** The scope in which the function was created, outside of the scope of its own name. */
+  outerScope() { return this.lexicalScope?.isFunctionNameScope ? this.lexicalScope.getParentScope() : this.lexicalScope; }
+
+  /** Whether the function has a 'use strict' directive of its own: its receiver is not converted to an object. */
+  isStrict() {
+    const body = this.node.body;
+    return body?.type === 'BlockStatement' && body.body.some(statement => statement.directive === 'use strict');
   }
 
   prepareFunction(optFunc) {
@@ -1807,7 +1843,7 @@ export class Function {
 
   apply(thisObj, argValues, interpreter, newTarget) {
     if (this.capturedFrameState) {
-      this.lexicalScope = Scope.recreateFromFrameState(this.capturedFrameState);
+      this.lexicalScope = this.withOwnName(Scope.recreateFromFrameState(this.capturedFrameState));
       delete this.capturedFrameState;
     }
     var // mapping = obj.extend({}, this.getVarMapping()),
@@ -1823,7 +1859,8 @@ export class Function {
     frame.constructorInvocation = !!this.originalFunction?.[Symbol.for('lively-debug-constructor')];
     // FIXME: add mapping to the new frame.getScope()
     if (this.node.type === 'ArrowFunctionExpression') frame.setThis(this.lexicalThis);
-    else if (thisObj !== undefined) frame.setThis(thisObj);
+    // A sloppy function receives the global object for undefined and null, and an object for a primitive value.
+    else if (thisObj !== undefined) frame.setThis(this.isStrict() || thisObj === null ? thisObj : Object(thisObj));
     frame.setArguments(argValues);
     if (this.node.generator) return new ManagedGenerator(frame);
     // TODO: reactivate when necessary
@@ -1842,9 +1879,9 @@ export class Function {
       // Interpreted code is instrumented: the functions it calls have no native caller.
       return withNativeCaller(null, () => interpreter.runWithFrame(this.node, frame));
     } catch (ex) {
-      if (lively.Config && lively.Config.loadRewrittenCode && ex.unwindException)
+      if (lively.Config && lively.Config.loadRewrittenCode && ex?.unwindException)
         ex = ex.unwindException;
-      if (ex.isUnwindException && !frame.getPC()) {
+      if (ex?.isUnwindException && !frame.getPC()) {
         var pc = custom.findNodeByAstIndex(frame.getOriginalAst(), ex.error.astIndex);
         frame.setPC(pc);
         ex.shiftFrame(frame);
@@ -2029,9 +2066,12 @@ export class Frame {
     throw new ReferenceError('arguments is not defined');
   }
 
+  /** The new.target of the frame; an arrow reads the one of the frame that created it. */
+  getNewTarget() { return this.func.node.type === 'ArrowFunctionExpression' ? this.func.lexicalNewTarget : this.newTarget; }
+
   setThis(thisObj) { return this.thisObj = thisObj; }
 
-  getThis() { return this.thisObj !== undefined ? this.thisObj : Global; }
+  getThis() { return this.thisObj !== undefined && (this.thisObj !== null || this.func?.isStrict?.()) ? this.thisObj : Global; }
 
   getException() { return this.exception; }
 
