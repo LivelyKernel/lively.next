@@ -232,8 +232,15 @@ export function __forOf(iterable, computed, astIndex, async = false) {
   return state;
 }
 
+/**
+ * Settle an error that a catch clause takes: drop the block scopes captured for it and close the
+ * iterators that its unwind left open. Control signals pass through catch clauses and keep both.
+ */
 export function __closeIteratorsAfterCatch(error) {
-  if (!error?.isUnwindException || isControlSignal(error.error)) return;
+  const thrown = error?.isUnwindException ? error.error : error;
+  if (isControlSignal(thrown)) return;
+  if (thrown && (typeof thrown === 'object' || typeof thrown === 'function')) capturedScopes.delete(thrown);
+  if (!error?.isUnwindException) return;
   for (const iterator of error.iteratorsToClose || []) {
     iterator.suspended = false;
     iterator.return();

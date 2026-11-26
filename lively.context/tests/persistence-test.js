@@ -259,6 +259,15 @@ describe('suspended continuation and closure persistence', function () {
       .deep.equals([undefined, undefined]);
   });
 
+  it('keeps no block scope of an error that a rewritten catch took', async () => {
+    let block;
+    const {returnValue: error} = run(fn('function task(track) { try { { let big = track({payload: "big"}); null.missing; } }' +
+      ' catch (error) { return error; } }'), null, [value => { block = new WeakRef(value); return value; }]);
+    expect(error).instanceOf(TypeError);
+    await collectGarbage();
+    expect(block.deref(), 'the caught error does not retain the bindings of the block that threw it').equals(undefined);
+  });
+
   it('interns rewritten code across transient closures without sharing captures', () => {
     const registry = getCurrentASTRegistry();
     let firstAst, length;
