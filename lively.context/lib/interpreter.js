@@ -1,5 +1,5 @@
 import { obj, arr } from "lively.lang";
-import { walk, custom, escodegen, parseFunction, query } from "lively.ast";
+import { walk, custom, escodegen, parse, parseFunction, query } from "lively.ast";
 import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, withNativeCaller, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
@@ -23,6 +23,18 @@ export function RestoredFunction() {
     Object.defineProperty(fn, 'name', {value: fn.interpretedFunction.name(), configurable: true});
   };
   return fn;
+}
+
+const astNodePrototype = Object.getPrototypeOf(parse(''));
+/**
+ * Give the nodes of the restored AST `node` the prototype of parsed nodes: a saved node is an expression that
+ * restores plain objects, and the next save writes a node again as such an expression.
+ */
+function restoreNodePrototypes(node) {
+  if (!node || typeof node !== 'object' || Object.getPrototypeOf(node) === astNodePrototype) return;
+  if (Array.isArray(node)) return node.forEach(restoreNodePrototypes);
+  if (typeof node.type === 'string') Object.setPrototypeOf(node, astNodePrototype);
+  Object.values(node).forEach(restoreNodePrototypes);
 }
 
 export function serializeManagedFunction(fn, interpreted, pool, snapshots, path) {
@@ -1609,6 +1621,7 @@ export class Function {
   get __dont_serialize__() { return ['_cachedFunction', 'originalFunction', 'capturedFrameState', '_restoredFunction', 'runtimeObjectMeta', 'lexicalArguments', 'lexicalThis']; }
 
   __after_deserialize__() {
+    restoreNodePrototypes(this.node);
     if (this.serializedLexicalArguments) {
       this.lexicalArguments = this.serializedLexicalArguments.values;
       delete this.serializedLexicalArguments;

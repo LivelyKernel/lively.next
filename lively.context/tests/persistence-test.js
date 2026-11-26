@@ -50,6 +50,16 @@ describe('suspended continuation and closure persistence', function () {
     expect([root(), root()]).deep.equals([3, 4]);
   });
 
+  it('saves a restored continuation again, also after Proceed to its next stop, through three generations', () => {
+    for (const [source, expected] of [['function task() { let n = 1; debugger; n++; debugger; return n; }', 2],
+      ['function task() { const f = function inner() { let k = 2; debugger; k++; debugger; return k; }; return f(); }', 3],
+      ['() => { const values = [1]; debugger; values.push(2); debugger; return values; }', [1, 2]]]) {
+      const suspended = state => expect(state.isContinuation, source).equals(true);
+      const stopped = generations(generations(run(fn(source), null, [], {}), suspended).resume(), suspended);
+      expect(stopped.resume(), source).deep.equals(expected);
+    }
+  });
+
   it('keeps the lexical receiver and arguments interpreted callbacks reference through three generations', () => {
     for (const source of ['() => arguments[0]', '() => () => arguments[0]', '(value = arguments[0]) => value', '() => () => this']) {
       const value = {amount: 7}, read = callback => typeof callback() === 'function' ? callback()() : callback();
