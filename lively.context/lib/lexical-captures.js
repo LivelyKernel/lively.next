@@ -12,10 +12,10 @@ export function lexicalDeclarations(nodes) {
 /** The names that the patterns `nodes` declare. */
 function declaredNames(nodes) { return new Set(query.helpers.declIds(nodes).map(id => id.name)); }
 
-/** The let, const and function declarations that a block of `statements` binds. */
+/** The let, const, class and function declarations that a block of `statements` binds. */
 function blockNames(statements) {
   return new Set([...lexicalDeclarations(statements).map(([name]) => name),
-    ...statements.filter(node => node.type === 'FunctionDeclaration').map(node => node.id.name)]);
+    ...statements.filter(node => ['FunctionDeclaration', 'ClassDeclaration'].includes(node.type) && node.id).map(node => node.id.name)]);
 }
 
 /**
@@ -80,7 +80,7 @@ export function annexBFunctions(fn) {
  * The Identifier nodes in the function `fn` that reference a binding outside of `fn`. A function binds its
  * parameters, `arguments`, its var and function declarations and, as a function expression, its name;
  * parameter defaults do not see the declarations of the body. Blocks, switch statements and loop heads bind
- * their let, const and function declarations, catch clauses their parameter.
+ * their let, const, class and function declarations, catch clauses their parameter, a class its name in its body.
  */
 export function freeIdentifiers(fn) {
   const free = [];
@@ -127,8 +127,16 @@ export function freeIdentifiers(fn) {
         return ['init', 'test', 'update', 'left', 'right', 'body'].forEach(key => visit(node[key], inner));
       }
       case 'VariableDeclaration': return node.declarations.forEach(decl => { visitPattern(decl.id, scopes); visit(decl.init, scopes); });
+      case 'ClassDeclaration': case 'ClassExpression': {
+        const inner = node.id ? [...scopes, new Set([node.id.name])] : scopes;
+        visit(node.superClass, inner);
+        return visit(node.body, inner);
+      }
+      case 'StaticBlock': { const inner = [...scopes, blockNames(node.body)]; return node.body.forEach(statement => visit(statement, inner)); }
       case 'MemberExpression': visit(node.object, scopes); if (node.computed) visit(node.property, scopes); return;
-      case 'Property': if (node.computed) visit(node.key, scopes); return visit(node.value, scopes);
+      case 'Property': case 'MethodDefinition': case 'PropertyDefinition':
+        if (node.computed) visit(node.key, scopes);
+        return visit(node.value, scopes);
       case 'LabeledStatement': return visit(node.body, scopes);
       case 'BreakStatement': case 'ContinueStatement': case 'MetaProperty': return;
     }

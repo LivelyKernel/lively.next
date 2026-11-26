@@ -425,3 +425,22 @@ export function parameterClosures (log) {
   function called (p = parameterHelper('p', log)) { log.push('body ' + p); return 'f:' + p; }
   return [read(1), arrow(1), called()];
 }
+const ORIGIN = 1, FILL = 'black', KEY = 'k';
+function point (x, y) { return {x, y}; }
+/** Uses module bindings only in default values and computed keys of patterns: of parameters, declarations and nested functions. */
+export function patternDefaults (log) {
+  function params ({position = point(ORIGIN, ORIGIN)} = {}) { return position; }
+  function body (options) {
+    const {position = point(0, 0), fill = FILL, [KEY]: key = KEY} = options, [first = ORIGIN] = [];
+    return [position, fill, key, first];
+  }
+  const nested = options => (({at = point(2, 2)} = {}) => at)(options);
+  return [params(), body({}), nested()];
+}
+/** Uses module bindings in pattern defaults of a frame with a for…of loop, which the debugger interprets, also after a stop. */
+export function interpretedPatternDefaults (log) {
+  if (log === 'pause') debugger;
+  for (const _ of [0]) {}
+  const {late = ORIGIN, [KEY]: key = FILL} = {}, [first = point(ORIGIN, 2)] = [];
+  return [late, key, first, patternDefaults(log)];
+}

@@ -3,6 +3,7 @@ import { Scope, Frame, Function as AcornFunction, serializeManagedFunction } fro
 import { getCurrentASTRegistry, inferFunctionNames } from "lively.context";
 import { custom, query, escodegen, parseFunction, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
 import { addRecorderBindings, callAtNativeBoundary } from './stackReification.js';
+import { freeIdentifiers } from './lexical-captures.js';
 import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/src/runtime-closure.js';
 
 let Global = typeof window !== "undefined" ? window : globalThis;
@@ -20,9 +21,14 @@ function findInFrameStates(state, pick) {
 /** Recover function metadata from the invocation, rather than shared code. */
 function frameFunction(state) { return findInFrameStates(state, state => frameFunctions.get(state)); }
 export const capturedBindingMappings = debuggerState.capturedBindingMappings ||= new WeakSet();
-/** The distinct names of the free variables of the function `ast`. */
+/**
+ * The distinct names of the free variables of the function `ast`, also those that only default values and computed
+ * keys of patterns read, without the globals that lively.ast knows. A function declaration binds its own name, as
+ * a function expression does.
+ */
 export function freeVariableNames(ast) {
-  return [...new Set(query.findGlobalVarRefs('(' + escodegen.generate(ast) + ')').map(ref => ref.name))];
+  const names = freeIdentifiers(ast.type === 'FunctionDeclaration' ? {...ast, type: 'FunctionExpression'} : ast).map(id => id.name);
+  return [...new Set(names)].filter(name => !query.knownGlobals.includes(name));
 }
 const lexicalBindings = debuggerState.lexicalBindings ||= new WeakMap();
 const capturedScopes = debuggerState.capturedScopes ||= new WeakMap();

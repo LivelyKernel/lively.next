@@ -18,7 +18,7 @@ const asyncScenarios = ['nestedAwaits', 'microtaskOrder', 'finallyAfterAwait', '
 const exportedScenarios = ['sibA', 'sibB', 'sibE', 'sibF', 'sibG', 'sibSync', 'forOfThenReturn', 'forOfBeforeAwait', 'forAwaitCatchNoAwait',
   'forOfCatch', 'asyncMethodNoAwait', 'asyncMethodFromSync', 'getterAfterAwait', 'methodInClassAfterAwait', 'nativeValueOf', 'nativeGetter',
   'nativeLength', 'methodAfterAwait', 'delayedForAwaitSibling', 'compoundAwaitInLoop', 'iterationShapes', 'reflection', 'defaultValues',
-  'caughtNativeErrors', 'catchScopes', 'parameterClosures'];
+  'caughtNativeErrors', 'catchScopes', 'parameterClosures', 'patternDefaults', 'interpretedPatternDefaults'];
 const limits = ['nestedAwaits', 'microtaskOrder', 'asyncFnMeta'];
 
 /** Records Promise shape, effects, value and rejection; leaked unwind markers stay observable. */
@@ -298,6 +298,12 @@ describe('intercepted module semantics', function () {
     finally { console.warn = warn; }
     expect([results, warnings.map(warning => warning.split(' ')[6]), stops.length]).deep.equals([
       [control.evalLocals(), control.aliasedArguments(1), control.evalLocals(), control.aliasedArguments(1)], ['evalLocals', 'aliasedArguments'], 0]);
+  });
+
+  it('reads the module bindings of pattern defaults after a stop', async () => {
+    const pending = fixture.interpretedPatternDefaults('pause');
+    await finish(await nextStop());
+    expect(await pending).deep.equals(control.interpretedPatternDefaults('pause'));
   });
 
   it('returns the continuation of a stop to the run call of intercepted code', () => {
