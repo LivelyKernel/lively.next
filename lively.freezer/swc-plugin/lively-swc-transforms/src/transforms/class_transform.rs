@@ -61,6 +61,11 @@ struct SuperRewriter {
     function_node: String,
     is_static: bool,
     saw_direct_super_call: bool,
+    /// Whether `super` in object literal methods refers to the class, as in the property
+    /// descriptors of `static get properties()`. Elsewhere it refers to the object's prototype.
+    lowers_object_method_super: bool,
+    /// The number of object literal methods around the visited node whose `super` stays native.
+    native_super_depth: u32,
 }
 
 fn parse_config_expr(source: &str) -> Expr {
@@ -84,6 +89,8 @@ impl SuperRewriter {
             function_node: function_node.to_string(),
             is_static,
             saw_direct_super_call: false,
+            lowers_object_method_super: false,
+            native_super_depth: 0,
         }
     }
 
@@ -177,9 +184,22 @@ impl SuperRewriter {
 }
 
 impl VisitMut for SuperRewriter {
+    fn visit_mut_prop(&mut self, prop: &mut Prop) {
+        let native_super = !self.lowers_object_method_super
+            && matches!(prop, Prop::Method(_) | Prop::Getter(_) | Prop::Setter(_));
+        if native_super {
+            self.native_super_depth += 1;
+        }
+        prop.visit_mut_children_with(self);
+        if native_super {
+            self.native_super_depth -= 1;
+        }
+    }
+
     fn visit_mut_expr(&mut self, expr: &mut Expr) {
+        let lowers_super = self.native_super_depth == 0;
         match expr {
-            Expr::Call(call) => match &mut call.callee {
+            Expr::Call(call) if lowers_super => match &mut call.callee {
                 Callee::Super(_) => {
                     let new_expr = self.replace_direct_super_call(call.args.clone());
                     *expr = new_expr;
@@ -197,13 +217,13 @@ impl VisitMut for SuperRewriter {
                 }
                 Callee::Import(_) => {}
             },
-            Expr::SuperProp(super_prop) => {
+            Expr::SuperProp(super_prop) if lowers_super => {
                 if let Some(prop_expr) = self.super_prop_expr(&super_prop.prop) {
                     *expr = self.replace_super_get(prop_expr);
                     return;
                 }
             }
-            Expr::Assign(assign) => {
+            Expr::Assign(assign) if lowers_super => {
                 if let AssignTarget::Simple(SimpleAssignTarget::SuperProp(super_prop)) =
                     &assign.left
                 {
@@ -791,6 +811,9 @@ impl ClassTransform {
                             &self.config.function_node,
                             method.is_static,
                         );
+                        rewriter.lowers_object_method_super = method.is_static
+                            && method.kind == MethodKind::Getter
+                            && matches!(&method.key, PropName::Ident(key) if key.sym.as_ref() == "properties");
                         function.visit_mut_with(&mut rewriter);
 
                         let mut props = vec![create_prop("key", key_expr)];
@@ -1060,6 +1083,27 @@ mod tests {
         assert!(
             output.contains("const Example = __lively_class__;"),
             "methods refer to the class through an inner binding: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_object_method_super_stays_native_outside_static_properties() {
+        let output = transform_code(
+            "class Child extends Base { value() { return { __proto__: { value: 4 }, value() { return super.value + 1; }, get total() { return () => super.value; } }.value(); } }",
+        );
+        assert!(
+            output.matches("super.value").count() == 2 && !output.contains("_get("),
+            "super in object literal methods refers to the object's prototype: {}",
+            output
+        );
+        let output = transform_code(
+            "class Child extends Base { static get properties() { return { value: { get() { return super.prototype.value + 1; } } }; } }",
+        );
+        assert!(
+            output.contains("initializeES6ClassForLively._get(Object.getPrototypeOf(__lively_class__), \"prototype\", this)")
+                && !output.contains("super."),
+            "super in the property descriptors of static get properties refers to the class: {}",
             output
         );
     }

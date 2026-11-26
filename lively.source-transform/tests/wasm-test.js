@@ -206,6 +206,12 @@ describe('classes in modules compiled by SWC and by Babel', function () {
       'export class Example { create() { return new Example(); } } ' + reassign, true],
     ['keeps the class of its methods when the module reassigns the name of a class it exports later',
       'class Example { create() { return new Example(); } } export { Example }; ' + reassign, true],
+    ['keeps super native in object literal methods and lowers it in the descriptors of static get properties',
+      'class Base { get value() { return 3; } } export class Child extends Base { value() { return {__proto__: {value: 4},' +
+      ' value() { return super.value + 1; }, get total() { return (() => super.value + 2)(); }}; }' +
+      ' static get properties() { return {inherited: {get() { return super.prototype.value * 10; }}}; } }' +
+      ' const object = new Child().value(); export const result = [object.value(), object.total, Child.properties.inherited.get.call(new Child())];',
+    [5, 6, 30]],
     ['binds a class named superclass in its methods',
       'export class superclass { m() { return new superclass().constructor === superclass; } } export const result = new superclass().m();', true]
   ]) {
