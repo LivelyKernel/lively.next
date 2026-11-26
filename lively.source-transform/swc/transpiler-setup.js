@@ -127,16 +127,19 @@ class SwcBrowserTranspiler {
     if (module.debuggingEnabled) return null;
 
     // SWC emits neither retained closure cells nor their original source
-    // locations; Babel compiles modules whose nested closures are retained.
+    // locations; Babel compiles retained modules with closures over local
+    // variables: functions inside a function, a block, a loop or a catch clause.
     if (module.retainRuntimeClosures && module.sourceAccessorName && module.embedOriginalCode !== false) {
-      let nestedFunction = false;
+      let localClosure = false;
       const isFunction = node => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type);
+      const ownsLocals = node => isFunction(node) ||
+        ['BlockStatement', 'StaticBlock', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause'].includes(node.type);
       try {
         walk.fullAncestor(parse(source), (node, ancestors) => {
-          if (isFunction(node) && ancestors.filter(isFunction).length > 1) nestedFunction = true;
+          if (isFunction(node) && ancestors.slice(0, -1).some(ownsLocals)) localClosure = true;
         });
       } catch (error) { return null; }
-      if (nestedFunction) return null;
+      if (localClosure) return null;
     }
 
     const config = buildSwcConfig(module, options, source);

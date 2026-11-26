@@ -109,10 +109,11 @@ loop head or a parameter list, a variable that this head or list declares: a clo
 native code creates from it runs natively without stopping, and snapshots leave it out. Saving
 those closures in world snapshots is opt-in per module: set
 `module(id).retainRuntimeClosures = true` before loading or reloading it. The module then also
-records cells without interception. This costs compilation time (a module with nested
-functions compiles with Babel instead of SWC), closure creation time and memory, and every
-snapshot contains the captured values; enable it only for modules whose captured state should
-be saved. Enabling it affects closures created after the reload.
+records cells without interception. This costs compilation time (a module with a function
+inside a function, a block, a loop or a catch clause compiles with Babel instead of SWC),
+closure creation time and memory, and every snapshot contains the captured values; enable it
+only for modules whose captured state should be saved. Enabling it affects closures created
+after the reload.
 
 ### Desktop scope reader
 

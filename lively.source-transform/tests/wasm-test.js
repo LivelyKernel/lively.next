@@ -115,7 +115,10 @@ describe('wasm transform', function () {
     const transpile = source => transpiler.transpileModule(source, {module}), make = 'export function make(value) { return () => value; }';
     expect(!!transpile(make)).equals(true);
     module.retainRuntimeClosures = true;
-    expect([transpile(make), !!transpile('export const value = 2;')]).deep.equals([null, true]);
+    expect([transpile(make), !!transpile('export const value = 2;'), !!transpile('export const read = () => 2;')]).deep.equals([null, true, true]);
+    // Closures over the variables of a top-level loop, block or catch clause.
+    expect(['export const fs = []; for (const k of ["a"]) fs.push(() => k);', 'export let set; { let n = 0; set = v => { n = v; }; }',
+      'try { throw 1; } catch (e) { globalThis.read = () => e; }'].map(transpile)).deep.equals([null, null, null]);
   });
 
   it('captures iterable references inside generator yield delegation', function () {
