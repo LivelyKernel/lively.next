@@ -264,6 +264,10 @@ const scenarios = [
   ['keeps iterator state when applying a future generator edit', {this: {values: fn(quantities)}},
     'let total = 0; for (const value of this.values()) total += value; return total;',
     doubled(quantities), 'applySavedMethod', 'resume', {lookup: {quantity: 3}}, 'resume', {is: 10}],
+  ['refuses a saved edit that adds a function declaration to a block around the stop', {this: {compute: null}},
+    'function compute() { let total = 0; for (let i = 0; i < 2; i++) { debugger; total += i; } return total; }',
+    save('function compute() { let total = 0; for (let i = 0; i < 2; i++) { debugger; total += i; function later() {} } return total; }'),
+    c => expect(() => c.applySavedMethod()).throws('Executed code or arguments changed'), 'resume', 'resume', {is: 1}],
   ['awaits each yielded value after applying an async generator edit', {this: {values: fn(asyncQuantities)}},
     'async function task() { let total = 0; for await (const value of this.values()) total += value; return total; }', 'await',
     doubled(asyncQuantities), 'applySavedMethod', 'await resume', {lookup: {quantity: 3}}, 'await resume', {is: 10}],
@@ -521,8 +525,8 @@ describe('suspended computations', function () {
     const frame = stopped.currentFrame, oldLoop = forOfLoop(frame.getOriginalAst()), prefixes = ['__yieldValue_', '__delegate_', '__forInKeys_'];
     const iterator = frame.alreadyComputed['__forOf_' + oldLoop.astIndex];
     expect(!!iterator).equals(true, 'Retain the iterator before the edit');
-    // A future nested function shifts traversal indices without changing any executed statement.
-    receiver.values = fn(source.replace('yield item;', 'yield item; function future() { return 99; }'));
+    // A future nested function expression shifts traversal indices without changing any executed statement.
+    receiver.values = fn(source.replace('yield item;', 'yield item; (function future() { return 99; });'));
     for (const prefix of prefixes) frame.alreadyComputed[prefix + oldLoop.astIndex] = {prefix};
     const updated = stopped.applySavedMethod(), newFrame = updated.currentFrame, newLoop = forOfLoop(newFrame.getOriginalAst());
     expect(newLoop.astIndex).not.equals(oldLoop.astIndex, 'The edit shifts the loop astIndex');
@@ -590,7 +594,17 @@ const semantics = {
   'destructuring assignments, regular expression literals and delete expressions': 'let a = 1, b = 2; [a, b] = [b, a];' +
     ' const o = {}; ({x: o.x, y: o.y = 4} = {x: 3}); const matches = [];' +
     ' for (let i = 0; i < 2; i++) { const pattern = /a/g; matches.push(pattern.test("aa"), pattern.lastIndex); }' +
-    ' const absent = null; return [a, b, o, matches, delete o.x, delete absent?.x, delete [1].length, o];'
+    ' const absent = null; return [a, b, o, matches, delete o.x, delete absent?.x, delete [1].length, o];',
+  'function declarations in blocks and switch cases, which close over the bindings of their block': 'const out = [];' +
+    ' if (true) { const k = 2; function g() { return k; } out.push(g()); } { let k = "b"; function h() { return k; } out.push(h()); }' +
+    ' for (let i = 0; i < 2; i++) { const k = i * 10; function f() { return k; } out.push(f()); }' +
+    ' switch (1) { case 1: function s() { return 3; } out.push(s()); }' +
+    ' switch (1) { case 1: let v = 4; function t() { return v; } out.push(t()); } return out;',
+  'a function declaration of a block after a stop in that block': '{ function b() { return 1; } if (b) debugger; return b(); }',
+  'a function declaration of a switch case after a stop in that case': 'switch (1) { case 1: function s() { return 3; }' +
+    ' if (s) debugger; return s(); }',
+  'function declarations of a loop body in the iterations after a stop': 'const out = []; for (let i = 0; i < 3; i++) {' +
+    ' const k = i * 10; function f() { return k; } if (i === 1) debugger; out.push(f()); } return out;'
 };
 
 describe('native semantics of rewritten, interpreted and resumed frames', function () {

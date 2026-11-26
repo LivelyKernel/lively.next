@@ -5,7 +5,7 @@ import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js"
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 
-import { lexicalCaptures } from './lexical-captures.js';
+import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
 import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/src/runtime-closure.js';
 
 let Global = typeof window !== "undefined" ? window : globalThis;
@@ -605,6 +605,14 @@ function astPaths(root) {
 
 const functionTypes = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'];
 
+/** The let, const and function declarations that the block or switch `node` of the function `root` binds when it is entered. */
+function blockBindings(node, root) {
+  const statements = node?.type === 'SwitchStatement' ? node.cases.flatMap(switchCase => switchCase.consequent)
+    : node?.type === 'BlockStatement' && node !== root.body ? node.body : [];
+  return JSON.stringify([lexicalDeclarations(statements),
+    statements.filter(statement => statement.type === 'FunctionDeclaration').map(statement => escodegen.generate(statement))]);
+}
+
 /**
  * A suspended computation: the interpreter frame stack captured by an unwind.
  * The debugger actions return a Continuation that is still suspended, the
@@ -790,7 +798,13 @@ export class Continuation {
           const replacement = newNodes.get(path);
           return replacement && node.type === replacement.type && escodegen.generate(node) === escodegen.generate(replacement);
       });
-      if (!pc || !newStatement || !prefixUnchanged ||
+      // The blocks around the pc bound their let, const and function declarations when they were entered.
+      const pcPath = pathOf(frame.getPC()).split('/');
+      const bindingsUnchanged = pcPath.every((_, length) => {
+          const path = pcPath.slice(0, length).join('/');
+          return blockBindings(oldNodes.get(path), oldAst) === blockBindings(newNodes.get(path), newAst);
+      });
+      if (!pc || !newStatement || !prefixUnchanged || !bindingsUnchanged ||
           oldAst.params.map(p => escodegen.generate(p)).join() !== newAst.params.map(p => escodegen.generate(p)).join()) {
           throw new DebuggerActionError('Executed code or arguments changed. Restart Frame to apply this edit.');
       }

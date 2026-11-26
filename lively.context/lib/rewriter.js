@@ -219,7 +219,8 @@ export class Rewriter {
           },
           'FunctionDeclaration': function(node, state, depth, type) {
               if (node.type != type) return; // skip Expression, Statement, etc.
-              if (!directDeclarations.has(node)) return;
+              // A function declaration of a nested block or switch is bound in the scope of that block.
+              if (!directDeclarations.has(node)) { hasLexicalScopes = true; return; }
               state[node.id.name] = node; // rewrite is done below (to know all local vars first)
               if (scope.localVars.indexOf(node.id.name) == -1)
                   scope.localVars.push(node.id.name);
@@ -1609,12 +1610,17 @@ export class RewriteVisitor extends BaseVisitor {
       const preamble = rewriter.lexicalScopeSetup(level, parentRef, n.astIndex, declarations);
       if (n.body.some(node => node.type === 'VariableDeclaration' && node.kind !== 'var' && node.declarations.some(decl => decl.id.type !== 'Identifier')))
           preamble.push(...parse('let _initialize_' + level + ' = __initializationTarget(_' + level + ');').body);
-      const initializers = functions.map(node => rewriter.newNode('ExpressionStatement', {
+      const initializers = this.functionInitializers(functions, rewriter);
+      rewriter.exitScope();
+      return {...result, body: [...preamble, ...initializers, rewriter.lexicalScopeGuard({...result}, root, level)]};
+  }
+
+  /** Statements that bind the function declarations `nodes` of a block in its scope at its start. */
+  functionInitializers(nodes, rewriter) {
+      return nodes.map(node => rewriter.newNode('ExpressionStatement', {
           expression: rewriter.newNode('AssignmentExpression', {operator: '=', left: rewriter.wrapVar(node.id.name),
               right: rewriter.rewriteFunctionDeclaration(node, this.registryIndex)})
       }));
-      rewriter.exitScope();
-      return {...result, body: [...preamble, ...initializers, rewriter.lexicalScopeGuard({...result}, root, level)]};
   }
 
   visitSequenceExpression(n, rewriter) {
@@ -1827,11 +1833,13 @@ export class RewriteVisitor extends BaseVisitor {
           discriminant = rewriter.storeComputationResult(discriminant,
               n.discriminant.start, n.discriminant.end, n.discriminant.astIndex);
       }
-      // The cases share one block scope for their let and const declarations; the discriminant is outside of it.
-      const declarations = lexicalDeclarations(n.cases.flatMap(node => node.consequent));
+      // The cases share one block scope for their let, const and function declarations; the discriminant is outside of it.
+      const statements = n.cases.flatMap(node => node.consequent);
+      const declarations = lexicalDeclarations(statements), functions = statements.filter(node => node.type === 'FunctionDeclaration');
+      const scoped = declarations.length || functions.length;
       const root = rewriter.lastFunctionScopeId();
-      const level = declarations.length ? rewriter.enterScope({isBlockScope: true}) - 1 : undefined;
-      if (declarations.length) rewriter.registerVars(declarations.map(([name]) => ({name})));
+      const level = scoped ? rewriter.enterScope({isBlockScope: true}) - 1 : undefined;
+      if (scoped) rewriter.registerVars(declarations.map(([name]) => ({name})).concat(functions.map(node => node.id)));
       const result = {
           start: n.start, end: n.end, type: 'SwitchStatement',
           discriminant: discriminant,
@@ -1841,15 +1849,16 @@ export class RewriteVisitor extends BaseVisitor {
           }, this),
           astIndex: n.astIndex
       };
-      if (!declarations.length) return result;
+      if (!scoped) return result;
       const parentScope = rewriter.scopes[level - 1];
       const parentRef = parentScope.isCatchScope || parentScope.isWithScope ? '__' + root : '__' + (level - 1);
       const preamble = rewriter.lexicalScopeSetup(level, parentRef, n.astIndex, declarations);
       if (n.cases.some(node => node.consequent.some(node => node.type === 'VariableDeclaration' && node.kind !== 'var' &&
           node.declarations.some(decl => decl.id.type !== 'Identifier'))))
           preamble.push(...parse('let _initialize_' + level + ' = __initializationTarget(_' + level + ');').body);
+      const initializers = this.functionInitializers(functions, rewriter);
       rewriter.exitScope();
-      return rewriter.newNode('BlockStatement', {body: [...preamble,
+      return rewriter.newNode('BlockStatement', {body: [...preamble, ...initializers,
           rewriter.lexicalScopeGuard(rewriter.newNode('BlockStatement', {body: [result]}), root, level)]});
   }
 

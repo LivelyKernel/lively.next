@@ -56,6 +56,9 @@ function deleteMember(object, key) {
   return Reflect.deleteProperty(Object(object), key);
 }
 
+/** The function declarations among the statements `nodes`, which a block binds at its start. */
+function functionDeclarations(nodes) { return nodes.filter(node => node.type === 'FunctionDeclaration'); }
+
 /** The value that a logical assignment returns instead of assigning one. */
 const unassigned = Symbol('unassigned');
 
@@ -190,8 +193,8 @@ export class Interpreter {
   }
 
   evaluateDeclarations(node, frame) {
-    // lookup all the declarations but stop at new function scopes
-    var self = this;
+    // lookup all the declarations but stop at new function scopes; nested blocks bind their own function declarations
+    var self = this, functions = new Set(Array.isArray(node.body) ? node.body : []);
     custom.matchNodes(node, {
       VariableDeclaration: (node, state, depth, type)  =>{
         if (type != 'VariableDeclaration') return;
@@ -201,7 +204,7 @@ export class Interpreter {
         });
       },
       FunctionDeclaration: (node, state, depth, type) => {
-        if (type != 'FunctionDeclaration') return;
+        if (type != 'FunctionDeclaration' || !functions.has(node)) return;
         self.visitFunctionDeclaration(node, { currentFrame: frame });
       }
     }, null, { visitors: custom.visitors.stopAtFunctions });
@@ -481,21 +484,23 @@ export class Interpreter {
   visitBlockStatement(node, state) {
     var frame = state.currentFrame;
     const declarations = lexicalDeclarations(node.body);
+    // Function-body lexical declarations live in the function scope, which hoisted function declarations close over.
+    const functionBody = node === frame.getOriginalAst().body;
+    const functions = functionBody ? [] : functionDeclarations(node.body);
     let blockScope = frame.getScope();
-    if (declarations.length) {
-      // Function-body lexical declarations live in the function scope, which hoisted function declarations close over.
-      const functionBody = node === frame.getOriginalAst().body;
+    if (declarations.length || functions.length) {
       if (!frame.isResuming()) blockScope = functionBody ? frame.getFunctionScope() : frame.enterLexicalScope(node.astIndex, {});
       else if (!(blockScope = frame.recordedLexicalScope(node.astIndex) || functionBody && frame.getFunctionScope()))
         throw new Error('Missing recorded block scope at ' + node.astIndex);
       __declareLexicalBindings(blockScope.getMapping(), declarations);
+      if (!frame.isResuming()) for (const declaration of functions) this.visitFunctionDeclaration(declaration, state);
     }
     for (var i = 0; i < node.body.length; i++) {
       this.accept(node.body[i], state);
       if (frame.returnTriggered || frame.breakTriggered || frame.continueTriggered)
         break;
     }
-    if (declarations.length && blockScope.lexicalNodeIndex === node.astIndex) frame.setScope(blockScope.getParentScope());
+    if ((declarations.length || functions.length) && blockScope.lexicalNodeIndex === node.astIndex) frame.setScope(blockScope.getParentScope());
   }
 
   visitExpressionStatement(node, state) {
@@ -553,13 +558,15 @@ export class Interpreter {
     this.accept(node.discriminant, state);
     const discriminant = state.result;
     state.result = result;
-    // The cases share one block scope for their let and const declarations.
-    const declarations = lexicalDeclarations(node.cases.flatMap(switchCase => switchCase.consequent));
-    if (!declarations.length) return this.runSwitchCases(node, discriminant, state);
+    // The cases share one block scope for their let, const and function declarations.
+    const statements = node.cases.flatMap(switchCase => switchCase.consequent);
+    const declarations = lexicalDeclarations(statements), functions = functionDeclarations(statements);
+    if (!declarations.length && !functions.length) return this.runSwitchCases(node, discriminant, state);
     let switchScope;
     if (!frame.isResuming()) switchScope = frame.enterLexicalScope(node.astIndex, {});
     else if (!(switchScope = frame.recordedLexicalScope(node.astIndex))) throw new Error('Missing recorded switch scope at ' + node.astIndex);
     __declareLexicalBindings(switchScope.getMapping(), declarations);
+    if (!frame.isResuming()) for (const declaration of functions) this.visitFunctionDeclaration(declaration, state);
     this.runSwitchCases(node, discriminant, state);
     frame.setScope(switchScope.getParentScope());
   }
