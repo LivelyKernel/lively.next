@@ -616,6 +616,13 @@ const semantics = {
   'delete expressions of optional chains, which delete the last member unless the chain short-circuits':
     'const o = {a: {b: 1, c: 2, d: {e: 3}}}, frozen = Object.freeze({x: {y: 1}}); const r = [delete o?.a.b, delete o.a?.c, delete o.missing?.x,' +
     ' delete o?.a.d.e, delete o.a?.["d"], delete frozen?.x]; return [r, o];',
+  // Calls that succeed after six failures bound the while and for loops.
+  'errors of native calls that try statements of the frame catch, in loops and before finally blocks':
+    'const out = []; let count = 0, n = 0, calls = 0, decodes = 0;' +
+    ' for (const x of ["1", "{", "2"]) { count++; try { out.push(JSON.parse(x)); } catch (e) { out.push("bad"); } out.push("after"); }' +
+    ' while (n < 3) { n++; try { JSON.parse(++calls > 6 ? "null" : "{"); } catch (e) {} }' +
+    ' for (let i = 0; i < 2; i++) { out.push("try " + i); try { try { decodeURIComponent(++decodes > 6 ? "a" : "%"); }' +
+    ' finally { out.push("finally " + i); } } catch {} } return [out, count, n, calls, decodes];',
   'thrown null and undefined, which catch clauses receive as they are': 'const out = []; try { throw null; } catch (e) { out.push(e === null); }' +
     ' try { throw undefined; } catch (e) { out.push(e === undefined); } return out;',
   'computed member keys, which convert once for each access': 'let n = 0; const k = {toString() { n++; return "a"; }}, o = {a: 1};' +

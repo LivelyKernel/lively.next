@@ -1399,7 +1399,10 @@ export class Interpreter {
       if (lively.Config && lively.Config.loadRewrittenCode && e?.unwindException)
         e = e.unwindException;
       state.result = e;
-      state.currentFrame.setPC(node);
+      // The frame stops at the call when a continuation records it; after a plain error that its own try
+      // statement catches, it continues without a pc.
+      if (e?.isUnwindException || e?.unwindException || this.captureErrors || lively.Config && lively.Config.loadRewrittenCode)
+        state.currentFrame.setPC(node);
       if (e?.isUnwindException) {
         e.shiftFrame(state.currentFrame);
         e = e.error;

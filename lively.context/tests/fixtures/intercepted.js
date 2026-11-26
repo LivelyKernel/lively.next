@@ -396,3 +396,14 @@ export function iteratedPrices (log) {
 }
 /** Iterates a generator method of an object literal, which rewritten code creates as a native closure. */
 export function generatorMethod () { const o = {*values () { yield this === o; yield 2; }}; return [...o.values()]; }
+/**
+ * Catches errors of native calls in loops of a function with a for…of loop and a stop of its own, which it does not
+ * reach; a parse that succeeds after six calls bounds the while loop.
+ */
+export function caughtNativeErrors (log) {
+  if (log === 'pause') debugger;
+  let n = 0, calls = 0;
+  for (const text of ['1', '{', '2']) { try { log.push(JSON.parse(text)); } catch (e) { log.push('bad'); } log.push('after'); }
+  while (n < 3) { n++; try { JSON.parse(++calls > 6 ? 'null' : '{'); } catch (e) {} }
+  return [n, calls];
+}
