@@ -297,3 +297,16 @@ export function classInLoop (values) {
   for (const value of values) { class Box { constructor (content) { this.content = content; } } results.push(new Box(value).content); }
   return results;
 }
+/** Passes a callback that stops to `helper` through a function bound to it. */
+export function stopThroughBoundHelper (helper, log) {
+  const result = helper.bind(null)(() => { log.push('callback'); debugger; return 1; });
+  log.push('after');
+  return result;
+}
+/** Visits a Map through its bound forEach method with a callback that stops at the first entry. */
+export function stopThroughBoundForEach (log) {
+  const map = new Map([[1, 'a'], [2, 'b']]), each = map.forEach.bind(map);
+  each((value, key) => { log.push(value); if (key === 1) debugger; });
+  log.push('done');
+  return log.length;
+}

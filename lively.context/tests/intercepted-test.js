@@ -163,6 +163,25 @@ describe('intercepted module semantics', function () {
     for (const stop of stops.splice(0)) await finish(stop);
   });
 
+  it('stops at a callback that a native function bound by instrumented code calls, which continues with a promise', async () => {
+    const log = [];
+    const helper = callback => { const value = callback(); log.push(value instanceof Promise ? 'helper got a promise' : value); return value; };
+    const result = fixture.stopThroughBoundHelper(helper, log);
+    expect(log, 'the bound native function and its caller continue').deep.equals(['callback', 'helper got a promise', 'after']);
+    const stop = await nextStop();
+    expect(stop.continuation.frames(), 'the computation starts at the callback').length(1);
+    await finish(stop);
+    expect(await result).equals(1);
+  });
+
+  it('visits every entry with a bound built-in method whose callback stops', async () => {
+    const log = [];
+    expect([fixture.stopThroughBoundForEach(log), log]).deep.equals([3, ['a', 'b', 'done']]);
+    const stop = await nextStop();
+    expect(stop.continuation.frames()).length(1);
+    await finish(stop);
+  });
+
   it('continues the computation through bound methods and getters that instrumented code calls', async () => {
     const log = [], pending = fixture.stopInBoundAndGetter(log);
     const stop = await nextStop();

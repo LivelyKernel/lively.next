@@ -267,7 +267,7 @@ Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializat
 // captured computation is the boundary of that computation. Instrumented calls record the
 // uninstrumented function they call as the native caller while it runs.
 const instrumentedFunctions = debuggerState.instrumentedFunctions ||= new WeakSet();
-const {call: functionCall, apply: functionApply} = Function.prototype, functionSource = Function.prototype.toString;
+const {call: functionCall, apply: functionApply, bind: functionBind} = Function.prototype;
 
 /** Record `func` as a function whose code reports its calls: rewritten, interpreted or intercepted. */
 export function markInstrumented(func) {
@@ -288,16 +288,19 @@ export function withNativeCaller(caller, body) {
 /**
  * The native caller for a call of `func` with `thisArg` and `args`: null when the call reaches an
  * instrumented function directly or through a forwarding built-in (call, apply, Reflect.apply,
- * Reflect.construct or a bound function), else `func`.
+ * Reflect.construct or a function that instrumented code bound to an instrumented target), else `func`.
  */
 export function nativeCallerFor(func, thisArg, args) {
   let target = func;
   if (func === functionCall || func === functionApply) target = thisArg;
   else if (func === Reflect.apply || func === Reflect.construct) target = args[0];
-  if (instrumentedFunctions.has(target)) return null;
-  const bound = typeof target === 'function' && functionSource.call(target) === 'function () { [native code] }' &&
-    typeof target.name === 'string' && target.name.startsWith('bound ');
-  return bound ? null : func;
+  return instrumentedFunctions.has(target) ? null : func;
+}
+
+/** The result of calling `func` with `thisArg`: a function bound to an instrumented target forwards to instrumented code. */
+export function markBoundFunction(func, thisArg, result) {
+  if (func === functionBind && instrumentedFunctions.has(thisArg)) markInstrumented(result);
+  return result;
 }
 
 /** Call `func` (described by `text`) with `thisArg` and `args` from rewritten code. */
@@ -305,7 +308,7 @@ export function __lvCall(thisArg, func, args, text) {
   if (typeof func !== 'function') throw new TypeError(text + ' is not a function');
   const previous = debuggerState.nativeCaller;
   debuggerState.nativeCaller = nativeCallerFor(func, thisArg, args);
-  try { return Reflect.apply(func, thisArg, args); } finally { debuggerState.nativeCaller = previous; }
+  try { return markBoundFunction(func, thisArg, Reflect.apply(func, thisArg, args)); } finally { debuggerState.nativeCaller = previous; }
 }
 
 /** The receiver and the method `key` of `object`, read before the arguments of a method call. */
