@@ -1895,6 +1895,9 @@ export class Frame {
     this.pcStatement     = null;    // statement node of the pc
     this.alreadyComputed   = {};    // maps astIndex to values. Filled
                       // when we unwind from captured state
+    // Pending calls, accessor results, iterator requests, awaits and exceptions belong to the execution that restarts.
+    for (const key of ['pendingThrow', 'setterResult', 'awaitRejection', 'pendingIterator', 'pendingDelegate', 'pendingAwait', 'pendingCall', 'generatorRequest'])
+      delete this[key];
     if (args != undefined) this.setArguments(args);
   }
 

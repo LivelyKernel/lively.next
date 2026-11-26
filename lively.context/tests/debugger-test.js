@@ -344,6 +344,10 @@ const scenarios = [
     'const log = []; function grandchild() { debugger; null.missing; } function child() { try { grandchild(); } finally {' +
     ' log.push("finally"); } } try { child(); } catch (error) { log.push("caught"); } return log;', {frames: 3},
   'resume', {is: ['finally', 'caught']}],
+  ['restarts a caller that a stepped exception reached without throwing that exception again', {args: [{n: 0}]},
+    'function task(state) { const log = []; function child() { state.n++; if (state.n === 1) debugger; throw new Error("x" + state.n); }' +
+    ' try { child(); } catch (error) { log.push(error.message); } return log; }',
+    'stepOver', 'stepOver', {fn: 'task'}, 'restartFrame', 'resume', {is: ['x2']}],
   ['steps from a callee that throws into the caller that catches the exception', {},
     'const log = []; function child() { debugger; throw new Error("x"); } try { child(); } catch (error) { log.push(error.message); }' +
     ' return log;', {fn: 'child'}, 'stepOver', {fn: 'child'}, 'stepOver', {fn: 'task', frames: 1, exception: undefined},
