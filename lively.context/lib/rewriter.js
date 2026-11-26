@@ -93,6 +93,26 @@ function aliasesArguments(node) {
     return usesArguments && assigns;
 }
 
+/**
+ * The shape of the destructuring pattern `node` for __lvPatternValue (exception.js): the element shapes of an array
+ * pattern, the shapes of the properties with array patterns of an object pattern, or 0 for a pattern without array
+ * patterns.
+ */
+function patternShape(node) {
+    if (node.type === 'AssignmentPattern') return patternShape(node.left);
+    if (node.type === 'ArrayPattern') {
+        const elements = node.elements.map(element => element && element.type !== 'RestElement' ? patternShape(element) : 0);
+        return elements.some(Boolean) ? elements : [];
+    }
+    if (node.type !== 'ObjectPattern') return 0;
+    const properties = {};
+    for (const prop of node.properties) {
+        const shape = prop.type === 'Property' && !prop.computed && patternShape(prop.value);
+        if (shape) properties[prop.key.type === 'Identifier' ? prop.key.name : prop.key.value] = shape;
+    }
+    return Object.keys(properties).length ? properties : 0;
+}
+
 /** Whether the parameters of the function `node` are identifiers and a rest identifier, without default values or patterns. */
 function hasSimpleParams(node) {
     return node.params.every(param => param.type === 'Identifier' || param.type === 'RestElement' && param.argument.type === 'Identifier');
@@ -556,6 +576,17 @@ export class Rewriter {
              node.object.name[0] == '_' && !isNaN(node.object.name.substr(1)) ||
           node.type == 'MemberExpression' && node.object.type == 'MemberExpression' &&
           node.object.object.name === this.outerScopeName;
+  }
+
+  /**
+   * The rewritten `value` that the destructuring `pattern` takes apart: a pattern with array patterns iterates it
+   * natively (`__lvPatternValue(value, shape)`, see nativeIteration in exception.js).
+   */
+  patternValue(pattern, value) {
+      const shape = patternShape(pattern);
+      if (!shape) return value;
+      return this.newNode('CallExpression', {callee: this.newNode('Identifier', {name: '__lvPatternValue'}),
+          arguments: [value, parse('(' + JSON.stringify(shape) + ')').body[0].expression]});
   }
 
   /** The level of the innermost scope chain (`__N`) of the current scopes: a block or catch scope, or the function. */
@@ -2203,7 +2234,7 @@ export class RewriteVisitor extends BaseVisitor {
               finally { this.initializingPattern = previous; }
               let value = this.accept(decl.init, rewriter);
               if (value.type === 'ExpressionStatement') value = value.expression;
-              if (decl.id.type === 'ArrayPattern') value = rewriter.newNode('CallExpression', {callee: rewriter.newNode('Identifier', {name: '__lvIterable'}), arguments: [value]});
+              value = rewriter.patternValue(decl.id, value);
               return rewriter.storeComputationResult({type: 'AssignmentExpression', operator: '=', left: target, right: value},
                   start, end, decl.astIndex, true);
           }
@@ -2309,12 +2340,12 @@ export class RewriteVisitor extends BaseVisitor {
       var right = this.accept(n.right, rewriter);
       if (right.type == 'ExpressionStatement')
           right = right.expression; // unwrap
-      return rewriter.storeComputationResult({
-          type: 'AssignmentExpression',
-          operator: n.operator,
-          left: this.accept(n.left, rewriter),
-          right: right
-      }, start, end, astIndex);
+      let assignment = {type: 'AssignmentExpression', operator: n.operator, left: this.accept(n.left, rewriter), right};
+      // A destructuring assignment has the value of its right side, which __lvPatternValue wraps.
+      if (n.operator === '=' && patternShape(n.left)) assignment = rewriter.newNode('CallExpression', {
+          callee: rewriter.newNode('Identifier', {name: '__lvDestructured'}),
+          arguments: [{...assignment, right: rewriter.patternValue(n.left, right)}]});
+      return rewriter.storeComputationResult(assignment, start, end, astIndex);
   }
 
   visitUpdateExpression(n, rewriter) {
@@ -2669,7 +2700,8 @@ export class RewriteVisitor extends BaseVisitor {
           body = this.accept(n.body, rewriter);
       const error = named ? '_' + scopeIdx + '[' + JSON.stringify(param.name) + ']' : '__lvCaughtError';
       if (pattern) body.body.unshift(rewriter.newNode('ExpressionStatement', {
-          expression: rewriter.newNode('AssignmentExpression', {operator: '=', left: pattern, right: rewriter.newNode('Identifier', {name: error})})
+          expression: rewriter.newNode('AssignmentExpression', {operator: '=', left: pattern,
+              right: rewriter.patternValue(n.param, rewriter.newNode('Identifier', {name: error}))})
       }));
       const statements = [
           // let _xx = { 'e': e.isUnwindExpression ? e.error : e };
@@ -2754,7 +2786,9 @@ export class RewriteVisitor extends BaseVisitor {
 
   visitRestElement(n, rewriter) { return {...n, argument: this.target(n.argument, rewriter)}; }
 
-  visitAssignmentPattern(n, rewriter) { return {...n, left: this.target(n.left, rewriter), right: this.patternExpression(n.right, rewriter)}; }
+  visitAssignmentPattern(n, rewriter) {
+      return {...n, left: this.target(n.left, rewriter), right: rewriter.patternValue(n.left, this.patternExpression(n.right, rewriter))};
+  }
 
   patternExpression(n, rewriter) {
       const previous = this.initializingPattern;

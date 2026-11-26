@@ -323,13 +323,24 @@ export function nativeCallerCannotWait() {
 /** The values of the iterable that a spread of rewritten code expands (see nativeIteration). */
 export function __lvSpread(iterable) { return withNativeIteration(() => [...iterable]); }
 
-/** An iterable that iterates `iterable` for an array destructuring of rewritten code (see nativeIteration). */
-export function __lvIterable(iterable) {
+const destructured = Symbol('destructured');
+
+/**
+ * An iterable that iterates `iterable` for an array destructuring of rewritten code (see nativeIteration). The
+ * `shape` of the pattern lists the shapes of its elements (see __lvPatternValue): the values for nested patterns
+ * with array patterns are wrapped as well.
+ */
+export function __lvIterable(iterable, shape = []) {
   if (iterable == null) return iterable;
-  return {[Symbol.iterator]() {
+  return {[destructured]: iterable, [Symbol.iterator]() {
     const iterator = withNativeIteration(() => iterable[Symbol.iterator]()), next = iterator?.next;
+    let index = 0;
     return {
-      next: value => withNativeIteration(() => Reflect.apply(next, iterator, [value])),
+      next: value => {
+        const step = withNativeIteration(() => Reflect.apply(next, iterator, [value])), inner = shape[index++];
+        if (!inner || step === null || typeof step !== 'object' || step.done) return step;
+        return {done: false, value: __lvPatternValue(step.value, inner)};
+      },
       get return() {
         const close = iterator.return;
         return close == null ? close : value => withNativeIteration(() => Reflect.apply(close, iterator, [value]));
@@ -338,7 +349,26 @@ export function __lvIterable(iterable) {
   }};
 }
 
-Object.assign(Global, {__lvSpread, __lvIterable, __lvParameter});
+/**
+ * The value that a destructuring pattern of rewritten code with array patterns in it takes apart: `shape` is the
+ * list of element shapes of an array pattern (see __lvIterable), an object of the shapes of the properties of an
+ * object pattern, or 0 for a pattern without array patterns. An object pattern reads the properties of `value`
+ * through a proxy that wraps the values of the properties with array patterns.
+ */
+export function __lvPatternValue(value, shape) {
+  if (Array.isArray(shape)) return __lvIterable(value, shape);
+  if (!shape || value === null || typeof value !== 'object' && typeof value !== 'function') return value;
+  return new Proxy(value, {get(target, key) {
+    if (key === destructured) return target;
+    const property = Reflect.get(target, key);
+    return Object.prototype.hasOwnProperty.call(shape, key) ? __lvPatternValue(property, shape[key]) : property;
+  }});
+}
+
+/** The value of a destructuring assignment of rewritten code, whose right side `value` __lvPatternValue returned: the value it wrapped. */
+export function __lvDestructured(value) { return value == null || value[destructured] === undefined ? value : value[destructured]; }
+
+Object.assign(Global, {__lvSpread, __lvIterable, __lvPatternValue, __lvDestructured, __lvParameter});
 
 /** Run `body` with `caller` as the native caller (null: instrumented code runs). */
 export function withNativeCaller(caller, body) {

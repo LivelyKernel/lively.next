@@ -674,6 +674,18 @@ const semantics = {
     'const log = []; function helper(v) { log.push("helper " + v); debugger; return v; }' +
     ' function f(p = helper("p"), {[helper("k")]: q = helper("q")} = {}) { log.push("body " + p + q); return "f:" + p + q; }' +
     ' const g = (p = helper("arrow")) => "g:" + p; return [f(), g(), log];',
+  'array destructurings of assignments, nested patterns and defaults of native generators that call a function that stops':
+    'const log = []; function stopper(v) { log.push(v); debugger; return v; } function* gen(n) { yield stopper(n); yield stopper(n + 1); }' +
+    ' let a, b, c, d, e, f; const assigned = [a, b] = gen(1); const [[c1, c2]] = [gen(3)]; [[c, d] = gen(5)] = [];' +
+    ' ({x: [e, f]} = {x: gen(7)}); const {y: [g] = gen(9)} = {};' +
+    ' return [a, b, typeof assigned.next, c1, c2, c, d, e, f, g, log];',
+  'destructurings with array patterns nested in array and object patterns: values, receivers of getters, rests and traps':
+    'let a, b, c, d, rest; const arr = [1, 2], o = {p: [3]}; const x = [a, b] = arr, y = ({p: [c]} = o);' +
+    ' const src = {k: 4, get g() { return [this.k, this === src]; }}; const {g: [k, self]} = src; ({x: [d], ...rest} = {x: [5], z: 6});' +
+    ' const log = [], proxy = new Proxy({x: [7, 8]}, {get(t, key, r) { log.push(String(key)); return Reflect.get(t, key, r); }});' +
+    ' const {x: [p1, p2]} = proxy; const it = {[Symbol.iterator]() { return {i: 0, next() { log.push("next"); return {done: this.i > 2,' +
+    ' value: this.i++}; }, return() { log.push("return"); return {}; }}; }}; const [[i1, i2]] = [it];' +
+    ' return [x === arr, y === o, a, b, c, k, self, d, rest, p1, p2, i1, i2, log];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +
