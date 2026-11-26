@@ -1,5 +1,5 @@
 /*global global, module, Global,LivelyDebuggingASTRegistry*/
-import { acorn, parse, walk, custom, query, escodegen } from "lively.ast";
+import { acorn, parse, walk, custom, query, escodegen, withMozillaAstDo } from "lively.ast";
 import { obj, arr } from "lively.lang";
 import { lexicalCaptures, lexicalDeclarations } from "./lexical-captures.js";
 
@@ -39,6 +39,32 @@ const runtimeRootKey = Symbol('runtime AST root');
 const functionExpressionTypes = ['FunctionExpression', 'ArrowFunctionExpression'];
 const iteratorFrameVisitor = {ForOfStatement(_node, state) { state.found = true; }};
 const iteratorFrameWalker = walk.make({Function() {}}, custom.visitors.stopAtFunctions);
+
+// Syntax that both the rewriter and the interpreter run as JavaScript does.
+const supportedSyntax = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'BlockStatement',
+    'ExpressionStatement', 'EmptyStatement', 'DebuggerStatement', 'WithStatement', 'ReturnStatement', 'LabeledStatement',
+    'BreakStatement', 'ContinueStatement', 'IfStatement', 'SwitchStatement', 'SwitchCase', 'ThrowStatement', 'TryStatement',
+    'CatchClause', 'WhileStatement', 'DoWhileStatement', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'VariableDeclaration',
+    'VariableDeclarator', 'Identifier', 'Literal', 'ThisExpression', 'ArrayExpression', 'ObjectExpression', 'Property',
+    'SpreadElement', 'RestElement', 'SequenceExpression', 'UnaryExpression', 'BinaryExpression', 'AssignmentExpression',
+    'UpdateExpression', 'LogicalExpression', 'ConditionalExpression', 'CallExpression', 'NewExpression', 'MemberExpression',
+    'ChainExpression', 'YieldExpression', 'AwaitExpression', 'TemplateLiteral', 'TemplateElement', 'TaggedTemplateExpression',
+    'ObjectPattern', 'ArrayPattern', 'AssignmentPattern']);
+
+/**
+ * The first construct of the function `node` that the debugger cannot run, such as class syntax, `super` or
+ * `import.meta`, or undefined. Functions that contain one run natively.
+ */
+export function unsupportedSyntax(node) {
+    let found;
+    withMozillaAstDo(node, null, (next, child) => {
+        if (found) return;
+        if (child.type === 'MetaProperty' ? child.meta.name !== 'new' : !supportedSyntax.has(child.type)) {
+            found = child.type === 'MetaProperty' ? child.meta.name + '.' + child.property.name : child.type;
+        } else next();
+    });
+    return found;
+}
 
 export function requiresIteratorFrame(node) {
     if (!node) return false;
@@ -532,6 +558,8 @@ export class Rewriter {
   rewriteFunction(node) {
       if (node.type !== "FunctionExpression" && node.type !== 'ArrowFunctionExpression')
           throw new Error('no a valid function expression/statement? ' + acorn.printAst(node));
+      const unsupported = unsupportedSyntax(node);
+      if (unsupported) throw new Error('The Lively debugger cannot run ' + unsupported + ' syntax');
       if (!node.id) node.id = this.newNode("Identifier", {name: ""});
 
       custom.addAstIndex(node);
@@ -2288,6 +2316,14 @@ export class RewriteVisitor extends BaseVisitor {
           return rewriter.simpleStoreComputationResult(callNode, astIndex);
   }
 
+  visitTaggedTemplateExpression(n, rewriter) {
+      // A call of the tag with the template object of this site and the values of the substitutions.
+      const result = this.visitCallExpression({...n, callee: n.tag, arguments: n.quasi.expressions}, rewriter), call = result.right;
+      const args = call.callee.name === '__lvCall' ? call.arguments[call.arguments.length - 2].elements : call.arguments;
+      args.unshift(parse('__lvTemplateObject(' + JSON.stringify(rewriter.namespace) + ', ' + this.registryIndex + ', ' + n.astIndex + ')').body[0].expression);
+      return result;
+  }
+
   visitMemberExpression(n, rewriter) {
       // object is a node of type Expression
       // property is a node of type Identifier
@@ -2327,7 +2363,7 @@ export class RewriteVisitor extends BaseVisitor {
               body: rewriter.newNode('BlockStatement', { body: [] })
           });
       handler = this.accept(handler, rewriter);
-      if (n.handler) handler.body.body.unshift(...parse('__closeIteratorsAfterCatch(' + n.handler.param.name + ');').body);
+      if (n.handler) handler.body.body.unshift(...parse('__closeIteratorsAfterCatch(' + handler.param.name + ');').body);
       if (!n.handler) handler.body.body.push(rewriter.newNode('ThrowStatement', {argument: rewriter.newNode('Identifier', {name: 'e'})}));
 
       if (finalizer) {
@@ -2352,60 +2388,68 @@ export class RewriteVisitor extends BaseVisitor {
   }
 
   visitCatchClause(n, rewriter) {
-      // param is a node of type Pattern
+      // param is a node of type Pattern, absent for a catch without binding
       // guard is a node of type Expression (optional)
       // body is a node of type BlockStatement
-      var start = n.param.start, end = n.param.end,
-          param = obj.extend({}, n.param), // manually copy param without wrapping
-          paramIndex = n.param.astIndex,
+      // A catch clause without binding or with a destructuring pattern receives the error as __lvCaught.
+      const named = n.param?.type === 'Identifier';
+      var param = named ? obj.extend({}, n.param) : rewriter.newNode('Identifier', {name: '__lvCaught'}), // manually copy param without wrapping
+          paramIndex = n.param?.astIndex,
           guard = n.guard ?  this.accept(n.guard, rewriter) : guard;
 
       var scopeIdx = rewriter.enterScope({ isCatchScope: true }) - 1,
-          catchParam = rewriter.registerVars([n.param]),
+          catchParam = n.param ? rewriter.registerVars([n.param]) : [],
+          pattern = n.param && !named ? this.accept(n.param, rewriter) : null,
           body = this.accept(n.body, rewriter);
-      if (paramIndex) {
-          body.body.unshift(
-              // lastNode = xx;
-              rewriter.newNode('ExpressionStatement', {
-                  expression: rewriter.lastNodeExpression(paramIndex)
-              }),
-              // __xx-1 = [_, _xx, __xx-1];
-              rewriter.newNode('ExpressionStatement', {
-                  expression: rewriter.newNode('AssignmentExpression', {
-                      operator: '=',
-                      left: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
-                      right: rewriter.newNode('ArrayExpression', { elements: [
-                          rewriter.newNode('Identifier', { name: '_' }),
-                          rewriter.newNode('Identifier', { name: '_' + scopeIdx }),
-                          rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) })
-                      ]})
+      const error = named ? '_' + scopeIdx + '[' + JSON.stringify(param.name) + ']' : '__lvCaughtError';
+      if (pattern) body.body.unshift(rewriter.newNode('ExpressionStatement', {
+          expression: rewriter.newNode('AssignmentExpression', {operator: '=', left: pattern, right: rewriter.newNode('Identifier', {name: error})})
+      }));
+      // The catch clause that the rewriter adds to a try statement without one records no scope.
+      const recorded = n.astIndex !== undefined;
+      if (paramIndex !== undefined) body.body.unshift(
+          // lastNode = xx;
+          rewriter.newNode('ExpressionStatement', {
+              expression: rewriter.lastNodeExpression(paramIndex)
+          }));
+      if (recorded) body.body.unshift(
+          // __xx-1 = [_, _xx, __xx-1];
+          rewriter.newNode('ExpressionStatement', {
+              expression: rewriter.newNode('AssignmentExpression', {
+                  operator: '=',
+                  left: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
+                  right: rewriter.newNode('ArrayExpression', { elements: [
+                      rewriter.newNode('Identifier', { name: '_' }),
+                      rewriter.newNode('Identifier', { name: '_' + scopeIdx }),
+                      rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) })
+                  ]})
+              })
+          })
+      );
+      if (recorded && paramIndex !== undefined) body.body.unshift(body.body.splice(1, 1)[0]);
+      if (recorded) body.body.push(
+          // __xx-1 = __xx-1[2];
+          rewriter.newNode('ExpressionStatement', {
+              expression: rewriter.newNode('AssignmentExpression', {
+                  operator: '=',
+                  left: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
+                  right: rewriter.newNode('MemberExpression', {
+                      object: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
+                      property: rewriter.newNode('Literal', { value: 2 }),
+                      computed: true
                   })
               })
-          );
-          body.body.push(
-              // __xx-1 = __xx-1[2];
-              rewriter.newNode('ExpressionStatement', {
-                  expression: rewriter.newNode('AssignmentExpression', {
-                      operator: '=',
-                      left: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
-                      right: rewriter.newNode('MemberExpression', {
-                          object: rewriter.newNode('Identifier', { name: '__' + (scopeIdx - 1) }),
-                          property: rewriter.newNode('Literal', { value: 2 }),
-                          computed: true
-                      })
-                  })
-              })
-          );
-      }
+          })
+      );
       body.body.unshift(
           // var _xx = { 'e': e.isUnwindExpression ? e.error : e };
-          rewriter.createCatchScope(param.name),
+          ...(named ? [rewriter.createCatchScope(param.name)] : parse('var _' + scopeIdx + ' = {}, __lvCaughtError = __lvCaught && __lvCaught.isUnwindException ? __lvCaught.release() : __lvCaught;').body),
           // if (_xx[x].toString() == 'Debugger' && !(lively.Config && lively.Config.loadRewrittenCode))
           //     throw e;
           rewriter.newNode('IfStatement', {
               test: rewriter.newNode('LogicalExpression', {
                   operator: '&&',
-                  left: parse('__isControlSignal(_' + scopeIdx + '[' + JSON.stringify(param.name) + '])').body[0].expression,
+                  left: parse('__isControlSignal(' + error + ')').body[0].expression,
                   right: rewriter.newNode('UnaryExpression', {
                       operator: '!',
                       prefix: true,

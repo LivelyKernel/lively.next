@@ -291,3 +291,9 @@ export function captureWithRun (run) {
   const result = run(stopForRun);
   return result.isContinuation ? result.resume() : 'no continuation';
 }
+/** Declares a class in a loop body, which the debugger cannot run: the function runs natively. */
+export function classInLoop (values) {
+  const results = [];
+  for (const value of values) { class Box { constructor (content) { this.content = content; } } results.push(new Box(value).content); }
+  return results;
+}

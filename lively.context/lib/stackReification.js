@@ -305,10 +305,11 @@ export function run(func, astRegistry, args, optMapping) {
   // FIXME: __getClosure - needed for UnwindExceptions also used here - uses
   //        lively.ast.Rewriting.getCurrentASTRegistry()
   astRegistry = astRegistry || getCurrentASTRegistry();
+  // Compile before the Array methods are replaced: an error of the compiler is an ordinary exception.
+  if (!func.livelyDebuggingEnabled)
+      func = stackCaptureMode(func, optMapping, astRegistry);
   enableDebugSupport(astRegistry);
   try {
-      if (!func.livelyDebuggingEnabled)
-          func = stackCaptureMode(func, optMapping, astRegistry);
       // run captures the computation it starts, also when intercepted code calls it.
       return { isContinuation: false, returnValue: withNativeCaller(null, () => func.apply(optMapping && optMapping.this, args || [])) };
   } catch (e) {

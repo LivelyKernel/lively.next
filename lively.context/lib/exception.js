@@ -357,6 +357,30 @@ export function __getClosure(namespace, idx) {
   return (subRegistry != null ? subRegistry[idx] : null); // ast
 }
 
+const templateObjects = debuggerState.templateObjects ||= new WeakMap();
+/** The template object that a tagged template passes for the template literal `quasi`: the same frozen array at every evaluation. */
+export function templateObject(quasi) {
+  let strings = templateObjects.get(quasi);
+  if (!strings) {
+    strings = quasi.quasis.map(element => element.value.cooked ?? undefined);
+    Object.defineProperty(strings, 'raw', {value: Object.freeze(quasi.quasis.map(element => element.value.raw))});
+    templateObjects.set(quasi, Object.freeze(strings));
+  }
+  return strings;
+}
+
+const templateSites = debuggerState.templateSites ||= new WeakMap();
+/** The template object of the tagged template at `astIndex` of the function registered at `namespace` and `idx`. */
+export function __lvTemplateObject(namespace, idx, astIndex) {
+  const root = __getClosure(namespace, idx);
+  let sites = templateSites.get(root);
+  if (!sites) templateSites.set(root, sites = new Map());
+  if (!sites.has(astIndex)) sites.set(astIndex, templateObject(custom.findNodeByAstIndex(root, astIndex).quasi));
+  return sites.get(astIndex);
+}
+
+Global.__lvTemplateObject = __lvTemplateObject;
+
 /**
  * Rewritten code records the scopes of catch clauses and with statements without their node. Assign
  * the catch clauses and with statements around the pc of `frame`, innermost first, to these scopes,

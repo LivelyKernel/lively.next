@@ -574,10 +574,41 @@ const semantics = {
   'updates of BigInts, strings and objects with valueOf': 'let big = 10n, text = "5", box = {valueOf() { return 4; }};' +
     ' big++; const previous = text--; const old = box++; return [String(big), text, previous, box, old];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
-    ' let power = 2; power **= 3; return [map.x, map.y, power];'
+    ' let power = 2; power **= 3; return [map.x, map.y, power];',
+  'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +
+    ' const value = () => ++calls * 10, o = {x: null, y: 2}; a ??= value(); b ||= value(); c &&= value(); o.x ??= value();' +
+    ' o["y"] ||= value(); o.z &&= value(); let d = 1; d ??= value(); return [a, b, c, o, d, calls];',
+  'catch clauses without binding and with destructuring patterns': 'const out = [], message = "outer";' +
+    ' try { null.x; } catch { out.push("plain"); } try { throw {message: "m", code: 2, extra: 3}; }' +
+    ' catch ({message, code = 0, missing = code + 1, ...rest}) { out.push(message, code, missing, rest); }' +
+    ' try { throw [1, 2]; } catch ([first, , third = 3]) { out.push(first, third); } return [out, message];',
+  'tagged templates, whose template object is the same at every evaluation of its site': 'const seen = [], results = [];' +
+    ' const tag = (strings, ...values) => (seen.push(strings), strings.raw.join("|") + values.join(","));' +
+    ' for (let i = 0; i < 2; i++) { if (i === 1) debugger; results.push(tag`a${i}\\n${i + 1}c`); }' +
+    ' const o = {n: 3, tag(strings, value) { return this.n + strings[0] + value; }};' +
+    ' return [results, seen[0] === seen[1], Object.isFrozen(seen[0]), seen[0].length, o.tag`x${4}`, String.raw`\\t${5}`];',
+  'destructuring assignments, regular expression literals and delete expressions': 'let a = 1, b = 2; [a, b] = [b, a];' +
+    ' const o = {}; ({x: o.x, y: o.y = 4} = {x: 3}); const matches = [];' +
+    ' for (let i = 0; i < 2; i++) { const pattern = /a/g; matches.push(pattern.test("aa"), pattern.lastIndex); }' +
+    ' const absent = null; return [a, b, o, matches, delete o.x, delete absent?.x, delete [1].length, o];'
 };
 
 describe('native semantics of rewritten, interpreted and resumed frames', function () {
+  it('refuses to compile class syntax and super, leaving the Array methods native', () => {
+    const forEach = Array.prototype.forEach;
+    for (const body of ['class Local {} return 1;', 'for (const value of [1]) { class Local {} } return 1;',
+      'const o = {__proto__: {m() { return 1; }}, m() { return super.m(); }}; return o.m();',
+      'return (() => class { value = 1; })();']) {
+      expect(() => run(fn('function task() { ' + body + ' }')), body).throws(/The Lively debugger cannot run/);
+    }
+    expect(Array.prototype.forEach).equals(forEach);
+  });
+
+  it('runs a function with class syntax that a resumed frame calls natively', async () => {
+    const helper = fn('function helper() { class Local { value() { return 2; } } debugger; return new Local().value(); }');
+    expect(await outcomeOf(() => run(fn('function task() { debugger; return helper() + 1; }'), null, [], {helper}))).equals('3');
+  });
+
   for (const [title, body] of Object.entries(semantics)) {
     it(title, async () => {
       const source = prefix => 'function task() { ' + prefix + body + ' }';

@@ -171,6 +171,15 @@ describe('intercepted module semantics', function () {
     expect([await pending, log]).deep.equals([7, [7]]);
   });
 
+  it('runs a function with syntax that the debugger cannot run natively and warns once', () => {
+    const warn = console.warn, warnings = [];
+    console.warn = (...args) => warnings.push(args);
+    try {
+      expect([fixture.classInLoop([1, 2]), fixture.classInLoop([3])]).deep.equals([[1, 2], [3]]);
+    } finally { console.warn = warn; }
+    expect([warnings.length, String(warnings[0]?.[0]).includes('classInLoop'), stops.length]).deep.equals([1, true, 0]);
+  });
+
   it('returns the continuation of a stop to the run call of intercepted code', () => {
     expect([fixture.captureWithRun(run), stops.length]).deep.equals([3, 0]);
   });

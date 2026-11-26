@@ -1,10 +1,11 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parseFunction, query } from "lively.ast";
-import { isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, nativeCallerFor, withNativeCaller } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, nativeCallerFor, withNativeCaller } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
+import { unsupportedSyntax } from './rewriter.js';
 
 let Global = getGlobal();
 
@@ -48,6 +49,15 @@ function binaryOperation(operator, left, right) {
   if (!operation) throw new Error('No semantics for BinaryExpression with ' + operator + ' operator!');
   return operation(left, right);
 }
+
+/** Delete the property `key` of `object` as sloppy-mode `delete` does, returning false for a property that remains. */
+function deleteMember(object, key) {
+  if (object == null) throw new TypeError('Cannot convert undefined or null to object');
+  return Reflect.deleteProperty(Object(object), key);
+}
+
+/** The value that a logical assignment returns instead of assigning one. */
+const unassigned = Symbol('unassigned');
 
 /** The Number or BigInt that `++` and `--` convert `value` to. */
 function toNumeric(value) { return -(-value); }
@@ -373,7 +383,11 @@ export class Interpreter {
     if (typeof func !== 'function' || this.isNative(func) || /^class\b/.test(func.toString())) return null;
     if (func.isInterpretableFunction !== undefined) return func;
     if (!func.livelyDebuggingEnabled) {
-      const ast = removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true}));
+      let ast;
+      try { ast = removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true})); }
+      catch (error) { if (error instanceof SyntaxError) return null; throw error; }
+      // A function whose syntax the debugger cannot run, or cannot parse, runs natively.
+      if (unsupportedSyntax(ast)) return null;
       const names = freeVariableNames(ast).filter(name => !(name in Global));
       if (names.length) throw new UnwindException({reason: 'bindings', func, names, toString() { return 'Function bindings'; }}, true);
       return new Function(ast, new Scope(Global), func).asFunction();
@@ -665,8 +679,10 @@ export class Interpreter {
 
   visitCatchClause(node, state) {
     var frame = state.currentFrame;
-    if (!frame.isResuming() || state.hasOwnProperty('error'))
-      frame.enterLexicalScope(node.astIndex, {}).set(node.param.name, state.error);
+    if (!frame.isResuming() || state.hasOwnProperty('error')) {
+      const scope = frame.enterLexicalScope(node.astIndex, {});
+      if (node.param) this.bindPattern(node.param, state.error, state, (id, value) => scope.set(id.name, value));
+    }
     this.accept(node.body, state);
     frame.setScope(frame.getScope().getParentScope()); // restore original scope
   }
@@ -1146,9 +1162,23 @@ export class Interpreter {
           this.accept(node.property, state);
           prop = state.result;
         }
-        state.result = delete obj[prop];
-      } else
-        throw new Error('Delete not yet implemented for ' + node.type + '!');
+        state.result = deleteMember(obj, prop);
+      } else if (node.type == 'ChainExpression' && node.expression.type == 'MemberExpression') {
+        const previous = state.optionalChain;
+        state.optionalChain = {shortCircuited: false};
+        try {
+          this.accept(node.expression.object, state);
+          const object = state.result;
+          if (this.shortCircuitChain(node.expression, object, state)) { state.result = true; return; }
+          let key = node.expression.property.name;
+          if (node.expression.computed) { this.accept(node.expression.property, state); key = state.result; }
+          state.result = deleteMember(object, key);
+        } finally { state.optionalChain = previous; }
+      } else {
+        // Deleting a value that is no reference evaluates it.
+        this.accept(node, state);
+        state.result = true;
+      }
       return;
     } else if (node.operator == 'typeof') {
       // An unresolvable name is 'undefined' without being evaluated: evaluating it records a ReferenceError.
@@ -1196,6 +1226,7 @@ export class Interpreter {
     }
     delete state.memberReference;
     const assigned = value(current);
+    if (assigned === unassigned) return state.result = current;
     if (target.type === 'Identifier') {
       state.result = assigned;
       this.setVariable(target.name, state);
@@ -1208,9 +1239,19 @@ export class Interpreter {
 
   visitAssignmentExpression(node, state) {
     const operator = node.operator.slice(0, -1);
-    this.assign(node, node.left, state, node.operator !== '=', current => {
+    if (node.left.type !== 'Identifier' && node.left.type !== 'MemberExpression') {
+      // A destructuring assignment.
       this.accept(node.right, state);
-      return node.operator === '=' ? state.result : binaryOperation(operator, current, state.result);
+      const value = state.result;
+      this.bindPattern(node.left, value, state, (id, element) => { state.result = element; this.setVariable(id.name, state); });
+      state.result = value;
+      return;
+    }
+    this.assign(node, node.left, state, node.operator !== '=', current => {
+      // A logical assignment keeps a current value that decides the operation.
+      if (operator === '&&' ? !current : operator === '||' ? current : operator === '??' && current != null) return unassigned;
+      this.accept(node.right, state);
+      return node.operator === '=' || ['&&', '||', '??'].includes(operator) ? state.result : binaryOperation(operator, current, state.result);
     });
   }
 
@@ -1255,33 +1296,39 @@ export class Interpreter {
     this.visitCallExpression(node, state);
   }
 
+  visitTaggedTemplateExpression(node, state) {
+    this.visitCallExpression(node, state);
+  }
+
+  /** Call the callee of a call, `new` or tagged template `node` (its tag) with the values of its arguments. */
   visitCallExpression(node, state) {
     var recv, prop, fn, args = [];
-    const frame = state.currentFrame;
+    const frame = state.currentFrame, callee = node.tag || node.callee;
     if (frame.pendingCall && frame.pendingCall.node === node) {
       ({recv, fn, args} = frame.pendingCall);
       delete frame.pendingCall;
     } else {
-    if (node.callee.type == 'MemberExpression') {
+    if (callee.type == 'MemberExpression') {
       // send
-      this.accept(node.callee.object, state);
+      this.accept(callee.object, state);
       recv = state.result;
-      if (this.shortCircuitChain(node.callee, recv, state)) return;
+      if (this.shortCircuitChain(callee, recv, state)) return;
 
-      if ((node.callee.property.type == 'Identifier') && !node.callee.computed)
-        prop = node.callee.property.name;
+      if ((callee.property.type == 'Identifier') && !callee.computed)
+        prop = callee.property.name;
       else {
-        this.accept(node.callee.property, state);
+        this.accept(callee.property, state);
         prop = state.result;
       }
-      fn = frame.isResuming() && frame.isAlreadyComputed(node.callee.astIndex) ? frame.alreadyComputed[node.callee.astIndex] : recv[prop];
+      fn = frame.isResuming() && frame.isAlreadyComputed(callee.astIndex) ? frame.alreadyComputed[callee.astIndex] : recv[prop];
     } else {
       // simple call
-      this.accept(node.callee, state);
+      this.accept(callee, state);
       fn = state.result;
     }
     if (this.shortCircuitChain(node, fn, state)) return;
-    for (const arg of node.arguments) {
+    if (node.quasi) args.push(templateObject(node.quasi));
+    for (const arg of node.quasi ? node.quasi.expressions : node.arguments) {
       this.accept(arg, state);
       if (arg.type === 'SpreadElement') args.push(...state.result);
       else args.push(state.result);
@@ -1345,7 +1392,8 @@ export class Interpreter {
   }
 
   visitLiteral(node, state) {
-    state.result = node.value;
+    // Each evaluation of a regular expression literal creates a new RegExp.
+    state.result = node.regex ? new RegExp(node.regex.pattern, node.regex.flags) : node.value;
     return;
   }
 
