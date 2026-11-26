@@ -586,8 +586,10 @@ function step(continuation, action, frame) {
 }
 
 /**
- * The method that currently implements the frame's function on its receiver. A frame without a
- * receiver, or with the global object as receiver, runs a function rather than a method.
+ * The saved method that implements the frame's function on its receiver, or undefined when the receiver has
+ * none besides the frame's own function. A frame without a receiver, or with the global object as receiver,
+ * runs a function rather than a method. Rewritten, interpreted and restored functions are code that the
+ * debugger runs, not saved source.
  */
 function savedMethodForFrame(frame) {
   const original = frame.func.originalFunction || frame.func.asFunction();
@@ -595,10 +597,17 @@ function savedMethodForFrame(frame) {
   let owner = frame.thisObj === Global ? undefined : frame.thisObj;
   while (owner && name) {
       const descriptor = Object.getOwnPropertyDescriptor(owner, name);
-      if (descriptor) return descriptor.value;
+      if (descriptor) {
+          const method = descriptor.value;
+          return typeof method === 'function' && method !== original && !isDebuggerCode(method) ? method : undefined;
+      }
       owner = Object.getPrototypeOf(owner);
   }
-  return original;
+}
+
+/** Whether `func` is a rewritten, interpreted or restored function. */
+function isDebuggerCode(func) {
+  return Object.prototype.hasOwnProperty.call(func, '_cachedAst') || func.isInterpretableFunction === true || 'interpretedFunction' in func;
 }
 
 /** Map each node of `root` to its structural path, e.g. `body/body/0`. */
@@ -773,9 +782,8 @@ export class Continuation {
   /** Restart `frame` at its first statement, using the receiver's saved method if it changed. */
   restartFrame({frame} = {}) {
       frame = frame || this.currentFrame;
-      const original = frame.func.originalFunction;
       const current = savedMethodForFrame(frame);
-      if (typeof current === 'function' && current !== original) {
+      if (current) {
           const ast = asRewrittenClosure(current).originalAst;
           frame.func = new AcornFunction(ast, frame.func.lexicalScope, current);
       }
@@ -791,7 +799,7 @@ export class Continuation {
       frame = frame || this.currentFrame;
       if (!this.frames().includes(frame)) throw new DebuggerActionError('Selected frame is no longer suspended.');
       const current = savedMethodForFrame(frame);
-      if (!current || current === frame.func.originalFunction) return this;
+      if (!current) return this;
       const oldAst = frame.getOriginalAst(), newAst = asRewrittenClosure(current).originalAst;
       const oldNodes = astPaths(oldAst), newNodes = astPaths(newAst);
       const pathOf = target => [...oldNodes].find(([, node]) => node === target)[0];
