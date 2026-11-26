@@ -375,3 +375,14 @@ export function reflection () {
   return [f.name, g.name, Object.keys(f), Object.keys(g), Object.keys(P), P.prototype.constructor === P, p.constructor === P,
     Object.keys(p), shape.constructor === Shape, Shape.prototype.constructor === Shape];
 }
+/** Reads a local variable through a direct eval, which the debugger cannot run: the function runs natively. */
+export function evalLocals () { const a = 5; return eval('a + 1'); }
+/** Assigns a parameter through `arguments`, which the debugger cannot run: the function runs natively. */
+export function aliasedArguments (value) { arguments[0] = 2; const read = value; value = 3; return [read, arguments[0]]; }
+/** Reads an outer variable and an earlier parameter from default values, which do not see the declarations of the body. */
+export function defaultValues () {
+  const x = 'outer';
+  function read (value = x) { let x = 'inner'; return value; }
+  const pair = (first = x, second = () => first + '!') => second();
+  return [read(), pair()];
+}

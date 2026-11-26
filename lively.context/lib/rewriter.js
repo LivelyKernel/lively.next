@@ -52,8 +52,9 @@ const supportedSyntax = new Set(['FunctionDeclaration', 'FunctionExpression', 'A
     'ObjectPattern', 'ArrayPattern', 'AssignmentPattern']);
 
 /**
- * The first construct of the function `node` that the debugger cannot run, such as class syntax, `super` or
- * `import.meta`, or undefined. Functions that contain one run natively.
+ * The first construct of the function `node` that the debugger cannot run, or undefined: class syntax, `super`,
+ * `import.meta`, a direct eval, which reads and assigns local variables, and a sloppy function whose `arguments`
+ * alias its parameters (see aliasesArguments). Functions that contain one run natively.
  */
 export function unsupportedSyntax(node) {
     let found;
@@ -61,9 +62,35 @@ export function unsupportedSyntax(node) {
         if (found) return;
         if (child.type === 'MetaProperty' ? child.meta.name !== 'new' : !supportedSyntax.has(child.type)) {
             found = child.type === 'MetaProperty' ? child.meta.name + '.' + child.property.name : child.type;
-        } else next();
+        } else if (child.type === 'CallExpression' && child.callee.type === 'Identifier' && child.callee.name === 'eval') found = 'direct eval';
+        else if (aliasesArguments(child)) found = 'arguments aliasing parameters';
+        else next();
     });
     return found;
+}
+
+/**
+ * Whether `node` is a sloppy function with simple parameters that uses the elements of `arguments` and assigns a
+ * parameter or a member of `arguments`: JavaScript keeps both the same, while the debugger keeps the parameters in
+ * its scopes. Reading `arguments.length` does not depend on them.
+ */
+function aliasesArguments(node) {
+    if (node.type !== 'FunctionExpression' && node.type !== 'FunctionDeclaration' || !node.params.every(param => param.type === 'Identifier') ||
+        node.body.body.some(statement => statement.directive === 'use strict')) return false;
+    const params = new Set(node.params.map(param => param.name)), isArguments = target => target?.type === 'Identifier' && target.name === 'arguments';
+    const assignsParameter = target => query.helpers.declIds([target]).some(id => params.has(id.name));
+    let usesArguments = false, assigns = false;
+    withMozillaAstDo(node.body, null, (next, child) => {
+        if (child.type === 'FunctionExpression' || child.type === 'FunctionDeclaration') return;
+        if (child.type === 'MemberExpression' && isArguments(child.object) && !child.computed && child.property.name === 'length') return;
+        if (isArguments(child)) usesArguments = true;
+        const target = child.type === 'AssignmentExpression' ? child.left : child.type === 'UpdateExpression' ? child.argument
+            : child.type === 'UnaryExpression' && child.operator === 'delete' ? child.argument
+            : ['ForInStatement', 'ForOfStatement'].includes(child.type) ? child.left : null;
+        if (target && (target.type === 'MemberExpression' ? isArguments(target.object) : assignsParameter(target))) assigns = true;
+        next();
+    });
+    return usesArguments && assigns;
 }
 
 /** Whether evaluating the rewritten `node` assigns `lastNode`; closures that it creates do not run. */
@@ -534,7 +561,30 @@ export class Rewriter {
   wrapIteratorFunction(node) {
       if (containsSyntax(node, ['DebuggerStatement', 'WithStatement'], true)) return this.wrapIteratorClosure(node);
       node.nativeClosure = true;
-      const func = structuredClone(node), replaced = new Set();
+      const func = this.nativeCode(structuredClone(node));
+      func.type = func.type === 'FunctionDeclaration' ? 'FunctionExpression' : func.type;
+      const closure = this.wrapClosure(func, this.namespace, node.registryId);
+      closure.callee.name = '__lvNativeClosure';
+      return closure;
+  }
+
+  /**
+   * The parameters of the function `node`, which run natively before its body: their default values and computed
+   * keys read and assign the variables of the frames around the function, not the declarations of its body.
+   */
+  nativeParams(node) {
+      const params = structuredClone(node.params);
+      if (params.every(param => param.type === 'Identifier' || param.type === 'RestElement' && param.argument.type === 'Identifier')) return params;
+      const type = node.type === 'ArrowFunctionExpression' ? node.type : 'FunctionExpression';
+      return this.nativeCode({type, id: node.type === 'FunctionExpression' ? node.id : null, params, body: this.newNode('BlockStatement', {body: []})}).params;
+  }
+
+  /**
+   * The function `func` with the references to variables outside of it replaced by the scope objects of the frames
+   * that hold them, as the rewriter resolves them where `func` occurs. Its code runs natively.
+   */
+  nativeCode(func) {
+      const replaced = new Set();
       for (const id of freeIdentifiers(func)) {
           const reference = this.wrapVar(id.name);
           if (reference.type !== 'MemberExpression') continue;
@@ -552,10 +602,7 @@ export class Rewriter {
               expressions: [this.newNode('Literal', {value: 0}), child[key]]});
           next();
       });
-      func.type = func.type === 'FunctionDeclaration' ? 'FunctionExpression' : func.type;
-      const closure = this.wrapClosure(func, this.namespace, node.registryId);
-      closure.callee.name = '__lvNativeClosure';
-      return closure;
+      return func;
   }
 
   simpleStoreComputationResult(node, astIndex) {
@@ -688,7 +735,7 @@ export class Rewriter {
           start: node.start, end: node.end, type: 'FunctionExpression',
           body: this.newNode('BlockStatement', {
               body: [this.wrapSequence(rewritten, args, decls, node.registryId)]}),
-          id: node.id || null, params: structuredClone(node.params)
+          id: node.id || null, params: this.nativeParams(node)
       }, this.namespace, node.registryId);
       return wrapped;
   }
@@ -2090,7 +2137,7 @@ export class RewriteVisitor extends BaseVisitor {
           start: n.start, end: n.end, type: 'FunctionExpression',
           body: rewriter.newNode('BlockStatement', {
               body: [rewriter.wrapSequence(rewritten, args, decls, n.registryId)]}),
-          id: n.id || null, params: structuredClone(n.params), astIndex: n.astIndex
+          id: n.id || null, params: rewriter.nativeParams(n), astIndex: n.astIndex
       }, rewriter.namespace, n.registryId);
       wrapped.astIndex = n.astIndex;
       wrapped = rewriter.newNode('ExpressionStatement', {

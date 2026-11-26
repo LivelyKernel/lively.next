@@ -17,7 +17,7 @@ const asyncScenarios = ['nestedAwaits', 'microtaskOrder', 'finallyAfterAwait', '
   'syncFinallyCountWithAsyncCallee'];
 const exportedScenarios = ['sibA', 'sibB', 'sibE', 'sibF', 'sibG', 'sibSync', 'forOfThenReturn', 'forOfBeforeAwait', 'forAwaitCatchNoAwait',
   'forOfCatch', 'asyncMethodNoAwait', 'asyncMethodFromSync', 'getterAfterAwait', 'methodInClassAfterAwait', 'nativeValueOf', 'nativeGetter',
-  'nativeLength', 'methodAfterAwait', 'delayedForAwaitSibling', 'compoundAwaitInLoop', 'iterationShapes', 'reflection'];
+  'nativeLength', 'methodAfterAwait', 'delayedForAwaitSibling', 'compoundAwaitInLoop', 'iterationShapes', 'reflection', 'defaultValues'];
 const limits = ['nestedAwaits', 'microtaskOrder', 'asyncFnMeta'];
 
 /** Records Promise shape, effects, value and rejection; leaked unwind markers stay observable. */
@@ -273,6 +273,16 @@ describe('intercepted module semantics', function () {
       expect([caught instanceof RangeError, caught?.isUnwindException, rejected instanceof RangeError, closures.stop(), log, stops.length])
         .deep.equals([true, undefined, true, 1, ['stop'], 0]);
     } finally { await moduleEnv(closuresId).unload(); await resource(closuresId).remove(); }
+  });
+
+  it('runs functions with a direct eval or with arguments that alias their parameters natively and warns once', () => {
+    const warn = console.warn, warnings = [];
+    console.warn = (...args) => warnings.push(String(args[0]));
+    let results;
+    try { results = [fixture.evalLocals(), fixture.aliasedArguments(1), fixture.evalLocals(), fixture.aliasedArguments(1)]; }
+    finally { console.warn = warn; }
+    expect([results, warnings.map(warning => warning.split(' ')[6]), stops.length]).deep.equals([
+      [control.evalLocals(), control.aliasedArguments(1), control.evalLocals(), control.aliasedArguments(1)], ['evalLocals', 'aliasedArguments'], 0]);
   });
 
   it('returns the continuation of a stop to the run call of intercepted code', () => {
