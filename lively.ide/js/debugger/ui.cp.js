@@ -6,6 +6,7 @@ import { signal } from 'lively.bindings';
 import { parse } from 'lively.ast';
 import { localInterface } from 'lively-system-interface';
 import { module } from 'lively.modules';
+import { lexicalCaptures } from 'lively.context/lib/lexical-captures.js';
 import { SystemList } from '../../styling/shared.cp.js';
 import { BrowserModel } from '../browser/index.js';
 import { InspectionTree, PropertyTree, printValue } from '../inspector/context.js';
@@ -44,12 +45,17 @@ function readBinding (bindings, key) {
   try { return bindings[key]; } catch (error) { return error; }
 }
 
-/** The receiver, arguments and exception of a frame, followed by its scope chain. */
+/**
+ * The receiver, arguments and exception of a frame, followed by its scope chain. The receiver is listed also when
+ * it is undefined, as in strict code, except for an arrow that does not read `this`: an interpreted one has no
+ * lexical receiver.
+ */
 function visibleScopesForFrame (frame) {
   if (!frame) return [];
   const read = getter => { try { return frame[getter](); } catch (err) { return undefined; } };
-  const scopes = [['this', 'receiver', read('getThis')], ['arguments', 'arguments', read('getArguments')], ['exception', 'exception', read('getException')]]
-    .filter(([,, value]) => value !== undefined).map(([name, type, value]) => new ScopeView(name, type, { [name]: value }));
+  const node = frame.func?.node, hasReceiver = node?.type !== 'ArrowFunctionExpression' || lexicalCaptures(node).this;
+  const scopes = [['this', 'receiver', read('getThis'), hasReceiver], ['arguments', 'arguments', read('getArguments')], ['exception', 'exception', read('getException')]]
+    .filter(([,, value, listed]) => listed || value !== undefined).map(([name, type, value]) => new ScopeView(name, type, { [name]: value }));
   for (let scope = frame.getScope(); scope; scope = scope.getParentScope()) {
     const mapping = scope.getMapping(), isGlobal = mapping === globalThis;
     const name = isGlobal ? 'global' : scope.nativeSnapshot ? 'closure snapshot' : scope.lexicalNodeIndex !== undefined ? 'block' : 'scope';

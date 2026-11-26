@@ -185,6 +185,21 @@ describe('lively debugger', function () {
     expect(() => evaluateInDebuggerScopes('amount = 4', [constant])).to.throw(TypeError);
   });
 
+  it('evaluates this as an undefined, null or primitive receiver and keeps workspace declarations and global assignments', () => {
+    const workspace = { type: 'workspace', bindings: {} }, withReceiver = receiver => [workspace, { type: 'receiver', bindings: { this: receiver } }];
+    try {
+      expect(evaluateInDebuggerScopes('[this === undefined, typeof this, (() => this)()]', withReceiver(undefined))).deep.equals([true, 'undefined', undefined]);
+      expect(evaluateInDebuggerScopes('[this === null, (() => this)()]', withReceiver(null))).deep.equals([true, null]);
+      expect(evaluateInDebuggerScopes('[this === 5, typeof this, `${this}`, (() => this)()]', withReceiver(5))).deep.equals([true, 'number', '5', 5]);
+      // A function and a class field initializer of the workspace code have a receiver of their own.
+      expect(evaluateInDebuggerScopes('[(function () { return this; })() === globalThis, typeof new (class { own = this; })().own]', withReceiver(5)))
+        .deep.equals([true, 'object']);
+      expect(evaluateInDebuggerScopes('let doubled = this * 2; debuggerReceiverTestGlobal = doubled + 1', withReceiver(5))).equals(11);
+      expect([workspace.bindings.doubled, globalThis.debuggerReceiverTestGlobal]).deep.equals([10, 11]);
+      expect(() => evaluateInDebuggerScopes('this.count = 1', withReceiver(undefined))).to.throw(TypeError);
+    } finally { delete globalThis.debuggerReceiverTestGlobal; }
+  });
+
   it('records workspace declarations in the workspace where the frame binds the same names', async () => {
     const model = await debuggerFor(run(fn('function declaring () { let amount = 2; const receiver = this; debugger; let total = amount * 10; return [amount, total]; }'), null, [], { this: {} }));
     for (const [source, value] of [['let amount = 50; amount', 50], ['var receiver = 1; receiver', 1], ['let total = 7; total', 7]]) {
@@ -192,6 +207,21 @@ describe('lively debugger', function () {
     }
     expect(model.workspaceBindings).to.include({ amount: 50, receiver: 1, total: 7 });
     expect(await model.proceed(), 'the suspended frame keeps its bindings').deep.equals([2, 20]);
+  });
+
+  it('lists and evaluates the undefined or primitive receiver of strict functions and of arrows that read this', async () => {
+    const strict = fn("function strictReceiver () { 'use strict'; debugger; return this; }");
+    for (const [receiver, source] of [[undefined, 'this === undefined'], [5, 'this === 5']]) {
+      const model = await debuggerFor(run(strict, null, [], { this: receiver }));
+      expect(model.ui.scopeList.items[0].string, source).equals('this (1)');
+      expect((await model.evaluateWorkspaceSource(`[${source}, typeof this]`)).value).deep.equals([true, typeof receiver]);
+    }
+    const arrow = await debuggerFor(run(fn("function strictArrow () { 'use strict'; const reading = () => { debugger; return this; }; return reading(); }")));
+    expect(arrow.ui.scopeList.items[0].string).equals('this (1)');
+    expect((await arrow.evaluateWorkspaceSource('this === undefined')).value).equals(true);
+    // An interpreted arrow that does not read this has no lexical receiver.
+    const stepped = await debuggerFor(run(fn('function caller () { const inner = () => 1; debugger; return inner(); }'), null, [], { this: {} }).stepOver().stepInto());
+    expect(stepped.ui.scopeList.items.map(item => item.value.type)).not.include('receiver');
   });
 
   it('shows, resizes and hides a highlighted workspace whose editor commands evaluate in the frame', async () => {
