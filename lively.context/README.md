@@ -99,10 +99,15 @@ interpreted `for…of` loop requests its next value: a spread, `Array.from`, a d
 
 ### Retained runtime closures
 
-Intercepted modules record live binding cells and original source locations for their
-function literals: debugger assignments update the native binding and every sibling closure,
-`const` and declaration timing keep JavaScript semantics, and the source pane shows a closure
-inside its factory. Saving those closures in world snapshots is opt-in per module: set
+Intercepted modules record their function literals with their original source locations and
+with live cells of the variables around them that they read or assign; module variables stay in
+the module's recorder. Debugger assignments update the native binding and every sibling
+closure, `const` and declaration timing keep JavaScript semantics, and the source pane shows a
+closure inside its factory. A function literal gets no cells when it uses a `let`, `const`,
+`class` or function declaration of a `switch` case, the name of a class expression, or, inside a
+loop head or a parameter list, a variable that this head or list declares: a closure that
+native code creates from it runs natively without stopping, and snapshots leave it out. Saving
+those closures in world snapshots is opt-in per module: set
 `module(id).retainRuntimeClosures = true` before loading or reloading it. The module then also
 records cells without interception. This costs compilation time (a module with nested
 functions compiles with Babel instead of SWC), closure creation time and memory, and every

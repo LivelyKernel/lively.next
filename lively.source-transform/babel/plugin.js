@@ -970,6 +970,15 @@ export function getScopeFromPath (path) {
   };
 }
 
+/**
+ * Records the function literals of a module for the debugger and for saving them, each with cells of the variables
+ * around it that it reads or assigns; module variables are in the recorder. A cell is created at the start of the
+ * block of its variable's scope, so that each activation of the scope has one cell, which all its closures share;
+ * the body of a loop or an arrow function becomes a block if it is none. A function that uses a variable without
+ * such a block around the function stays unrecorded and runs natively: a `let`, `const`, `class` or function
+ * declaration of a switch case, the name of a class expression, or a variable of a loop head or a parameter list
+ * that this head or list uses.
+ */
 function captureRuntimeClosures(program, options) {
   if (!options.currentModuleAccessor || !options.sourceAccessorName) return;
   // The recorder already owns its Module. Resolving it from inside a resolver
@@ -978,14 +987,43 @@ function captureRuntimeClosures(program, options) {
   const module = recorderName
     ? t.MemberExpression(t.Identifier(recorderName), t.Identifier('__currentLivelyModule'))
     : options.currentModuleAccessor;
-  const cells = new Map(), insertions = new Map(), functions = [];
+  const within = (scope, outer) => { for (; scope; scope = scope.parent) if (scope === outer) return true; return false; };
+  // The scope owner whose block receives the cell of `binding` for function `path`, or undefined.
+  const cellOwner = (binding, path) => {
+    const owner = binding.scope.path;
+    if (owner.isBlockStatement() || owner.isStaticBlock()) return owner;
+    if (!owner.isFunction() && !owner.isFor() && !owner.isCatchClause()) return undefined;
+    const body = owner.node.body;
+    return path.findParent(parent => parent.node === body) || path.node === body ? owner : undefined;
+  };
+  // The variables around function `path` that it reads or assigns, mapped to the scope owners of their cells;
+  // undefined when one has no block for its cell.
+  const capturedBindings = path => {
+    const found = new Map();
+    let complete = true;
+    path.traverse({
+      enter (part) { if (part.parentPath === path && (part.key === 'key' || part.listKey === 'decorators')) part.skip(); },
+      'ReferencedIdentifier|BindingIdentifier' (ref) {
+        const binding = ref.scope.getBinding(ref.node.name);
+        // A function declaration's name is bound in the source of the function.
+        if (!binding || found.has(binding) || binding.scope === program.scope ||
+            binding.path.node === path.node || within(binding.scope, path.scope)) return;
+        const owner = cellOwner(binding, path);
+        if (owner) { found.set(binding, owner); return; }
+        complete = false;
+        ref.stop();
+      }
+    });
+    return complete ? found : undefined;
+  };
+  const functions = [];
   if (options.module?.debuggingEnabled) program.traverse({ ObjectExpression: {exit(path) {
     const accessors = [];
     for (const property of path.get('properties')) {
       if (!property.isObjectMethod()) continue;
       let usesSuper = false;
       property.traverse({Super() { usesSuper = true; }});
-      if (usesSuper) continue;
+      if (usesSuper || !capturedBindings(property)) continue;
       const method = property.node;
       const func = t.FunctionExpression(null, method.params, method.body, method.generator, method.async);
       func.start = method.start; func.end = method.end;
@@ -1009,12 +1047,10 @@ function captureRuntimeClosures(program, options) {
     }
   }}});
   program.traverse({Function(path) { if (!path.isMethod()) functions.push(path); }});
-  const insert = (block, statement) => {
-    const statements = insertions.get(block) || [];
-    statements.push(statement); insertions.set(block, statements);
-  };
+  // Every function is read before the first one changes: replacing a function moves its scope's path to the call.
+  const recorded = [];
   for (const path of functions) {
-    const fn = path.node, captures = new Map();
+    const fn = path.node;
     const parent = path.parentPath;
     if (path.isFunctionDeclaration() && (!fn.id || !parent.isBlockStatement())) continue;
     if (!Number.isFinite(fn.start) || !Number.isFinite(fn.end)) continue;
@@ -1033,29 +1069,8 @@ function captureRuntimeClosures(program, options) {
         if (!usesClassSuper) continue;
       }
     }
-    path.traverse({ReferencedIdentifier(ref) {
-      const binding = ref.scope.getBinding(ref.node.name);
-      if (!binding || binding.scope === program.scope || binding.identifier.start >= fn.start && binding.identifier.end <= fn.end) return;
-      const owner = binding.scope.path;
-      const block = owner.isBlockStatement() ? owner : owner.get('body');
-      if (!block?.isBlockStatement() || fn.start < block.node.start || fn.end > block.node.end) return;
-      let cell = cells.get(binding);
-      if (!cell) {
-        const name = binding.identifier.name, kind = binding.kind === 'const' ? 'const' : binding.kind === 'var' ? 'var' : 'let';
-        const identifier = program.scope.generateUidIdentifier('debugCell');
-        const parameter = program.scope.generateUidIdentifier('bindingValue');
-        const source = 'const ' + identifier.name + ' = {kind: ' + JSON.stringify(kind) + ', get initialized() { try { void ' + name + '; return true; } catch (error) { if (error.name === "ReferenceError") return false; throw error; } }, get value() { return ' + name + '; }, set value(' + parameter.name + ') { ' + name + ' = ' + parameter.name + '; }, get __only_serialize__() { return this.initialized ? ["kind", "initialized", "value"] : ["kind", "initialized"]; }};';
-        cell = identifier; cells.set(binding, cell);
-        insert(block, babel.parse(source).program.body[0]);
-      }
-      captures.set(ref.node.name, cell);
-    }});
-    const name = fn.extra?.livelyDebugName || fn.id?.name || (parent.isVariableDeclarator() ? parent.node.id.name : parent.isObjectProperty() && !parent.node.computed ? parent.node.key.name || parent.node.key.value : '');
-    const call = t.CallExpression(t.MemberExpression(t.cloneNode(module, true), t.Identifier(fn.extra?.livelyDebugMethod ? 'recordDebugMethod' : 'recordDebugClosure')), [
-      path.isFunctionDeclaration() ? t.cloneNode(fn.id) : fn,
-      t.ObjectExpression([...captures].map(([name, cell]) => t.ObjectProperty(t.StringLiteral(name), t.cloneNode(cell)))),
-      t.NumericLiteral(fn.start), t.NumericLiteral(fn.end), t.Identifier(options.sourceAccessorName), t.StringLiteral(String(name ?? ''))
-    ]);
+    const bindings = capturedBindings(path);
+    if (!bindings) continue;
     let lexicalFlags = 0;
     if (path.isArrowFunctionExpression()) {
       path.traverse({
@@ -1071,6 +1086,48 @@ function captureRuntimeClosures(program, options) {
           if (!binding || binding.identifier.start < fn.start || binding.identifier.end > fn.end) lexicalFlags |= 2;
         }
       });
+    }
+    recorded.push({
+      path, parent, bindings, usesClassSuper, lexicalFlags,
+      name: fn.extra?.livelyDebugName || fn.id?.name || (parent.isVariableDeclarator() ? parent.node.id.name : parent.isObjectProperty() && !parent.node.computed ? parent.node.key.name || parent.node.key.value : ''),
+      moduleBinding: parent.isExportDefaultDeclaration() || parent.isVariableDeclarator() && parent.scope === program.scope
+    });
+  }
+  // The blocks that receive the cells; a loop or an arrow function without a block body gets one.
+  const blocks = new Map();
+  for (const {bindings} of recorded) for (const [binding, owner] of bindings) {
+    if (!blocks.has(owner.node)) {
+      const block = owner.isBlockStatement() || owner.isStaticBlock();
+      if (!block) owner.ensureBlock();
+      blocks.set(owner.node, block ? owner : owner.get('body'));
+    }
+    bindings.set(binding, blocks.get(owner.node));
+  }
+  const cells = new Map(), insertions = new Map();
+  const insert = (block, statement) => {
+    const statements = insertions.get(block.node) || {block, statements: []};
+    statements.statements.push(statement); insertions.set(block.node, statements);
+  };
+  for (const {path, parent, bindings, usesClassSuper, lexicalFlags, name, moduleBinding} of recorded) {
+    const fn = path.node, captures = new Map();
+    for (const [binding, block] of bindings) {
+      let cell = cells.get(binding);
+      if (!cell) {
+        const name = binding.identifier.name, kind = binding.kind === 'const' ? 'const' : binding.kind === 'var' ? 'var' : 'let';
+        const identifier = program.scope.generateUidIdentifier('debugCell');
+        const parameter = program.scope.generateUidIdentifier('bindingValue');
+        const source = 'const ' + identifier.name + ' = {kind: ' + JSON.stringify(kind) + ', get initialized() { try { void ' + name + '; return true; } catch (error) { if (error.name === "ReferenceError") return false; throw error; } }, get value() { return ' + name + '; }, set value(' + parameter.name + ') { ' + name + ' = ' + parameter.name + '; }, get __only_serialize__() { return this.initialized ? ["kind", "initialized", "value"] : ["kind", "initialized"]; }};';
+        cell = identifier; cells.set(binding, cell);
+        insert(block, babel.parse(source).program.body[0]);
+      }
+      captures.set(binding.identifier.name, cell);
+    }
+    const call = t.CallExpression(t.MemberExpression(t.cloneNode(module, true), t.Identifier(fn.extra?.livelyDebugMethod ? 'recordDebugMethod' : 'recordDebugClosure')), [
+      path.isFunctionDeclaration() ? t.cloneNode(fn.id) : fn,
+      t.ObjectExpression([...captures].map(([name, cell]) => t.ObjectProperty(t.StringLiteral(name), t.cloneNode(cell)))),
+      t.NumericLiteral(fn.start), t.NumericLiteral(fn.end), t.Identifier(options.sourceAccessorName), t.StringLiteral(String(name ?? ''))
+    ]);
+    if (path.isArrowFunctionExpression()) {
       call.arguments.push(lexicalFlags & 1 ? t.ThisExpression() : t.Identifier('undefined'));
       // Resolve arguments at creation only when the arrow actually uses them.
       call.arguments.push(lexicalFlags & 2 ? t.ConditionalExpression(t.BinaryExpression('===', t.UnaryExpression('typeof', t.Identifier('arguments')), t.StringLiteral('undefined')), t.Identifier('undefined'), t.Identifier('arguments')) : t.Identifier('undefined'));
@@ -1078,15 +1135,14 @@ function captureRuntimeClosures(program, options) {
         call.arguments.push(t.Identifier('__lively_class__'));
     }
     while (call.arguments.length < 9) call.arguments.push(t.Identifier('undefined'));
-    call.arguments.push(t.BooleanLiteral(parent.isExportDefaultDeclaration() ||
-      parent.isVariableDeclarator() && parent.scope === program.scope));
+    call.arguments.push(t.BooleanLiteral(moduleBinding));
     call.arguments.push(t.NumericLiteral(lexicalFlags));
     if (path.isFunctionDeclaration()) {
       insert(parent, t.ExpressionStatement(t.AssignmentExpression('=', t.cloneNode(fn.id), call)));
     } else path.replaceWith(call);
   }
   // Babel keeps directive prologues separately from the body.
-  for (const [block, statements] of insertions) block.unshiftContainer('body', statements);
+  for (const {block, statements} of insertions.values()) block.unshiftContainer('body', statements);
   program.scope.crawl();
 }
 

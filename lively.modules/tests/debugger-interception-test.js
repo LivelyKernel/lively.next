@@ -454,6 +454,47 @@ describe('module debugger interception', function () {
         expect(restored.increment).equals(restored.alias);
         expect([restored.read(), restored.increment(), restored.read(), stops.length]).deep.equals([2, 3, 3, 0]);
       }, {retain: true}],
+    // Native code creates these closures: functions with a for…of loop and generators without a stop of their own,
+    // and the module's top-level statements. The closures read and assign the variables of their function, block
+    // or loop as natively, without writing globals.
+    ['keeps every variable that a closure created by native code reads or assigns', [
+      'export function assigned() { let r4n = 0; const set = () => { r4n = 5; }; for (const x of [1]) set(); return r4n; }',
+      'export function compound() { let r4n = 1; const add = () => { r4n += 2; }; for (const x of [1]) add(); return r4n; }',
+      'export function destructured() { let r4a = 0, r4b = 0; const swap = () => { [r4a, r4b] = [1, 2]; }; for (const x of [1]) swap(); return [r4a, r4b]; }',
+      'export function* generated() { let r4n = 0; const set = () => { r4n = 7; }; set(); yield r4n; }',
+      'export function settled() { let r4done = false; const done = Promise.resolve().then(() => { r4done = true; }); for (const x of [1]); return done.then(() => r4done); }',
+      'export function closed() { let r4closed = false; const values = {[Symbol.iterator]() { let i = 0; return {next: () => ({value: i++, done: i > 5}),' +
+      ' return: () => { r4closed = true; return {}; }}; }}; for (const v of values) if (v === 1) break; return r4closed; }',
+      'export function loopValues(xs) { const fs = []; for (const v of xs) fs.push(() => v); return fs.map(f => f()); }',
+      'export function countedValues() { const fs = []; for (let i = 0; i < 2; i++) fs.push(() => i); for (const x of [1]); return fs.map(f => f()); }',
+      'export function caseValues(k) { for (const x of [1]); switch (k) { default: let y = 2; return [() => y].map(f => f()); } }',
+      'export function* yielded(xs) { for (const v of xs) yield () => v; }',
+      'export function caught() { const out = []; for (const x of [1]) { try { throw 7; } catch (e) { [1].forEach(() => out.push(e)); } } return out; }',
+      'export function stopping() { const fs = []; for (const x of [1]) fs.push(v => { debugger; return v + x; }); return fs[0]; }',
+      'export class Store { find(xs, wanted) { let r4found = null; for (const x of xs) [x].forEach(y => { if (y === wanted) r4found = y; }); return r4found; }' +
+      ' handlers(xs) { const hs = []; for (const x of xs) hs.push(() => x * 2); return hs.map(h => h()); } }',
+      'export const handlers = {}; for (const name of ["a", "b"]) handlers[name] = () => "handled " + name;',
+      'export let setTo; { let r4local = 0; setTo = v => { r4local = v; }; handlers.local = () => r4local; }'
+    ].join(' '), async ({assigned, compound, destructured, generated, settled, closed, loopValues, countedValues, caseValues, yielded, caught, stopping, Store, handlers, setTo}) => {
+      setTo(7);
+      expect([module(S, id).debuggingEnabled, assigned(), compound(), destructured(), [...generated()], await settled(), closed(),
+        loopValues([1, 2]), countedValues(), caseValues(1), [...yielded([1, 2])].map(f => f()), caught(),
+        new Store().find([1, 2, 3], 2), new Store().handlers([1, 2]), handlers.a(), handlers.local()])
+        .deep.equals([true, 5, 3, [1, 2], [7], true, true, [1, 2], [0, 1], [2], [1, 2], [7], 2, [2, 4], 'handled a', 7]);
+      expect(['r4n', 'r4a', 'r4b', 'r4done', 'r4closed', 'r4found', 'r4local'].filter(name => name in globalThis), 'no global is written').deep.equals([]);
+      expect([stops.length, warnings.length]).deep.equals([0, 0]);
+      await expectStop(stopping()(4), 5);
+    }],
+    ...[false, true].map(debug => [`saves the variables that retained closures assign or read from a loop body with debugging ${debug}`,
+      'export function make() { let r4value = 1; const handlers = {}; for (const k of ["x"]) handlers[k] = () => k + r4value;' +
+      ' return {set: v => { r4value = v; }, read: () => r4value, handlers}; }', ({make}) => {
+        const callbacks = make();
+        callbacks.set(5);
+        const restored = deserialize(JSON.parse(JSON.stringify(serialize(callbacks))));
+        restored.set(9);
+        expect([restored.read(), restored.handlers.x(), callbacks.read(), callbacks.handlers.x(), 'r4value' in globalThis])
+          .deep.equals([9, 'x9', 5, 'x5', false]);
+      }, {retain: true, debug}]),
     ['intercepts callbacks created after an await or debugger resume',
       'export async function make(rate, pause) { await Promise.resolve(); if (pause) debugger;' +
       ' return value => { debugger; return rate + value; }; }', async ({make}) => {
