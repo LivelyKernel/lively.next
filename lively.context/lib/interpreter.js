@@ -63,9 +63,11 @@ function binaryOperation(operator, left, right) {
 }
 
 /** Delete the property `key` of `object` as sloppy-mode `delete` does, returning false for a property that remains. */
-function deleteMember(object, key) {
+function deleteMember(object, key, strict) {
   if (object == null) throw new TypeError('Cannot convert undefined or null to object');
-  return Reflect.deleteProperty(Object(object), key);
+  const deleted = Reflect.deleteProperty(Object(object), key);
+  if (!deleted && strict) throw new TypeError("Cannot delete property '" + String(key) + "' of " + Object.prototype.toString.call(object));
+  return deleted;
 }
 
 /** The function declarations among the statements `nodes`, which a block binds at its start. */
@@ -160,8 +162,9 @@ export class Interpreter {
 
   setVariable(name, state) {
     var scope = state.currentFrame.getScope();
+    // Sloppy code creates a global for an undeclared name, strict code throws a ReferenceError.
     if (name != 'arguments')
-      scope = scope.findScope(name, true).scope; // may throw ReferenceError
+      scope = scope.findScope(name, !state.currentFrame.isStrict()).scope;
     scope.set(name, state.result);
   }
 
@@ -209,9 +212,13 @@ export class Interpreter {
       frame.setterResult = {astIndex: site.astIndex, value: siteValue};
       this.invokeImplicitly(site, obj, setter, [value], state);
       delete frame.setterResult;
-    } else if (obj === state.currentFrame.arguments) {
+    } else if (obj === state.currentFrame.arguments && state.currentFrame.aliasesArguments()) {
       obj[prop] = value;
       state.currentFrame.setArguments(obj);
+    } else if (state.currentFrame.isStrict() && obj != null) {
+      // A strict assignment that cannot set the property throws, as for a frozen object or a primitive value.
+      if (!Reflect.set(Object(obj), prop, value, obj))
+        throw new TypeError("Cannot assign to read only property '" + String(prop) + "' of " + (typeof obj === 'object' ? 'object' : typeof obj));
     } else {
       obj[prop] = value;
     }
@@ -1219,7 +1226,7 @@ export class Interpreter {
           this.accept(node.property, state);
           prop = state.result;
         }
-        state.result = deleteMember(obj, prop);
+        state.result = deleteMember(obj, prop, state.currentFrame.isStrict());
       } else if (node.type == 'ChainExpression' && node.expression.type == 'MemberExpression') {
         const previous = state.optionalChain;
         state.optionalChain = {shortCircuited: false};
@@ -1229,7 +1236,7 @@ export class Interpreter {
           if (this.shortCircuitChain(node.expression, object, state)) { state.result = true; return; }
           let key = node.expression.property.name;
           if (node.expression.computed) { this.accept(node.expression.property, state); key = state.result; }
-          state.result = deleteMember(object, key);
+          state.result = deleteMember(object, key, state.currentFrame.isStrict());
         } finally { state.optionalChain = previous; }
       } else {
         // Deleting a value that is no reference evaluates it.
@@ -2077,7 +2084,19 @@ export class Frame {
 
   setThis(thisObj) { return this.thisObj = thisObj; }
 
-  getThis() { return this.thisObj !== undefined && (this.thisObj !== null || this.func?.isStrict?.()) ? this.thisObj : Global; }
+  /** The receiver of the frame: a sloppy function receives the global object for undefined and null, an arrow its lexical one. */
+  getThis() {
+    return this.isStrict() || this.func?.node?.type === 'ArrowFunctionExpression' || this.thisObj !== undefined && this.thisObj !== null
+      ? this.thisObj : Global;
+  }
+
+  /** Whether the function of the frame has a 'use strict' directive of its own. */
+  isStrict() { return !!this.func?.isStrict?.(); }
+
+  /** Whether the elements of `arguments` are the parameters: in a sloppy function with simple parameters. */
+  aliasesArguments() {
+    return !this.isStrict() && !!this.func?.node?.params?.every(param => param.type === 'Identifier');
+  }
 
   getException() { return this.exception; }
 

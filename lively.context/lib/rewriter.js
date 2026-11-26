@@ -464,6 +464,20 @@ export class Rewriter {
       });
   }
 
+  /**
+   * The body of the rewritten function `node`: the directives of its body, such as 'use strict', stay directives in
+   * front of the generated try statement that wraps the `rewritten` statements.
+   */
+  functionBody(node, rewritten, args, decls) {
+      const statements = node.body.type === 'BlockStatement' ? node.body.body : [];
+      let count = 0;
+      while (count < statements.length && statements[count].directive !== undefined) count++;
+      rewritten.body.splice(0, count);
+      const directives = statements.slice(0, count).map(statement => this.newNode('ExpressionStatement', {directive: statement.directive,
+          expression: this.newNode('Literal', {value: statement.expression.value, raw: statement.expression.raw})}));
+      return this.newNode('BlockStatement', {body: [...directives, this.wrapSequence(rewritten, args, decls, node.registryId)]});
+  }
+
   wrapSequence(node, args, decls, originalFunctionIdx) {
       var level = this.scopes.length;
       Array.prototype.unshift.apply(node.body, this.createPreamble(args, decls, level));
@@ -742,8 +756,7 @@ export class Rewriter {
       this.exitScope();
       var wrapped = this.wrapClosure({
           start: node.start, end: node.end, type: 'FunctionExpression',
-          body: this.newNode('BlockStatement', {
-              body: [this.wrapSequence(rewritten, args, decls, node.registryId)]}),
+          body: this.functionBody(node, rewritten, args, decls),
           id: node.id || null, params: this.nativeParams(node)
       }, this.namespace, node.registryId);
       return wrapped;
@@ -2144,8 +2157,7 @@ export class RewriteVisitor extends BaseVisitor {
       rewriter.exitScope();
       var wrapped = rewriter.wrapClosure({
           start: n.start, end: n.end, type: 'FunctionExpression',
-          body: rewriter.newNode('BlockStatement', {
-              body: [rewriter.wrapSequence(rewritten, args, decls, n.registryId)]}),
+          body: rewriter.functionBody(n, rewritten, args, decls),
           id: n.id || null, params: rewriter.nativeParams(n), astIndex: n.astIndex
       }, rewriter.namespace, n.registryId);
       wrapped.astIndex = n.astIndex;
@@ -2495,13 +2507,12 @@ export class RewriteVisitor extends BaseVisitor {
 
       // Calls run through __lvCall(receiver, function, [arguments], "callee"), which records whether an
       // uninstrumented function runs (see __lvCall in exception.js). __lvMethod(object, key) reads a method
-      // before the arguments. A variable of the rewrite scope is called with the global object as receiver,
-      // not with the scope object.
+      // before the arguments. A function called by its name, also a variable of the rewrite scope, receives
+      // undefined as receiver, not the scope object: a sloppy function takes the global object for it.
       const reference = thisIsBound ? [{type: 'SpreadElement', argument: {type: 'CallExpression',
           callee: {type: 'Identifier', name: '__lvMethod'},
           arguments: [callee.object, callee.computed ? callee.property : {type: 'Literal', value: callee.property.name}]}}]
-        : [rewriter.isWrappedVar(callee) ? {type: 'Identifier', name: typeof window !== "undefined" ? 'window' : 'global'}
-          : {type: 'UnaryExpression', operator: 'void', prefix: true, argument: {type: 'Literal', value: 0}}, callee];
+        : [{type: 'UnaryExpression', operator: 'void', prefix: true, argument: {type: 'Literal', value: 0}}, callee];
       // A direct eval keeps its call.
       var callNode = callee.type === 'Identifier' && callee.name === 'eval' ? {
           type: 'CallExpression', callee: callee,

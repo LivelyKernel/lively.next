@@ -94,7 +94,6 @@ function intermediateReference(optionalAstIndex) {
   return "_[" + astIndexMatcher + "]";
 }
 
-const globalName = typeof window !== "undefined" ? 'window' : 'global';
 
 function argumentList(args) {
   // like [] or [a] or [\na,\nb\n]
@@ -484,7 +483,7 @@ describe('rewriting', function() {
       if (node.type === 'ReturnStatement') state.push(node); return next();
     });
     expect(returns).to.have.length(1);
-    var expected = 'return ' + prefixResult(lvCall(globalName, getVar(0, 'g'), [], 'g')) + ';';
+    var expected = 'return ' + prefixResult(lvCall('void 0', getVar(0, 'g'), [], 'g')) + ';';
     expect(returns[0]).to.matchCode(expected);
   });
 
@@ -502,7 +501,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { 'foo': closureWrapper(0, 'foo', [], {}, '') },
-          prefixResult(lvCall(globalName, getVar(0, 'foo'), [], 'foo')) + ';\n' +
+          prefixResult(lvCall('void 0', getVar(0, 'foo'), [], 'foo')) + ';\n' +
           pcAdvance() + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -515,7 +514,7 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { 'foo': closureWrapper(0, 'foo', [], {}, '2;\n') },
           pcAdvance() + ';\n' +
-          prefixResult(lvCall(globalName, getVar(0, 'foo'), [], 'foo')) + ';\n' +
+          prefixResult(lvCall('void 0', getVar(0, 'foo'), [], 'foo')) + ';\n' +
           pcAdvance() + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -794,7 +793,7 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { fn: 'undefined' },
           pcAdvance() + ';\n' +
-          prefixResult(lvCall(globalName, getVar(0, 'fn'), [], 'fn')) + ';\n'
+          prefixResult(lvCall('void 0', getVar(0, 'fn'), [], 'fn')) + ';\n'
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);

@@ -655,6 +655,16 @@ const semantics = {
     ' const fact = function self(n) { return n ? n * self(n - 1) : 1; };' +
     ' return [new C().r, (() => typeof new.target)(), typeof f.call(5), f.call(null) === globalThis,' +
     ' (function () { "use strict"; return this; }).call(5), fact(5)];',
+  'functions with a use strict directive: receivers, undeclared names, read-only and non-configurable properties, arguments':
+    'const T = x => x === undefined ? "u" : x === globalThis ? "G" : typeof x; function g() { "use strict"; return T(this); }' +
+    ' const h = function () { "use strict"; const arrow = () => T(this); return arrow(); };' +
+    ' function undeclared() { "use strict"; try { undeclaredStrictName = 1; return "assigned"; } catch (e) { return e.name; } }' +
+    ' function frozen() { "use strict"; const o = Object.freeze({a: 1}), out = []; try { o.a = 2; out.push("silent"); }' +
+    ' catch (e) { out.push(e.name); } try { delete o.a; out.push("silent"); } catch (e) { out.push(e.name); } return out; }' +
+    ' function args(a) { "use strict"; arguments[0] = 9; return [a, arguments[0]]; } function defaults(a, b = 2) { arguments[0] = 9;' +
+    ' return [a, arguments[0]]; } const sloppy = function () { return T(this); }; const outcome = [g(), g.call(5), g.call(null), h(),' +
+    ' h.call(1), undeclared(), typeof globalThis.undeclaredStrictName, frozen(), args(1), defaults(1), sloppy(), sloppy.call(5)];' +
+    ' delete globalThis.undeclaredStrictName; return outcome;',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +
