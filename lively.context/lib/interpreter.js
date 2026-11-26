@@ -1,5 +1,5 @@
 import { obj, arr } from "lively.lang";
-import { walk, custom, escodegen, parse, parseFunction, query } from "lively.ast";
+import { walk, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
@@ -30,6 +30,16 @@ function savedArguments(pool, args) {
     wrapper._rev = (wrapper._rev || 0) + 1;
   }
   return wrapper;
+}
+
+/** Whether the nodes `nodes`, such as the parameters of a function, contain a function or class expression. */
+function createsClosures(nodes) {
+  let found = false;
+  for (const node of nodes) withMozillaAstDo(node, null, (next, child) => {
+    if (['FunctionExpression', 'ArrowFunctionExpression', 'ClassExpression'].includes(child.type)) found = true;
+    else if (!found) next();
+  });
+  return found;
 }
 
 /** Whether `args` is a list of arguments that savedArguments saves: an array or an Arguments object. */
@@ -256,7 +266,10 @@ export class Interpreter {
         if (type != 'VariableDeclaration') return;
         if (node.kind !== 'var') return;
         query.helpers.declIds(node.declarations.map(decl => decl.id)).forEach(function(id) {
-          frame.getScope().addToMapping(id.name);
+          const scope = frame.getScope(), parameters = scope.isBodyScope && scope.getParentScope();
+          // A var of a body with a scope of its own starts with the value of the parameter of its name.
+          if (parameters && !scope.has(id.name) && parameters.has(id.name)) scope.set(id.name, parameters.get(id.name));
+          else scope.addToMapping(id.name);
         });
       },
       FunctionDeclaration: (node, state, depth, type) => {
@@ -2074,9 +2087,13 @@ export class Frame {
     return this.setScope(scope);
   }
 
+  /**
+   * The scope of the declarations of the body of the function: the outermost scope of the frame, or the scope of
+   * the body inside the scope of the parameters (see setArguments).
+   */
   getFunctionScope() {
     let scope = this.scope;
-    while (scope.getParentScope() && scope.getParentScope() !== this.func.lexicalScope) scope = scope.getParentScope();
+    while (!scope.isBodyScope && scope.getParentScope() && scope.getParentScope() !== this.func.lexicalScope) scope = scope.getParentScope();
     return scope;
   }
 
@@ -2110,6 +2127,12 @@ export class Frame {
       interpreter.bindPattern(param,
         param.type === 'RestElement' ? Array.from(argValues).slice(idx) : argValues[idx], state,
         (id, value) => complex ? __initializeBinding(this.scope.getMapping(), id.name, value) : this.scope.set(id.name, value));
+    }
+    // The closures that parameters create see the parameters, not the declarations of the body: the body has a scope
+    // of its own inside the scope of the parameters, as in JavaScript.
+    if (complex && createsClosures(this.func.node.params)) {
+      this.setScope(this.newScope({}));
+      this.scope.isBodyScope = true;
     }
     return argValues;
   }

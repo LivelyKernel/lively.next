@@ -261,6 +261,9 @@ export class Rewriter {
               const key = this.newNode('Literal', {value: ea.name});
               // The parameters of a function with default values or patterns stay its native bindings, which
               // the closures of its default values share: the scope reads and assigns them through accessors.
+              // A var of the body with the name of such a parameter is a binding of the body, which starts
+              // with the value of the parameter.
+              if (args.native && decls?.varNames?.has(ea.name)) return [{key, type: 'Property', kind: 'init', value: {...ea}}];
               if (args.native) return [
                   {type: 'Property', kind: 'get', key, value: parse('(function () { return ' + ea.name + '; })').body[0].expression},
                   {type: 'Property', kind: 'set', key: {...key}, value: parse('(function (__lvValue) { ' + ea.name + ' = __lvValue; })').body[0].expression}];
@@ -301,7 +304,7 @@ export class Rewriter {
 
   registerDeclarations(ast, visitor, fn = ast) {
       if (!this.scopes.length) return;
-      var scope = arr.last(this.scopes), that = this, decls = {};
+      var scope = arr.last(this.scopes), that = this, decls = {}, varNames = new Set();
       const body = ast.type === 'BlockStatement' || ast.type === 'Program' ? ast : ast.body;
       scope.functionBody = body;
       const annexB = scope.annexBFunctions = annexBFunctions(fn === body && body.type === 'BlockStatement' ? {params: [], body} : fn);
@@ -316,6 +319,7 @@ export class Rewriter {
               if (node.type != type) return; // skip Expression, Statement, etc.
               if (node.kind !== 'var') { hasLexicalScopes = true; return; }
               query.helpers.declIds(node.declarations.map(n => n.id)).forEach(function(id) {
+                  varNames.add(id.name);
                   // only if it has not been defined before (as variable or argument!)
                   if ((scope.localVars.indexOf(id.name) == -1) && (id.name != 'arguments')) {
                       state[id.name] = {
@@ -360,6 +364,7 @@ export class Rewriter {
           return node;
       });
       result.lexicalDeclarations = declarations;
+      result.varNames = varNames;
       result.hasLexicalScopes = hasLexicalScopes;
       result.hasBindingPatterns = body.body.some(node => node.type === 'VariableDeclaration' && node.kind !== 'var' && node.declarations.some(decl => decl.id.type !== 'Identifier'));
       return result;

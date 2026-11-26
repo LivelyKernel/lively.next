@@ -931,7 +931,9 @@ export class Continuation {
       for (const pending of [frame.pendingIterator, frame.pendingDelegate]) {
           if (pending) pending.key = remapKey(pending.key);
       }
-      const functionScope = frame.getFunctionScope();
+      let functionScope = frame.getFunctionScope();
+      // The parameters of a function whose parameters create closures have a scope around the scope of its body.
+      if (functionScope.isBodyScope) functionScope = functionScope.getParentScope();
       frame.func = new AcornFunction(newAst, frame.func.outerScope(), current);
       functionScope.setParentScope(frame.func.lexicalScope);
       frame.alreadyComputed = computed;

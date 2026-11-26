@@ -688,6 +688,11 @@ const semantics = {
     ' const arrow = (a, g = () => a) => { a = 5; return g(); }; function pattern({a}, g = () => a, set = v => { a = v; }) { set(7);' +
     ' return [a, g()]; } function stops(a, g = () => a) { a = 3; debugger; return [g(), a]; } return [f(1), inc(1), arrow(1),' +
     ' pattern({a: 1}), stops(1)];',
+  'closures in parameter default values, which see neither the var, function nor lexical declarations of the body, also at a stop':
+    'let x = "outer"; function f(a, g = () => a) { var a = 7; return [a, g()]; } function set(a, s = v => { a = v; }) { var a; s(9);' +
+    ' return a; } const h = function (g = () => x) { var x = "body"; return g(); }; function fd(a, g = () => typeof a) { function a() {}' +
+    ' return [typeof a, g()]; } function lexical(g = () => typeof y) { let y = 1; return g(); } function plain(a = 1) { var a; return a; }' +
+    ' function stops(a, g = () => a) { var a = 7; debugger; a++; return [a, g()]; } return [f(1), set(1), h(), fd(1), lexical(), plain(), stops(1)];',
   'parameter default values and computed parameter keys that call functions that stop, which run past their stops':
     'const log = []; function helper(v) { log.push("helper " + v); debugger; return v; }' +
     ' function f(p = helper("p"), {[helper("k")]: q = helper("q")} = {}) { log.push("body " + p + q); return "f:" + p + q; }' +
