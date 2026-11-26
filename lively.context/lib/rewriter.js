@@ -1737,7 +1737,11 @@ export class RewriteVisitor extends BaseVisitor {
               return sequence([rewriter.storeComputationResult(value, node.object.start, node.object.end, node.object.astIndex, true),
                   optional(node, ref, next(member, ref))]);
           });
-          if (node.type === 'CallExpression') return chain(node.callee, (value, receiver) => {
+          // A member at the end of an optional chain in parentheses, like (o?.f), is called with its object. An optional
+          // call continues the chain in parentheses, which short-circuits the same; another call starts this chain.
+          const chainedMember = node.type === 'CallExpression' && node.callee.type === 'ChainExpression' && node.callee.expression.type === 'MemberExpression';
+          if (chainedMember && !node.optional) return next(this.patternExpression(node, rewriter));
+          if (node.type === 'CallExpression') return chain(chainedMember ? node.callee.expression : node.callee, (value, receiver) => {
               const ref = rewriter.computationReference(node.callee.astIndex);
               const call = this.visitCallExpression({...node, optional: false, calleeText: this.calleeText(node.callee),
                   callee: rewriter.newNode('MemberExpression', {object: ref, computed: false, property: rewriter.newNode('Identifier', {name: 'call'})}),

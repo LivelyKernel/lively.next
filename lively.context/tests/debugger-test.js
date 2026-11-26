@@ -632,6 +632,9 @@ const semantics = {
     ' const out = [(o?.f)(), o?.f(), (o.f)(), o?.["f"](), (o?.["f"])(), (o?.a.g)(), (o.a?.g)(), (s?.f)()]; try { out.push((o.n?.f)()); }' +
     ' catch (e) { out.push(e.name); } const u = undefined, strict = function () { "use strict"; return this; };' +
     ' return [out, (u?.f)?.(), strict?.(), (0, strict)?.()];',
+  'optional calls of members at the end of optional chains in parentheses, and calls of them that start a chain':
+    'const o = {n: 4, f() { return this.n; }, g() { return {x: {y: this === o}}; }}, u = undefined; let k = 0;' +
+    ' const key = () => (k++, "f"); return [(o?.f)?.(), (o?.[key()])?.(), (u?.f)?.(), (o?.missing)?.(), (o?.g)().x?.y, (o.g)()?.x.y, k];',
   'thrown null and undefined, which catch clauses receive as they are': 'const out = []; try { throw null; } catch (e) { out.push(e === null); }' +
     ' try { throw undefined; } catch (e) { out.push(e === undefined); } return out;',
   'catch clauses that continue, break and throw, also in loops with lexical declarations, and the variables after them at a stop':
