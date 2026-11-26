@@ -665,6 +665,15 @@ const semantics = {
     ' return [a, arguments[0]]; } const sloppy = function () { return T(this); }; const outcome = [g(), g.call(5), g.call(null), h(),' +
     ' h.call(1), undeclared(), typeof globalThis.undeclaredStrictName, frozen(), args(1), defaults(1), sloppy(), sloppy.call(5)];' +
     ' delete globalThis.undeclaredStrictName; return outcome;',
+  'closures in parameter default values, which share the parameters with the body, also at a stop':
+    'function f(a, g = () => a) { a = 2; return g(); } function inc(a, step = () => a++) { step(); return a; }' +
+    ' const arrow = (a, g = () => a) => { a = 5; return g(); }; function pattern({a}, g = () => a, set = v => { a = v; }) { set(7);' +
+    ' return [a, g()]; } function stops(a, g = () => a) { a = 3; debugger; return [g(), a]; } return [f(1), inc(1), arrow(1),' +
+    ' pattern({a: 1}), stops(1)];',
+  'parameter default values and computed parameter keys that call functions that stop, which run past their stops':
+    'const log = []; function helper(v) { log.push("helper " + v); debugger; return v; }' +
+    ' function f(p = helper("p"), {[helper("k")]: q = helper("q")} = {}) { log.push("body " + p + q); return "f:" + p + q; }' +
+    ' const g = (p = helper("arrow")) => "g:" + p; return [f(), g(), log];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +

@@ -305,8 +305,20 @@ const nativeIteration = debuggerState.nativeIteration ||= function nativeIterati
 /** Run `body`, which iterates an iterable natively for instrumented code (see nativeIteration). */
 export function withNativeIteration(body) { return withNativeCaller(nativeIteration, body); }
 
-/** Whether instrumented code iterates an iterable natively (see nativeIteration). */
-export function nativeIterationRuns() { return debuggerState.nativeCaller === nativeIteration; }
+/**
+ * The native caller of the functions that the parameter default values and computed parameter keys of rewritten
+ * and interpreted code call, before the frame of their function runs: they cannot wait for the debugger and run
+ * past their stops.
+ */
+const nativeParameters = debuggerState.nativeParameters ||= function nativeParameters() {};
+
+/** The value of the parameter default value or computed parameter key `initialize` of rewritten code (see nativeParameters). */
+export function __lvParameter(initialize) { return withNativeCaller(nativeParameters, initialize); }
+
+/** Whether the native caller cannot wait for the debugger: an iteration or a parameter initialization of instrumented code. */
+export function nativeCallerCannotWait() {
+  return debuggerState.nativeCaller === nativeIteration || debuggerState.nativeCaller === nativeParameters;
+}
 
 /** The values of the iterable that a spread of rewritten code expands (see nativeIteration). */
 export function __lvSpread(iterable) { return withNativeIteration(() => [...iterable]); }
@@ -326,7 +338,7 @@ export function __lvIterable(iterable) {
   }};
 }
 
-Object.assign(Global, {__lvSpread, __lvIterable});
+Object.assign(Global, {__lvSpread, __lvIterable, __lvParameter});
 
 /** Run `body` with `caller` as the native caller (null: instrumented code runs). */
 export function withNativeCaller(caller, body) {

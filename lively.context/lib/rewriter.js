@@ -93,6 +93,11 @@ function aliasesArguments(node) {
     return usesArguments && assigns;
 }
 
+/** Whether the parameters of the function `node` are identifiers and a rest identifier, without default values or patterns. */
+function hasSimpleParams(node) {
+    return node.params.every(param => param.type === 'Identifier' || param.type === 'RestElement' && param.argument.type === 'Identifier');
+}
+
 /** Whether evaluating the rewritten `node` assigns `lastNode`; closures that it creates do not run. */
 function recordsProgress(node) {
     if (!node || typeof node !== 'object') return false;
@@ -230,11 +235,14 @@ export class Rewriter {
 
   wrapArgsAndDecls(args, decls) {
       if ((!args || !args.length) && (!decls || !decls.length)) return '{}';
-      var wArgs = args ? args.map(function(ea) {
-              return {
-                  key: this.newNode('Literal', {value: ea.name}),
-                  type: "Property", kind: 'init', value: ea
-              };
+      var wArgs = args ? args.flatMap(function(ea) {
+              const key = this.newNode('Literal', {value: ea.name});
+              // The parameters of a function with default values or patterns stay its native bindings, which
+              // the closures of its default values share: the scope reads and assigns them through accessors.
+              if (args.native) return [
+                  {type: 'Property', kind: 'get', key, value: parse('(function () { return ' + ea.name + '; })').body[0].expression},
+                  {type: 'Property', kind: 'set', key: {...key}, value: parse('(function (__lvValue) { ' + ea.name + ' = __lvValue; })').body[0].expression}];
+              return [{key, type: "Property", kind: 'init', value: ea}];
           }, this) : [],
           wDecls = decls || [];
       return this.newNode('ObjectExpression', {properties: wArgs.concat(wDecls)});
@@ -469,6 +477,7 @@ export class Rewriter {
    * front of the generated try statement that wraps the `rewritten` statements.
    */
   functionBody(node, rewritten, args, decls) {
+      if (args && !hasSimpleParams(node)) args.native = true;
       const statements = node.body.type === 'BlockStatement' ? node.body.body : [];
       let count = 0;
       while (count < statements.length && statements[count].directive !== undefined) count++;
@@ -593,13 +602,26 @@ export class Rewriter {
 
   /**
    * The parameters of the function `node`, which run natively before its body: their default values and computed
-   * keys read and assign the variables of the frames around the function, not the declarations of its body.
+   * keys read and assign the variables of the frames around the function, not the declarations of its body. Their
+   * calls run past their stops (`__lvParameter(() => value)`, see nativeParameters in exception.js): the frame of
+   * the function does not exist yet.
    */
   nativeParams(node) {
       const params = structuredClone(node.params);
-      if (params.every(param => param.type === 'Identifier' || param.type === 'RestElement' && param.argument.type === 'Identifier')) return params;
+      if (hasSimpleParams(node)) return params;
       const type = node.type === 'ArrowFunctionExpression' ? node.type : 'FunctionExpression';
-      return this.nativeCode({type, id: node.type === 'FunctionExpression' ? node.id : null, params, body: this.newNode('BlockStatement', {body: []})}).params;
+      const result = this.nativeCode({type, id: node.type === 'FunctionExpression' ? node.id : null, params, body: this.newNode('BlockStatement', {body: []})}).params;
+      // A function, class, literal or name that initializes a parameter calls nothing and keeps the name it receives.
+      const calls = value => !['FunctionExpression', 'ArrowFunctionExpression', 'ClassExpression', 'Literal', 'Identifier'].includes(value.type);
+      const initialize = value => calls(value) ? this.newNode('CallExpression', {callee: this.newNode('Identifier', {name: '__lvParameter'}),
+          arguments: [this.newNode('ArrowFunctionExpression', {params: [], body: value, expression: true})]}) : value;
+      for (const param of result) withMozillaAstDo(param, null, (next, child) => {
+          if (functionExpressionTypes.includes(child.type)) return;
+          if (child.type === 'AssignmentPattern') child.right = initialize(child.right);
+          if (child.type === 'Property' && child.computed) child.key = initialize(child.key);
+          next();
+      });
+      return result;
   }
 
   /**

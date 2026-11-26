@@ -247,6 +247,12 @@ export class Interpreter {
 
   invoke(recv, func, argValues, frame, isNew) {
     if (typeof func !== 'function') throw new TypeError(String(func) + ' is not a function');
+    // The calls of parameter default values and computed parameter keys cannot wait for the debugger: the frame
+    // whose parameters they initialize has not started and is no caller of their frames. They run past their stops.
+    if (this.initializesParameters) return callAtNativeBoundary(() => {
+      this.initializesParameters = false;
+      try { return this.invoke(recv, func, argValues, null, isNew); } finally { this.initializesParameters = true; }
+    }, false, true);
     const generatorMethod = func === ManagedGenerator.prototype.next ? 'next' : func === ManagedGenerator.prototype.throw ? 'throw' : func === ManagedGenerator.prototype.return ? 'return' : null;
     if (recv instanceof ManagedGenerator && generatorMethod) {
       // Only Step Into continues stepping in the generator.
@@ -2057,6 +2063,7 @@ export class Frame {
   setArguments(argValues) {
     this.arguments = argValues;
     const interpreter = new Interpreter(), state = {currentFrame: this};
+    interpreter.initializesParameters = true;
     const complex = this.func.node.params.some(param => param.type !== 'Identifier');
     if (complex) __declareLexicalBindings(this.scope.getMapping(), this.func.argNames().map(name => [name, 'let']));
     else for (const name of this.func.argNames()) this.scope.addToMapping(name);

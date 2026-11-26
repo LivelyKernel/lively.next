@@ -18,7 +18,7 @@ const asyncScenarios = ['nestedAwaits', 'microtaskOrder', 'finallyAfterAwait', '
 const exportedScenarios = ['sibA', 'sibB', 'sibE', 'sibF', 'sibG', 'sibSync', 'forOfThenReturn', 'forOfBeforeAwait', 'forAwaitCatchNoAwait',
   'forOfCatch', 'asyncMethodNoAwait', 'asyncMethodFromSync', 'getterAfterAwait', 'methodInClassAfterAwait', 'nativeValueOf', 'nativeGetter',
   'nativeLength', 'methodAfterAwait', 'delayedForAwaitSibling', 'compoundAwaitInLoop', 'iterationShapes', 'reflection', 'defaultValues',
-  'caughtNativeErrors', 'catchScopes'];
+  'caughtNativeErrors', 'catchScopes', 'parameterClosures'];
 const limits = ['nestedAwaits', 'microtaskOrder', 'asyncFnMeta'];
 
 /** Records Promise shape, effects, value and rejection; leaked unwind markers stay observable. */

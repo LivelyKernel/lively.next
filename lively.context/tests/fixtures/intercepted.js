@@ -417,3 +417,11 @@ export function catchScopes (log) {
   try { throw 1; } catch (a) { try { throw 2; } catch (b) { closures.push(() => [a, b]); } }
   return [n, e, closures.map(f => f())];
 }
+function parameterHelper (value, log) { log.push('helper ' + value); return value; }
+/** Creates closures in parameter default values, which share the parameters with the body, and calls a function in one. */
+export function parameterClosures (log) {
+  function read (a, g = () => a) { a = 2; return g(); }
+  const arrow = (a, set = v => { a = v; }) => { set(5); return a; };
+  function called (p = parameterHelper('p', log)) { log.push('body ' + p); return 'f:' + p; }
+  return [read(1), arrow(1), called()];
+}

@@ -2,7 +2,7 @@
 import { Path, arr, Closure } from "lively.lang";
 import { ReplaceVisitor, escodegen, parseFunction, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
-import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeIterationRuns, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 import { runsNatively, inferFunctionNames } from "./rewriter.js";
 
@@ -341,8 +341,8 @@ export function setNativeBoundaryRuntime(runtime) {
  */
 export function callAtNativeBoundary(invoke, async = false, conversion = false, direct = false) {
   if (instrumentedCodeRuns() && !conversion && !(async && direct)) return invoke();
-  // A conversion and a call by native iteration cannot wait for the debugger: they run past their stops.
-  const runtime = conversion || nativeIterationRuns() ? null : undefined;
+  // A conversion and a call by native iteration or parameter initialization cannot wait for the debugger: they run past their stops.
+  const runtime = conversion || nativeCallerCannotWait() ? null : undefined;
   return withNativeCaller(null, () => {
     if (async) return new Promise((resolve, reject) => {
       try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error, runtime)); } catch (error) { reject(error); } }
