@@ -57,7 +57,7 @@ try {
      ]
   });
 
-  await build.write({
+  const { output } = await build.write({
     format: 'system',
     dir: 'landing-page',
     sourcemap: sourceMap ? 'inline' : false,
@@ -67,7 +67,8 @@ try {
     },
   });
 
-  await assertNoNodeBuiltins('landing-page');
+  // The directory keeps the chunks of earlier builds; only this build's files are checked.
+  await assertNoNodeBuiltins('landing-page', output.map(file => file.fileName));
   console.log('   Landing page build complete');
 
 } catch (err) {

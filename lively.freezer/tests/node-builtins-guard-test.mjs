@@ -19,6 +19,9 @@ try {
   await assertNoNodeBuiltins(dir);
   fs.writeFileSync(path.join(dir, 'leaky.js'), "System.register(['path', './x.js'], (function () {}));");
   await assert.rejects(assertNoNodeBuiltins(dir), /leaky\.js: path/);
+  // leaky.js stays in the directory but is not among the files a build wrote.
+  await assertNoNodeBuiltins(dir, ['clean.js', 'notes.txt']);
+  await assert.rejects(assertNoNodeBuiltins(dir, ['clean.js', 'leaky.js']), /leaky\.js: path/);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }

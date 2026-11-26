@@ -24,16 +24,19 @@ export function nodeBuiltinDependencies (code) {
 }
 
 /**
- * Throws if a top-level `.js` chunk in a freezer output directory depends on a Node built-in,
+ * Throws if a `.js` chunk in a freezer output directory depends on a Node built-in,
  * which happens when a server-only module is statically reachable from a browser entry.
  * @param { string } dir - The output directory, e.g. 'landing-page'.
+ * @param { string[] } [fileNames] - The files to check, relative to `dir`, such as the
+ * `fileName`s of a Rollup output; every top-level file of `dir` when omitted.
  */
-export async function assertNoNodeBuiltins (dir) {
+export async function assertNoNodeBuiltins (dir, fileNames) {
+  fileNames ??= (await fs.readdir(dir, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name);
   const offenders = [];
-  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
-    const builtins = nodeBuiltinDependencies(await fs.readFile(path.join(dir, entry.name), 'utf8'));
-    if (builtins.length) offenders.push(`       - ${entry.name}: ${builtins.join(', ')}`);
+  for (const fileName of fileNames) {
+    if (!fileName.endsWith('.js')) continue;
+    const builtins = nodeBuiltinDependencies(await fs.readFile(path.join(dir, fileName), 'utf8'));
+    if (builtins.length) offenders.push(`       - ${fileName}: ${builtins.join(', ')}`);
   }
   if (!offenders.length) return;
   throw new Error(`Node built-in modules are dependencies of the browser bundle "${dir}":\n${offenders.join('\n')}\n` +
