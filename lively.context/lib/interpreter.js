@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, parseFunction, query } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, nativeFrameClosure } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
 
@@ -1061,21 +1061,23 @@ export class Interpreter {
       return;
     }
     if (node.type === 'ArrayPattern') {
-      const iterator = __forOf(value, state.currentFrame.alreadyComputed, node.astIndex);
+      // The destructuring iterates natively (see withNativeIteration).
+      const iterator = withNativeIteration(() => __forOf(value, state.currentFrame.alreadyComputed, node.astIndex));
+      const next = () => withNativeIteration(() => iterator.next());
       let done = false;
       try {
         for (const element of node.elements) {
           if (element?.type === 'RestElement') {
             const rest = [];
-            while (!done) { const step = iterator.next(); done = !!step.done; if (!done) rest.push(step.value); }
+            while (!done) { const step = next(); done = !!step.done; if (!done) rest.push(step.value); }
             this.bindPattern(element.argument, rest, state, bind);
           } else {
-            const step = done ? {done: true} : iterator.next();
+            const step = done ? {done: true} : next();
             done = !!step.done;
             if (element) this.bindPattern(element, done ? undefined : step.value, state, bind);
           }
         }
-      } finally { if (!done && iterator.return) iterator.return(); }
+      } finally { if (!done && iterator.return) withNativeIteration(() => iterator.return()); }
       return;
     }
     throw new Error('Cannot bind pattern ' + node.type);
@@ -1087,7 +1089,8 @@ export class Interpreter {
 
   visitSpreadElement(node, state) {
     this.accept(node.argument, state);
-    state.result = [...state.result];
+    const iterable = state.result;
+    state.result = withNativeIteration(() => [...iterable]);
     state.currentFrame.alreadyComputed[node.astIndex] = state.result;
   }
 

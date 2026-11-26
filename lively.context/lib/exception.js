@@ -295,6 +295,39 @@ export function nativeCaller() { return debuggerState.nativeCaller || null; }
 /** Whether instrumented code runs: null as native caller, rather than a function or no computation at all. */
 export function instrumentedCodeRuns() { return debuggerState.nativeCaller === null; }
 
+/**
+ * The native caller of the functions that JavaScript calls while it iterates an iterable for instrumented code, as
+ * for a spread or a destructuring, such as the next method of an iterator and the functions that the body of a
+ * native generator calls. The iteration cannot wait for the debugger: they run past their stops.
+ */
+const nativeIteration = debuggerState.nativeIteration ||= function nativeIteration() {};
+
+/** Run `body`, which iterates an iterable natively for instrumented code (see nativeIteration). */
+export function withNativeIteration(body) { return withNativeCaller(nativeIteration, body); }
+
+/** Whether instrumented code iterates an iterable natively (see nativeIteration). */
+export function nativeIterationRuns() { return debuggerState.nativeCaller === nativeIteration; }
+
+/** The values of the iterable that a spread of rewritten code expands (see nativeIteration). */
+export function __lvSpread(iterable) { return withNativeIteration(() => [...iterable]); }
+
+/** An iterable that iterates `iterable` for an array destructuring of rewritten code (see nativeIteration). */
+export function __lvIterable(iterable) {
+  if (iterable == null) return iterable;
+  return {[Symbol.iterator]() {
+    const iterator = withNativeIteration(() => iterable[Symbol.iterator]()), next = iterator?.next;
+    return {
+      next: value => withNativeIteration(() => Reflect.apply(next, iterator, [value])),
+      get return() {
+        const close = iterator.return;
+        return close == null ? close : value => withNativeIteration(() => Reflect.apply(close, iterator, [value]));
+      }
+    };
+  }};
+}
+
+Object.assign(Global, {__lvSpread, __lvIterable});
+
 /** Run `body` with `caller` as the native caller (null: instrumented code runs). */
 export function withNativeCaller(caller, body) {
   const previous = debuggerState.nativeCaller;

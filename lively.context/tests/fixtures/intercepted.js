@@ -386,3 +386,11 @@ export function defaultValues () {
   const pair = (first = x, second = () => first + '!') => second();
   return [read(), pair()];
 }
+function priceWithStop (value, log) { log.push('price ' + value); if (value === 2) debugger; return value * 10; }
+function* pricesOf (values, log) { for (const value of values) yield priceWithStop(value, log); }
+/** Spreads and destructures a generator without a stop of its own, whose body calls a function that stops. */
+export function iteratedPrices (log) {
+  const spread = [...pricesOf([1, 2], log)], [first, second] = pricesOf([3, 2], log);
+  log.push('after');
+  return [spread, first, second, Math.max(...pricesOf([2], log))];
+}

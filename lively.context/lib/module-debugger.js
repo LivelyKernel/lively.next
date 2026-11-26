@@ -1,6 +1,6 @@
 import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, isImplicitConversion, writtenToString, adoptConstructor } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeIterationRuns, isImplicitConversion, writtenToString, adoptConstructor } from './exception.js';
 
 // A native caller is the boundary of a captured computation: outside a computation, or inside one
 // when the caller is an uninstrumented function that instrumented code called. If it suspends,
@@ -74,8 +74,8 @@ export function installModuleDebugger (System, { open } = {}) {
         : runNatively(receiver, args, newTarget);
       const call = (receiver, args, newTarget) => {
         if (preparing || !module.debuggingEnabled) return runWithoutDebugger(receiver, args, newTarget, isAsync(func));
-        // A conversion cannot wait for the debugger.
-        if (isImplicitConversion(proxy)) return runWithoutDebugger(receiver, args, newTarget, false);
+        // A conversion and a call by native iteration cannot wait for the debugger.
+        if (isImplicitConversion(proxy) || nativeIterationRuns()) return runWithoutDebugger(receiver, args, newTarget, false);
         const compiled = prepare();
         if (native) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => {

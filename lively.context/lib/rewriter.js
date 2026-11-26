@@ -2158,9 +2158,11 @@ export class RewriteVisitor extends BaseVisitor {
               let target;
               try { target = this.accept(decl.id, rewriter); }
               finally { this.initializingPattern = previous; }
-              const value = this.accept(decl.init, rewriter);
-              return rewriter.storeComputationResult({type: 'AssignmentExpression', operator: '=', left: target,
-                  right: value.type === 'ExpressionStatement' ? value.expression : value}, start, end, decl.astIndex, true);
+              let value = this.accept(decl.init, rewriter);
+              if (value.type === 'ExpressionStatement') value = value.expression;
+              if (decl.id.type === 'ArrayPattern') value = rewriter.newNode('CallExpression', {callee: rewriter.newNode('Identifier', {name: '__lvIterable'}), arguments: [value]});
+              return rewriter.storeComputationResult({type: 'AssignmentExpression', operator: '=', left: target, right: value},
+                  start, end, decl.astIndex, true);
           }
           if (n.kind !== 'var') {
               const target = this.accept(decl.id, rewriter);
@@ -2402,9 +2404,9 @@ export class RewriteVisitor extends BaseVisitor {
           if (rewritten.type === 'ExpressionStatement') rewritten = rewritten.expression;
           if (node.type === 'SpreadElement') {
               // Retain the expanded values, including for one-shot iterators, when a callee suspends.
-              rewritten = {...rewritten, argument: rewriter.storeComputationResult({
-                  type: 'ArrayExpression', elements: [rewritten]
-              }, node.start, node.end, node.astIndex, true)};
+              rewritten = {...rewritten, argument: rewriter.storeComputationResult(rewriter.newNode('CallExpression', {
+                  callee: rewriter.newNode('Identifier', {name: '__lvSpread'}), arguments: [rewritten.argument]
+              }), node.start, node.end, node.astIndex, true)};
           }
           return rewritten;
       });

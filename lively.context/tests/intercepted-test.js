@@ -213,6 +213,12 @@ describe('intercepted module semantics', function () {
     expect([fixture.converters().map(String)[0], results(fixture)]).deep.equals(['value => value * 2', results(control)]);
   });
 
+  it('runs what a spread or a destructuring of a generator calls past its stops, as the iteration cannot wait', async () => {
+    const log = [], nativeLog = [], result = fixture.iteratedPrices(log), expected = control.iteratedPrices(nativeLog);
+    for (let i = 0; i < 100 && !stops.length; i++) await Promise.resolve();
+    expect([result, log, stops.length]).deep.equals([expected, nativeLog, 0]);
+  });
+
   it('captures a stop below a function with a for…of loop that runs natively at the boundary of that function', async () => {
     expect(fixture.totalOf([1, 2], true), 'each stopped price is a promise for the loop').equals(200);
     for (let i = 0; i < 100 && stops.length < 2; i++) await Promise.resolve();
