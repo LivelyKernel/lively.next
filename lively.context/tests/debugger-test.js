@@ -228,14 +228,15 @@ const scenarios = [
     'function task() {\n function* values() {\n debugger;\n yield 1;\n yield 2;\n }\n const iterator = values();\n' +
     ' const first = iterator.next();\n return [first, iterator.next()];\n}', {fn: 'values'}, ['runToLine', 5], {fn: 'task', frames: 1},
   'resume', {is: [{value: 1, done: false}, {value: 2, done: false}]}],
+  // A generator without a stop of its own runs natively; Step Into its call creates one that the debugger can step.
   ['steps through the finally block that return() runs in a generator and delivers the iterator result', {log: []},
-    'function* values() { try { yield 1; } finally { log.push("finally"); } } const iterator = values(); iterator.next();' +
-    ' debugger; return iterator.return(7);', 'stepInto', 'stepInto', {fn: 'values'}, 'stepOver', {fn: 'task'},
+    'function* values() { try { yield 1; } finally { log.push("finally"); } } debugger; const iterator = values(); iterator.next();' +
+    ' return iterator.return(7);', 'stepInto', 'stepInto', 'stepOver', 'stepInto', {fn: 'values'}, 'stepOver', {fn: 'task'},
   'resume', {is: {value: 7, done: true}, env: {log: ['finally']}}],
   ...['stepOver', 'stepOut'].map(action => [`delivers the exception of throw() to the caller after ${action} through the generator finally`,
-    {log: []}, 'function* values() { try { yield 1; } finally { log.push("finally"); } } const iterator = values(); iterator.next();' +
-    ' debugger; try { return iterator.throw(new Error("stop")); } catch (error) { return error.message; } return "none";',
-    'stepInto', 'stepInto', {fn: 'values'}, action, {fn: 'task', frames: 1}, 'resume', {is: 'stop', env: {log: ['finally']}}]),
+    {log: []}, 'function* values() { try { yield 1; } finally { log.push("finally"); } } debugger; const iterator = values(); iterator.next();' +
+    ' try { return iterator.throw(new Error("stop")); } catch (error) { return error.message; } return "none";',
+    'stepInto', 'stepInto', 'stepOver', 'stepInto', {fn: 'values'}, action, {fn: 'task', frames: 1}, 'resume', {is: 'stop', env: {log: ['finally']}}]),
   ['returns an override result to next', {}, 'function* values() { debugger; yield 2; } return values().next();',
     ['returnFrom', 7], 'resume', {is: {value: 7, done: true}}],
   ['resumes for await without replaying next and retains iteration closures', {source: {reads: 0, closes: 0,
@@ -700,6 +701,18 @@ describe('native semantics of rewritten, interpreted and resumed frames', functi
       for (const [mode, prefix] of Object.entries(modes)) expect(await outcomeOf(() => run(fn(source(prefix)))), mode).equals(native);
     });
   }
+
+  it('runs nested generators and functions with for…of loops natively, sharing the variables of their frame', async () => {
+    const body = 'let total = 0, last; const add = items => { for (const item of items) total += item; };' +
+      ' function* pairs(items) { for (const item of items) yield [item, total]; } const proxy = new Proxy({}, {get: (t, key) => "trap " + key});' +
+      ' const read = keys => { for (last of keys) return proxy[last]; }; const scope = "outer";' +
+      ' const shadow = () => { for (const x of [0]) { { let scope = "inner"; } return scope; } }; add([1, 2]);' +
+      ' const nested = pairs([3]); return [total, Object.prototype.toString.call(nested), nested instanceof pairs, [...nested],' +
+      ' read(["k"]), last, shadow(), String(add)];';
+    const source = prefix => 'function task() { ' + prefix + body + ' }', native = await outcomeOf(() => fn(source(''))());
+    for (const [mode, prefix] of Object.entries({rewritten: '', resumed: 'debugger; '}))
+      expect(await outcomeOf(() => run(fn(source(prefix)))), mode).equals(native);
+  });
 });
 
 describe('native callers of computations without module', function () {
@@ -734,6 +747,16 @@ describe('native callers of computations without module', function () {
         expect(stops[0].resume()).equals(1);
       });
     }
+  });
+
+  it('delivers a stop below a nested function with a for…of loop, which runs natively, to the debugger of native boundaries', async () => {
+    const stops = [], runtime = {capture: unwind => { stops.push(Continuation.fromUnwindException(unwind)); return Promise.resolve(); }};
+    await withBoundaryRuntime(runtime, async () => {
+      const task = fn('const log = [], each = (items, callback) => { for (const item of items) log.push(callback(item) instanceof Promise); };' +
+        ' each([1, 2], item => { if (item === 1) debugger; return item; }); return log;');
+      expect([await outcomeOf(() => run(task)), stops.map(stop => stop.frames().length)]).deep.equals(['[true,false]', [1]]);
+      expect(stops[0].resume()).equals(1);
+    });
   });
 
   it('keeps the accessors of an object that a computation created instrumented when native code reads them later', () => {

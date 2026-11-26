@@ -1,11 +1,97 @@
-import { query, parseFunction, escodegen } from 'lively.ast';
+import { query, parseFunction, escodegen, withMozillaAstDo } from 'lively.ast';
 
 const captures = new WeakMap();
+const functionTypes = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'];
 
 /** `[name, kind]` of every let/const binding declared by the VariableDeclarations among `nodes`. */
 export function lexicalDeclarations(nodes) {
   return nodes.filter(node => node.type === 'VariableDeclaration' && node.kind !== 'var')
     .flatMap(node => query.helpers.declIds(node.declarations.map(decl => decl.id)).map(id => [id.name, node.kind]));
+}
+
+/** The names that the patterns `nodes` declare. */
+function declaredNames(nodes) { return new Set(query.helpers.declIds(nodes).map(id => id.name)); }
+
+/** The let, const and function declarations that a block of `statements` binds. */
+function blockNames(statements) {
+  return new Set([...lexicalDeclarations(statements).map(([name]) => name),
+    ...statements.filter(node => node.type === 'FunctionDeclaration').map(node => node.id.name)]);
+}
+
+/** The var and function declarations of the function `body` outside of nested functions; sloppy code also var-binds those of blocks. */
+function varNames(body) {
+  const names = new Set();
+  withMozillaAstDo(body, null, (next, node) => {
+    if (node !== body && functionTypes.includes(node.type)) { if (node.type === 'FunctionDeclaration') names.add(node.id.name); return; }
+    if (node.type === 'VariableDeclaration' && node.kind === 'var') declaredNames(node.declarations.map(decl => decl.id)).forEach(name => names.add(name));
+    next();
+  });
+  return names;
+}
+
+/**
+ * The Identifier nodes in the function `fn` that reference a binding outside of `fn`. A function binds its
+ * parameters, `arguments`, its var and function declarations and, as a function expression, its name;
+ * parameter defaults do not see the declarations of the body. Blocks, switch statements and loop heads bind
+ * their let, const and function declarations, catch clauses their parameter.
+ */
+export function freeIdentifiers(fn) {
+  const free = [];
+  const isBound = (scopes, name) => scopes.some(scope => scope.has(name));
+  const visitPattern = (node, scopes) => {
+    if (!node || node.type === 'Identifier') return;
+    if (node.type === 'AssignmentPattern') { visitPattern(node.left, scopes); visit(node.right, scopes); }
+    else if (node.type === 'RestElement') visitPattern(node.argument, scopes);
+    else if (node.type === 'ArrayPattern') node.elements.forEach(element => visitPattern(element, scopes));
+    else if (node.type === 'ObjectPattern') node.properties.forEach(property => {
+      if (property.type === 'RestElement') return visitPattern(property.argument, scopes);
+      if (property.computed) visit(property.key, scopes);
+      visitPattern(property.value, scopes);
+    });
+    else visit(node, scopes);
+  };
+  const visit = (node, scopes) => {
+    if (!node || typeof node.type !== 'string') return;
+    switch (node.type) {
+      case 'Identifier': if (!isBound(scopes, node.name)) free.push(node); return;
+      case 'FunctionDeclaration': case 'FunctionExpression': case 'ArrowFunctionExpression': {
+        const params = declaredNames(node.params);
+        if (node.type !== 'ArrowFunctionExpression') params.add('arguments');
+        const outer = [...scopes, ...node.type === 'FunctionExpression' && node.id ? [new Set([node.id.name])] : [], params];
+        node.params.forEach(param => visitPattern(param, outer));
+        if (node.body.type !== 'BlockStatement') return visit(node.body, outer);
+        const inner = [...outer, new Set([...varNames(node.body), ...blockNames(node.body.body)])];
+        return node.body.body.forEach(statement => visit(statement, inner));
+      }
+      case 'BlockStatement': { const inner = [...scopes, blockNames(node.body)]; return node.body.forEach(statement => visit(statement, inner)); }
+      case 'SwitchStatement': {
+        visit(node.discriminant, scopes);
+        const inner = [...scopes, blockNames(node.cases.flatMap(switchCase => switchCase.consequent))];
+        return node.cases.forEach(switchCase => { visit(switchCase.test, inner); switchCase.consequent.forEach(statement => visit(statement, inner)); });
+      }
+      case 'CatchClause': {
+        const inner = [...scopes, declaredNames(node.param ? [node.param] : [])];
+        visitPattern(node.param, inner);
+        return visit(node.body, inner);
+      }
+      case 'ForStatement': case 'ForInStatement': case 'ForOfStatement': {
+        const head = node.type === 'ForStatement' ? node.init : node.left;
+        const inner = head?.type === 'VariableDeclaration' && head.kind !== 'var' ? [...scopes, declaredNames(head.declarations.map(decl => decl.id))] : scopes;
+        return ['init', 'test', 'update', 'left', 'right', 'body'].forEach(key => visit(node[key], inner));
+      }
+      case 'VariableDeclaration': return node.declarations.forEach(decl => { visitPattern(decl.id, scopes); visit(decl.init, scopes); });
+      case 'MemberExpression': visit(node.object, scopes); if (node.computed) visit(node.property, scopes); return;
+      case 'Property': if (node.computed) visit(node.key, scopes); return visit(node.value, scopes);
+      case 'LabeledStatement': return visit(node.body, scopes);
+      case 'BreakStatement': case 'ContinueStatement': case 'MetaProperty': return;
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(child => visit(child, scopes));
+      else if (value && typeof value.type === 'string') visit(value, scopes);
+    }
+  };
+  visit(fn, []);
+  return free;
 }
 
 /** Find the lexical receiver/arguments used by an arrow, including nested arrows. */

@@ -294,7 +294,7 @@ export function captureWithRun (run) {
 /** Declares a class in a loop body, which the debugger cannot run: the function runs natively. */
 export function classInLoop (values) {
   const results = [];
-  for (const value of values) { class Box { constructor (content) { this.content = content; } } results.push(new Box(value).content); }
+  for (let i = 0; i < values.length; i++) { class Box { constructor (content) { this.content = content; } } results.push(new Box(values[i]).content); }
   return results;
 }
 /** Passes a callback that stops to `helper` through a function bound to it. */
@@ -333,4 +333,31 @@ export function convertStoppingValue (log) {
   const sum = value + 1;
   log.push('sum ' + sum);
   return sum + value.valueOf();
+}
+
+function* stopFreeValues (values) { for (const value of values) yield value * 2; }
+function readThrough (proxy, keys) { const out = []; for (const key of keys) out.push(proxy[key]); return out; }
+function Point (x) { this.x = x; }
+function makePoints (values) { const out = []; for (const value of values) out.push(new Point(value)); return out; }
+/**
+ * Runs generators and functions with for…of loops that have no stop of their own, at the top level of the module
+ * and nested in this function, which stops when `pause` is set.
+ */
+export function iterationShapes (pause) {
+  if (pause === true) debugger;
+  const values = stopFreeValues([1, 2]), proxy = new Proxy({}, {get: (target, key) => 'trap ' + String(key)});
+  let total = 0;
+  const add = items => { for (const item of items) total += item; };
+  function* pairs (items) { for (const item of items) yield [item, total]; }
+  add([3, 4]);
+  const point = makePoints([5])[0], nested = pairs([6]);
+  return [Object.prototype.toString.call(values), values instanceof stopFreeValues, [...values], readThrough(proxy, ['a']),
+    Object.keys(point), total, Object.prototype.toString.call(nested), [...nested]];
+}
+function priceOf (item, pause) { if (pause) debugger; return item * 2; }
+/** Sums the prices of `items` in a for…of loop; a price that stops is a promise, which counts 100. */
+export function totalOf (items, pause) {
+  let total = 0;
+  for (const item of items) { const price = priceOf(item, pause); total += price instanceof Promise ? 100 : price; }
+  return total;
 }

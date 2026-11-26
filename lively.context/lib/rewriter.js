@@ -1,7 +1,7 @@
 /*global global, module, Global,LivelyDebuggingASTRegistry*/
 import { acorn, parse, walk, custom, query, escodegen, withMozillaAstDo } from "lively.ast";
 import { obj, arr } from "lively.lang";
-import { lexicalCaptures, lexicalDeclarations } from "./lexical-captures.js";
+import { lexicalCaptures, lexicalDeclarations, freeIdentifiers } from "./lexical-captures.js";
 
 const debuggerState = globalThis[Symbol.for('lively-debugger-state')] ||= {};
 export let LivelyDebuggingASTRegistry = debuggerState.astRegistry ||= {};
@@ -87,13 +87,32 @@ export function inferFunctionNames(node) {
     return node;
 }
 
+/** Whether the function `node` is a generator or contains a for…of loop, which only the interpreter can suspend. */
 export function requiresIteratorFrame(node) {
     if (!node) return false;
     if (node.generator) return true;
     const state = {found: false};
-    // Iterator.next() can itself suspend in a managed generator.
     walk.simple(node.body, iteratorFrameVisitor, iteratorFrameWalker, state);
     return state.found;
+}
+
+/** Whether the function `node` contains a node of one of `types` in its own body, or with `nested` also in nested functions. */
+export function containsSyntax(node, types, nested = false) {
+    let found = false;
+    withMozillaAstDo(node.body, null, (next, child) => {
+        if (found) return;
+        if (types.includes(child.type)) found = true;
+        else if (nested || !functionExpressionTypes.includes(child.type) && child.type !== 'FunctionDeclaration') next();
+    });
+    return found;
+}
+
+/**
+ * Whether a call of the function `node` runs natively: it is a generator or contains a for…of loop, and has no
+ * debugger statement of its own. Only frames that stop need the interpreter.
+ */
+export function runsNatively(node) {
+    return requiresIteratorFrame(node) && !containsSyntax(node, ['DebuggerStatement']);
 }
 
 export class Rewriter {
@@ -486,6 +505,38 @@ export class Rewriter {
       return this.wrapClosure({type: 'FunctionExpression', id: node.id, params: [], body: {type: 'BlockStatement', body: []}}, this.namespace, node.registryId);
   }
 
+  /**
+   * The closure of a nested function `node` that is a generator or contains a for…of loop: it runs natively and
+   * reads and assigns the variables of the frames around it, unless a debugger or with statement in it needs the
+   * interpreter (then the interpreted closure).
+   */
+  wrapIteratorFunction(node) {
+      if (containsSyntax(node, ['DebuggerStatement', 'WithStatement'], true)) return this.wrapIteratorClosure(node);
+      node.nativeClosure = true;
+      const func = structuredClone(node), replaced = new Set();
+      for (const id of freeIdentifiers(func)) {
+          const reference = this.wrapVar(id.name);
+          if (reference.type !== 'MemberExpression') continue;
+          for (const key of Object.keys(id)) delete id[key];
+          Object.assign(id, reference);
+          replaced.add(id);
+      }
+      withMozillaAstDo(func, null, (next, child) => {
+          if (child.type === 'Property' && (replaced.has(child.value) || replaced.has(child.value.left))) child.shorthand = false;
+          // A declared binding cannot be deleted.
+          if (child.type === 'UnaryExpression' && child.operator === 'delete' && replaced.has(child.argument))
+              Object.assign(child, {type: 'Literal', value: false, operator: undefined, argument: undefined});
+          // A function called by its name receives no receiver, rather than the scope object that holds it.
+          for (const key of ['callee', 'tag']) if (replaced.has(child[key])) child[key] = this.newNode('SequenceExpression', {
+              expressions: [this.newNode('Literal', {value: 0}), child[key]]});
+          next();
+      });
+      func.type = func.type === 'FunctionDeclaration' ? 'FunctionExpression' : func.type;
+      const closure = this.wrapClosure(func, this.namespace, node.registryId);
+      closure.callee.name = '__lvNativeClosure';
+      return closure;
+  }
+
   simpleStoreComputationResult(node, astIndex) {
       return this.newNode('AssignmentExpression', {
           operator: '=',
@@ -584,6 +635,8 @@ export class Rewriter {
       if (unsupported) throw new Error('The Lively debugger cannot run ' + unsupported + ' syntax');
       inferFunctionNames(node);
       if (!node.id) node.id = this.newNode("Identifier", {name: ""});
+      // The function that the caller runs is interpreted when it needs an iterator frame; nested ones may run natively.
+      this.rootFunction = node;
 
       custom.addAstIndex(node);
       // FIXME: make astRegistry automatically use right namespace
@@ -597,7 +650,7 @@ export class Rewriter {
       // FIXME: make astRegistry automatically use right namespace
       node.registryId = this.registerAST(node);
       node._parentEntry = originalRegistryIndex;
-      if (requiresIteratorFrame(node)) return this.wrapIteratorClosure(node);
+      if (requiresIteratorFrame(node)) return this.wrapIteratorFunction(node);
       if (node.id.name.substr(0, 12) == '_NO_REWRITE_') {
           var astCopy = custom.copy(node);
           astCopy.type = 'FunctionExpression';
@@ -1951,7 +2004,7 @@ export class RewriteVisitor extends BaseVisitor {
     const result = this.visitFunctionExpression(n, rewriter);
     const wrapped = result.expression.right;
     const func = wrapped.arguments[3];
-    if (!n.iteratorFrame) {
+    if (!n.iteratorFrame && !n.nativeClosure) {
       func.type = 'ArrowFunctionExpression';
       func.expression = false;
       delete func.id;
@@ -1959,7 +2012,7 @@ export class RewriteVisitor extends BaseVisitor {
       call.arguments[1] = rewriter.newNode('ArrayExpression', {elements: query.helpers.declIds(n.params)});
     }
     const captures = lexicalCaptures(n);
-    if (captures.arguments && !n.iteratorFrame) {
+    if (captures.arguments && !n.iteratorFrame && !n.nativeClosure) {
         const scopeName = func.body.body[0].block.body[0].declarations[4].id.name;
         func.body.body[0].block.body.splice(2, 0, ...parse(scopeName + '.arguments = typeof arguments === "undefined" ? undefined : arguments;').body);
     }
@@ -1984,7 +2037,7 @@ export class RewriteVisitor extends BaseVisitor {
       n._parentEntry = this.registryIndex;
 
       if (requiresIteratorFrame(n)) return rewriter.newNode('ExpressionStatement', {
-          expression: rewriter.simpleStoreComputationResult(rewriter.wrapIteratorClosure(n), n.astIndex), id: n.id
+          expression: rewriter.simpleStoreComputationResult(n === rewriter.rootFunction ? rewriter.wrapIteratorClosure(n) : rewriter.wrapIteratorFunction(n), n.astIndex), id: n.id
       });
 
       var start = n.start, end = n.end, astIndex = n.astIndex;

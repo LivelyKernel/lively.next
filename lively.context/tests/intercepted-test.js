@@ -16,7 +16,7 @@ const asyncScenarios = ['nestedAwaits', 'microtaskOrder', 'finallyAfterAwait', '
   'syncFinallyCountWithAsyncCallee'];
 const exportedScenarios = ['sibA', 'sibB', 'sibE', 'sibF', 'sibG', 'sibSync', 'forOfThenReturn', 'forOfBeforeAwait', 'forAwaitCatchNoAwait',
   'forOfCatch', 'asyncMethodNoAwait', 'asyncMethodFromSync', 'getterAfterAwait', 'methodInClassAfterAwait', 'nativeValueOf', 'nativeGetter',
-  'nativeLength', 'methodAfterAwait', 'delayedForAwaitSibling', 'compoundAwaitInLoop'];
+  'nativeLength', 'methodAfterAwait', 'delayedForAwaitSibling', 'compoundAwaitInLoop', 'iterationShapes'];
 const limits = ['nestedAwaits', 'microtaskOrder', 'asyncFnMeta'];
 
 /** Records Promise shape, effects, value and rejection; leaked unwind markers stay observable. */
@@ -198,6 +198,19 @@ describe('intercepted module semantics', function () {
       expect(fixture.iterateStoppingGenerator(helper, log)).deep.equals([[1, 2], [1, 2], [1, 2], [10, 20]]);
     } finally { console.warn = warn; }
     expect([log.filter(entry => entry === 'resumed').length, stops.length, warnings.length]).deep.equals([4, 0, 1]);
+  });
+
+  it('runs generators and functions with for…of loops natively until they stop, also nested in a resumed function', async () => {
+    const pending = fixture.iterationShapes(true);
+    await finish(await nextStop());
+    expect(await pending).deep.equals(control.iterationShapes(false));
+  });
+
+  it('captures a stop below a function with a for…of loop that runs natively at the boundary of that function', async () => {
+    expect(fixture.totalOf([1, 2], true), 'each stopped price is a promise for the loop').equals(200);
+    for (let i = 0; i < 100 && stops.length < 2; i++) await Promise.resolve();
+    expect(stops.map(stop => stop.continuation.frames().map(frame => frame.func.name()))).deep.equals([['priceOf'], ['priceOf']]);
+    for (const stop of stops.splice(0)) await finish(stop);
   });
 
   it('intercepts the accessors of an object that an intercepted function created when native code uses them later', async () => {

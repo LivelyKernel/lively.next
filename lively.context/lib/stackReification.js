@@ -4,6 +4,7 @@ import { ReplaceVisitor, escodegen, parseFunction, withMozillaAstDo } from "live
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
+import { runsNatively } from "./rewriter.js";
 
 import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
 import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/src/runtime-closure.js';
@@ -27,6 +28,9 @@ function runtimeAst(func) {
     cacheCode(parsedSources, source, ast);
     return ast;
 }
+
+/** Whether intercepting `func` runs it natively (see runsNatively of the rewriter). */
+export function interceptionRunsNatively(func) { return runsNatively(runtimeAst(func)); }
 
 // Module code reaches its top-level bindings through a recorder: `__lvVarRecorder` in
 // lively.modules, `__varRecorder__` in freezer bundles, where Rollup names the recorders

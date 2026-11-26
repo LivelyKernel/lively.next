@@ -406,28 +406,65 @@ export function __createClosure(namespace, idx, parentFrameState, f, lexical, na
   }
   f.livelyDebuggingEnabled = true;
   markInstrumented(f);
-
-  if (lexical) defineLexicalCaptures(f, {this: 'this' in lexical, arguments: 'arguments' in lexical}, lexical.this, lexical.arguments);
-  const module = findInFrameStates(parentFrameState, state => state[1]?.[Symbol.for('lively-debug-module')]) || debuggerState.executingDebugModule;
-  if (!module || module.retainRuntimeClosures) Object.defineProperty(f, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
-    return serializeManagedFunction(this, new AcornFunction(f._cachedAst, Scope.recreateFromFrameState(f._cachedScopeObject), f), pool, snapshots, path);
-  }});
-  if (module) {
-    const original = frameFunction(parentFrameState)?.func || originalFunctions.get(registry[namespace][f._cachedAst._parentEntry]);
-    const meta = original?.[Symbol.for('lively-object-meta')];
-    if (meta) Object.defineProperties(f, {
-      [Symbol.for('lively-object-meta')]: {value: {...meta, start: meta.start + f._cachedAst.start, end: meta.start + f._cachedAst.end}, configurable: true},
-      [Symbol.for('lively-module-meta')]: {value: original[Symbol.for('lively-module-meta')], configurable: true}
-    });
-    return module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module);
-  }
+  const module = registerFrameClosure(f, namespace, f._cachedAst, parentFrameState, lexical);
+  if (module) return module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module);
   if (!nativeBoundary) return f;
   const proxy = markInstrumented(new Proxy(f, nativeBoundaries));
   Object.defineProperty(f, boundaryProxy, {value: proxy});
   return proxy;
 }
 
-Global.__createClosure = __createClosure;
+/**
+ * Record on the closure `f` of the function `ast` of the registry `namespace`, which rewritten code created in
+ * `parentFrameState`, its lexical captures, its source location in its module and how it is saved. Returns the
+ * module of an intercepted frame.
+ */
+function registerFrameClosure(f, namespace, ast, parentFrameState, lexical) {
+  if (lexical) defineLexicalCaptures(f, {this: 'this' in lexical, arguments: 'arguments' in lexical}, lexical.this, lexical.arguments);
+  const module = findInFrameStates(parentFrameState, state => state[1]?.[Symbol.for('lively-debug-module')]) || debuggerState.executingDebugModule;
+  if (!module || module.retainRuntimeClosures) Object.defineProperty(f, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
+    return serializeManagedFunction(this, new AcornFunction(ast, Scope.recreateFromFrameState(parentFrameState), f), pool, snapshots, path);
+  }});
+  if (!module) return;
+  const original = frameFunction(parentFrameState)?.func || originalFunctions.get(getCurrentASTRegistry()[namespace]?.[ast._parentEntry]);
+  const meta = original?.[Symbol.for('lively-object-meta')];
+  if (meta) Object.defineProperties(f, {
+    [Symbol.for('lively-object-meta')]: {value: {...meta, start: meta.start + ast.start, end: meta.start + ast.end}, configurable: true},
+    [Symbol.for('lively-module-meta')]: {value: original[Symbol.for('lively-module-meta')], configurable: true}
+  });
+  return module;
+}
+
+const nativeClosureKey = Symbol.for('lively-debug-native-closure');
+
+/** The function and the frame state of a closure that rewritten code created to run natively, or undefined. */
+export function nativeFrameClosure(func) { return func?.[nativeClosureKey]; }
+
+/**
+ * Register the closure `f` of the function at `idx` of the registry `namespace`, a generator or a function with a
+ * for…of loop that rewritten code created in `parentFrameState`: its code runs natively and reads and assigns the
+ * variables of its frames. The interpreter runs it when Step Into enters it. A closure of an intercepted module is
+ * wrapped by the module debugger.
+ */
+export function __lvNativeClosure(namespace, idx, parentFrameState, f, lexical) {
+  const ast = getCurrentASTRegistry()[namespace]?.[idx];
+  if (ast?.inferredName && !f.name) Object.defineProperty(f, 'name', {value: ast.inferredName, configurable: true});
+  Object.defineProperties(f, {
+    [nativeClosureKey]: {value: {ast, frameState: parentFrameState}, configurable: true},
+    [Symbol.for('lively-debug-function-source')]: {value: ast.source || escodegen.generate(ast), configurable: true}
+  });
+  const module = registerFrameClosure(f, namespace, ast, parentFrameState, lexical);
+  return module ? module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module) : new Proxy(f, nativeClosures);
+}
+
+/** A native frame closure reports its source and is the native caller of the functions it calls. */
+const nativeClosures = {
+  get(target, key, receiver) { return key === 'toString' ? () => runtimeFunctionSource(target) : Reflect.get(target, key, receiver); },
+  apply(target, receiver, args) { return withNativeCaller(target, () => Reflect.apply(target, receiver, args)); },
+  construct(target, args, newTarget) { return withNativeCaller(target, () => Reflect.construct(target, args, newTarget)); }
+};
+
+Object.assign(Global, {__createClosure, __lvNativeClosure});
 
 // FIXME naming -- actually we return the ast node not a closure
 export function __getClosure(namespace, idx) {

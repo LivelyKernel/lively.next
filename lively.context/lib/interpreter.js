@@ -1,11 +1,11 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parseFunction, query } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, withNativeCaller } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, withNativeCaller, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
-import { unsupportedSyntax, inferFunctionNames } from './rewriter.js';
+import { unsupportedSyntax, inferFunctionNames, containsSyntax } from './rewriter.js';
 
 let Global = getGlobal();
 
@@ -304,11 +304,7 @@ export class Interpreter {
 
   functionHasDebugger(func) {
     if (typeof func !== 'function' || !/\bdebugger\s*;/.test(func.toString())) return false;
-    const ast = removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func)));
-    let found = false;
-    custom.matchNodes(ast.body, {DebuggerStatement() { found = true; }}, null,
-      {visitors: custom.visitors.stopAtFunctions});
-    return found;
+    return containsSyntax(removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func))), ['DebuggerStatement']);
   }
 
   newObject(func) {
@@ -392,6 +388,8 @@ export class Interpreter {
     // ES class syntax is not interpreted; such constructors run natively like built-ins.
     if (typeof func !== 'function' || this.isNative(func) || /^class\b/.test(func.toString())) return null;
     if (func.isInterpretableFunction !== undefined) return func;
+    const closure = nativeFrameClosure(func);
+    if (closure) return new Function(closure.ast, Scope.recreateFromFrameState(closure.frameState), func).asFunction();
     if (!func.livelyDebuggingEnabled) {
       let ast;
       try { ast = removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true})); }

@@ -1,4 +1,4 @@
-import { stackCaptureMode, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
+import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
 import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, isImplicitConversion } from './exception.js';
 
@@ -38,20 +38,21 @@ export function installModuleDebugger (System, { open } = {}) {
     },
     wrapFunction (func, module) {
       if (func[Symbol.for('lively-debug-interception')]) return func;
-      let rewritten, registry, nativeFallback = false;
+      let rewritten, registry, native = false;
       const prepare = () => {
         const currentRegistry = getCurrentASTRegistry();
-        if (nativeFallback || rewritten && registry === currentRegistry) return rewritten;
+        if (native || rewritten && registry === currentRegistry) return rewritten;
         preparing = true;
         try {
           // The compiler is a native caller: it runs the native Array methods also inside a computation.
-          rewritten = func.isInterpretableFunction || func.livelyDebuggingEnabled ? func
-            : withNativeCaller(prepare, () => stackCaptureMode(func, null, currentRegistry));
+          if (func.isInterpretableFunction || func.livelyDebuggingEnabled) rewritten = func;
+          else if (withNativeCaller(prepare, () => interceptionRunsNatively(func))) { native = true; rewritten = func; }
+          else rewritten = withNativeCaller(prepare, () => stackCaptureMode(func, null, currentRegistry));
           registry = currentRegistry;
           return rewritten;
         }
         catch (error) {
-          nativeFallback = true;
+          native = true;
           rewritten = func;
           console.warn(`Could not enable Lively debugger for ${func.name || '<anonymous>'} in ${module.id}; running natively`, error);
           return rewritten;
@@ -73,7 +74,7 @@ export function installModuleDebugger (System, { open } = {}) {
           ? callAtNativeBoundary(() => withDebugModule(module, () => Reflect.apply(func, receiver, args)), false, true)
           : runNatively(receiver, args, newTarget);
         const compiled = prepare();
-        if (nativeFallback) return runNatively(receiver, args, newTarget);
+        if (native) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => {
           try {
             const result = newTarget ? Reflect.construct(compiled, args, newTarget) : Reflect.apply(compiled, receiver, args);
