@@ -612,6 +612,9 @@ const semantics = {
     ' function r(a, b = 1, ...c) {} const s = (x, y) => x; return [f.name, g.name, h.name, l.name, o.m.name, k(), d.name, e.name,' +
     ' P.prototype.constructor === P, p.constructor === P, Object.keys(p), Object.keys(new Q()), {...new P(2)}, r.length, s.length,' +
     ' "prototype" in s];',
+  'delete expressions of optional chains, which delete the last member unless the chain short-circuits':
+    'const o = {a: {b: 1, c: 2, d: {e: 3}}}, frozen = Object.freeze({x: {y: 1}}); const r = [delete o?.a.b, delete o.a?.c, delete o.missing?.x,' +
+    ' delete o?.a.d.e, delete o.a?.["d"], delete frozen?.x]; return [r, o];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +

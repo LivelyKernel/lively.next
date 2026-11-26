@@ -1575,7 +1575,11 @@ export class RewriteVisitor extends BaseVisitor {
       return {...n, argument: value.type === 'ExpressionStatement' ? value.expression : value};
   }
 
-  visitChainExpression(n, rewriter) {
+  /**
+   * The optional chain `n` lowered link by link. With `deleting`, `n` is the operand of delete, which deletes its
+   * last member unless the chain short-circuits and is true then.
+   */
+  visitChainExpression(n, rewriter, deleting = false) {
       const sequence = expressions => rewriter.newNode('SequenceExpression', {expressions});
       const missing = rewriter.newNode('UnaryExpression', {operator: 'void', prefix: true, argument: rewriter.newNode('Literal', {value: 0})});
       const optional = (node, ref, result) => node.optional ? rewriter.newNode('ConditionalExpression', {
@@ -1589,8 +1593,11 @@ export class RewriteVisitor extends BaseVisitor {
       const chain = (node, next) => {
           if (node.type === 'MemberExpression') return chain(node.object, value => {
               const ref = rewriter.computationReference(node.object.astIndex);
-              const member = rewriter.storeComputationResult({...node, optional: false, object: ref,
-                  property: node.computed ? this.patternExpression(node.property, rewriter) : node.property}, node.start, node.end, node.astIndex);
+              const target = {...node, optional: false, object: ref,
+                  property: node.computed ? this.patternExpression(node.property, rewriter) : node.property};
+              const member = deleting && node === n.expression
+                  ? rewriter.newNode('UnaryExpression', {operator: 'delete', prefix: true, argument: target})
+                  : rewriter.storeComputationResult(target, node.start, node.end, node.astIndex);
               return sequence([rewriter.storeComputationResult(value, node.object.start, node.object.end, node.object.astIndex, true),
                   optional(node, ref, next(member, ref))]);
           });
@@ -1605,7 +1612,8 @@ export class RewriteVisitor extends BaseVisitor {
           });
           return next(this.patternExpression(node, rewriter));
       };
-      return chain(n.expression, result => result);
+      const lowered = chain(n.expression, result => result);
+      return deleting ? rewriter.newNode('BinaryExpression', {operator: '!==', left: lowered, right: rewriter.newNode('Literal', {value: false})}) : lowered;
   }
 
   visitTemplateLiteral(n, rewriter) {
@@ -2266,6 +2274,8 @@ export class RewriteVisitor extends BaseVisitor {
       // "-" | "+" | "!" | "~" | "typeof" | "void" | "delete"
       // n.prefix has a specific type that is boolean
       // argument is a node of type Expression
+      if (n.operator === 'delete' && n.argument.type === 'ChainExpression' && n.argument.expression.type === 'MemberExpression')
+          return this.visitChainExpression(n.argument, rewriter, true);
       const result = {
           start: n.start, end: n.end, type: 'UnaryExpression',
           // delete removes the member itself.
