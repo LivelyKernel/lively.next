@@ -348,6 +348,12 @@ const scenarios = [
     'function task(state) { const log = []; function child() { state.n++; if (state.n === 1) debugger; throw new Error("x" + state.n); }' +
     ' try { child(); } catch (error) { log.push(error.message); } return log; }',
     'stepOver', 'stepOver', {fn: 'task'}, 'restartFrame', 'resume', {is: ['x2']}],
+  ['steps from an iterator method that throws into the loop that catches the exception, without repeating later calls',
+    {state: {n: 0, f: 0}}, 'const log = []; const iterable = {[Symbol.iterator]() { return {next() {' +
+    ' state.n++; if (state.n === 1) debugger; throw new Error("n"); }}; }}; try { for (const v of iterable) log.push(v); }' +
+    ' catch (e) { log.push("caught " + e.message); } function f() { state.f++; if (state.f === 1) debugger; return 5; }' +
+    ' log.push(f()); return log;', 'stepOver', 'stepOver', {fn: 'task'}, 'resume', {fn: 'f'}, 'resume',
+    {is: ['caught n', 5], env: {state: {n: 1, f: 1}}}],
   ['steps from a callee that throws into the caller that catches the exception', {},
     'const log = []; function child() { debugger; throw new Error("x"); } try { child(); } catch (error) { log.push(error.message); }' +
     ' return log;', {fn: 'child'}, 'stepOver', {fn: 'child'}, 'stepOver', {fn: 'task', frames: 1, exception: undefined},

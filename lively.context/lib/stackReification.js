@@ -527,7 +527,12 @@ function throwToCaller(stopped) {
       frame.generator.state = 'done';
       frame.setParentFrame(null);
   }
-  caller.pendingThrow = {error: stopped.exception};
+  if (caller.pendingIterator || caller.pendingDelegate) {
+      // An iterator request rejects at its consumer's loop or yield, as when resuming.
+      caller.awaitRejection = stopped.exception;
+      delete caller.pendingIterator;
+      delete caller.pendingDelegate;
+  } else caller.pendingThrow = {error: stopped.exception};
   const continuation = new Continuation(caller);
   continuation.onSuspend = stopped.onSuspend;
   return continuation;
