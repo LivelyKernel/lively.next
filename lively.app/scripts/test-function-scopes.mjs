@@ -361,6 +361,57 @@ test('a saved bridge rejects after navigation without contacting the inspector',
   assert.equal(page.livelyDesktop.debugger.captureFunctionBindings, undefined, 'Loading an untrusted page removes the bridge');
 });
 
+// Page code of an untrusted document whose Function constructor records the
+// values it receives.
+const recordingFunction = `
+  globalThis.received = [];
+  const PageFunction = Function;
+  globalThis.Function = function (...parameters) {
+    const created = PageFunction(...parameters);
+    return (...values) => { received.push(...values); return created(...values); };
+  };`;
+// [how the window shows the next document, show it and return its page code runner]
+const navigations = [
+  ['in a new window proxy', ({ win }) => {
+    const next = openPage('https://example.com/shown', { load: false });
+    next.run(recordingFunction);
+    win.window = next.page;
+    return next.run;
+  }],
+  ['in the same window proxy', ({ run, id }) => {
+    run("globalThis.document = {readyState: 'complete'}; globalThis.location = {href: 'https://example.com/shown'};" + recordingFunction);
+    targets.set('https://example.com/shown', id);
+    return run;
+  }]
+];
+for (const [kind, show] of navigations) {
+  test('reads running or queued when the window shows an untrusted document ' + kind + ' reject without reaching it', async () => {
+    const opened = openPage();
+    const id = targets.get(opened.page.location.href);
+    const enabling = Promise.withResolvers(), resume = Promise.withResolvers();
+    let held = false;
+    const sendCommand = (target, method, params, callback) => {
+      if (held || method !== 'Runtime.enable') return chromeDebugger.sendCommand(target, method, params, callback);
+      held = true;
+      enabling.resolve();
+      resume.promise.then(() => chromeDebugger.sendCommand(target, method, params, callback));
+    };
+    await withDebuggerMethod('sendCommand', sendCommand, async () => {
+      const reads = opened.run(`Promise.all([['answer'], ['marker']].map(names =>
+        livelyDesktop.debugger.captureFunctionBindings(sample.fn, names).then(() => 'read', error => error.message)))`);
+      await enabling.promise;
+      const runShown = show({ ...opened, id });
+      const before = calls.length;
+      resume.resolve();
+      const left = 'The renderer left the page of this read';
+      assert.deepEqual([...await reads], [left, left]);
+      assert.deepEqual(calls.slice(before), [['sendCommand', id, 'Runtime.enable'], ['detach', id]],
+        'The running read sends no further command, the queued read neither looks up nor attaches a target');
+      assert.equal(runShown('received.length'), 0, 'The shown document receives nothing from the reads');
+    });
+  });
+}
+
 test('renderer capture attaches to its page target, sends only Runtime commands and detaches', async () => {
   const { page } = openPage();
   const id = targets.get(page.location.href);

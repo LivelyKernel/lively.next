@@ -175,14 +175,19 @@ let rendererTurn = Promise.resolve();
  * before the next read attaches. Target lookup, attach and detach each fail
  * after COMMAND_TIMEOUT ms. Attaching node:inspector to the renderer instead
  * would replace its DOM inspector and can crash with concurrent DevTools.
+ * `isCurrent()` tells whether the window still shows the page of the read; the
+ * read rejects when it is false at the start of the read's turn, before the
+ * read creates its holder in the page, or before any command.
  */
-function captureRendererFunctionBindings (renderer, func, names) {
-  const read = rendererTurn.then(() => readRenderer(renderer, func, names));
+function captureRendererFunctionBindings (renderer, func, names, isCurrent = () => true) {
+  const read = rendererTurn.then(() => readRenderer(renderer, func, names, isCurrent));
   rendererTurn = read.catch(() => {});
   return read;
 }
 
-async function readRenderer (renderer, func, names) {
+async function readRenderer (renderer, func, names, isCurrent) {
+  const current = () => { if (!isCurrent()) throw new Error('The renderer left the page of this read'); };
+  current();
   const href = renderer.location.href;
   const targets = await withDeadline(chromeDebugger('getTargets'), 'chrome.debugger.getTargets');
   const page = targets.find(target => target.type === 'page' && target.url === href);
@@ -197,7 +202,11 @@ async function readRenderer (renderer, func, names) {
     throw error;
   }
   try {
-    const send = (method, params) => chromeDebugger('sendCommand', target, method, params).then(result => result || {});
+    const send = async (method, params) => {
+      current();
+      return (await chromeDebugger('sendCommand', target, method, params)) || {};
+    };
+    current();
     return await captureFunctionBindings(func, names, { globalObject: renderer, send });
   } finally {
     await withDeadline(chromeDebugger('detach', target), 'chrome.debugger.detach').catch(() => {});
@@ -231,13 +240,21 @@ const bridges = new WeakSet();
 /**
  * Install `livelyDesktop.debugger.captureFunctionBindings` on every trusted page
  * the NW.js window `win` loads after this call, and remove it from untrusted ones.
- * Each call re-checks that the window still shows the same trusted page.
+ * Each call, and each step of its read, re-checks that the window still shows
+ * the same trusted document.
  */
 function installFunctionScopeReader (win, bootstrap) {
   if (process.env.LIVELY_APP_FUNCTION_SCOPES === '0') return;
   win.on('loaded', () => {
-    const page = win.window;
-    if (!trustedFunctionScopePage(page, bootstrap)) {
+    const page = win.window, document = page.document;
+    // A window proxy can show a later document of its window, so the check
+    // compares the document as well.
+    const isCurrent = () => {
+      try {
+        return win.window === page && page.document === document && trustedFunctionScopePage(page, bootstrap);
+      } catch (_) { return false; }
+    };
+    if (!isCurrent()) {
       if (page.livelyDesktop?.debugger) delete page.livelyDesktop.debugger.captureFunctionBindings;
       return;
     }
@@ -261,8 +278,8 @@ function installFunctionScopeReader (win, bootstrap) {
       };
     })`)((func, names) => {
       if (bridges.has(func)) throw new Error('The scopes of the desktop bridge are not readable');
-      return captureRendererFunctionBindings(page, func, names);
-    }, () => win.window === page && trustedFunctionScopePage(page, bootstrap));
+      return captureRendererFunctionBindings(page, func, names, isCurrent);
+    }, isCurrent);
     bridges.add(bridge);
     debuggerBridge.captureFunctionBindings = bridge;
   });
