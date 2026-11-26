@@ -359,6 +359,19 @@ describe('module debugger interception', function () {
       stops.shift().callbacks.onCancel();
       expect(await awaiting).equals(undefined);
     }],
+    ['reads module variables and opens on exceptions of a module without a debugger statement after the module toggle, without a reload',
+      'export const failure = new Error("toggled failure"), base = 2; export function fail() { throw failure; }' +
+      ' export async function later() { await Promise.resolve(); throw failure; } export function add(value) { return base + value; }', async () => {
+        await module(S, id).setDebuggingEnabled(true);
+        const {fail, later, add, failure} = S.get(id);
+        expect([add(3), stops.length]).deep.equals([5, 0]);
+        for (const pending of [fail(), later()]) {
+          await ticks(() => stops.length, 30);
+          expect([stops.length, stops[0]?.continuation.exception]).deep.equals([1, failure]);
+          stops.shift().callbacks.onCancel();
+          expect(await pending).equals(undefined);
+        }
+      }],
     ['preserves the installed debugger when the loader adopts source modules', pause, async ({task}) => {
       const runtime = S.get('@lively-env').moduleDebugger;
       expect(task(false)).equals(3);

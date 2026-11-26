@@ -752,7 +752,10 @@ class ModuleInterface {
         changes.push(() => {
           const bindings = value[Symbol.for('lively-debug-bindings')];
           if (bindings && !bindings[Symbol.for('lively-debug-module')]) Object.defineProperty(bindings, Symbol.for('lively-debug-module'), {value: this});
-          const wrapped = this.System.get('@lively-env').moduleDebugger.wrapFunction(value, this);
+          // A function compiled without debugging is recorded as a compilation for debugging records it: the
+          // debugger reaches the module's variables through the recorder and the module through its bindings.
+          const wrapped = bindings ? this.System.get('@lively-env').moduleDebugger.wrapFunction(value, this)
+            : this.recordDebugClosure(value, {}, meta.start, meta.end, meta.moduleSource, name);
           this.define(name, wrapped, true, {...meta, kind: 'var'});
         });
       }
