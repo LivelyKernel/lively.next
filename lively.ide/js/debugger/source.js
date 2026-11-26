@@ -111,7 +111,8 @@ export function lineRangeForFrame (frame, sourceText = '') {
 /** The line in the frame's function AST of the statement nearest to a position in the displayed source. */
 export function interpreterLineForSourcePosition (frame, { row, column = 0 }) {
   const context = sourceContextForFrame(frame), matches = [], ast = frame.getOriginalAst();
-  if (!context) return row + 1;
+  // Without a module context the pane shows the function's own source, which starts at its first line.
+  if (!context) return row + (ast?.loc?.start.line || 1);
   withMozillaAstDo(ast, null, (next, node) => {
     if (node !== ast && /Function/.test(node.type)) return;
     const sourceNode = (/Statement$/.test(node.type) || node.type === 'VariableDeclaration') && context.nodes.get(node.astIndex);

@@ -365,6 +365,17 @@ describe('lively debugger', function () {
     expect(model.continuation.currentFrame).equals(inner);
   });
 
+  it('runs to the cursor line of a nested function without module source', async () => {
+    const model = await debuggerFor(run(fn('function outer () {\n  function inner () {\n    let a = 1;\n    debugger;\n    a = 2;\n    a = 3;\n    return a;\n  }\n  return inner() * 10;\n}')));
+    const pane = model.ui.sourcePane, row = pane.textString.split('\n').findIndex(line => line.trim() === 'a = 3;');
+    expect(pane.textString, 'the pane shows the nested function').match(/^function inner/);
+    pane.selection.range = { start: { row, column: 4 }, end: { row, column: 4 } };
+    const stopped = await model.runToCursor();
+    expect(stopped.currentFrame.lookup('a'), 'stopped before a = 3').equals(2);
+    await model.selectFrame(stopped.currentFrame);
+    expect(pane.selection.range.start.row).equals(row);
+  });
+
   it('asks for a return value and for the result of a saved await', async () => {
     const completed = [];
     const nested = await debuggerFor(run(fn('function outer () { function inner () { return 1; } debugger; return inner() + 1; }')));
