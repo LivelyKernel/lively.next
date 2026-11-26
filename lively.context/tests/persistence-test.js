@@ -60,6 +60,14 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('keeps the cooked and raw strings of template objects frozen when a continuation is saved', () => {
+    const source = 'function task() { const seen = [], tag = (s, ...v) => { seen.push(s); debugger; return s.raw.join("|") + v.join(","); };' +
+      ' const f = x => tag`a${x}\\nb`; return [f(1), f(2), Object.isFrozen(seen[0]), Object.isFrozen(seen[0].raw), seen[0][1]]; }';
+    let result = run(fn(source), null, [], {});
+    for (let stops = 0; result?.isContinuation && stops < 5; stops++) result = roundTrip(result).resume();
+    expect(result).deep.equals(fn(source)());
+  });
+
   it('keeps the lexical receiver and arguments interpreted callbacks reference through three generations', () => {
     for (const source of ['() => arguments[0]', '() => () => arguments[0]', '(value = arguments[0]) => value', '() => () => this']) {
       const value = {amount: 7}, read = callback => typeof callback() === 'function' ? callback()() : callback();

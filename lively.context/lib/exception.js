@@ -512,12 +512,27 @@ const templateObjects = debuggerState.templateObjects ||= new WeakMap();
 /** The template object that a tagged template passes for the template literal `quasi`: the same frozen array at every evaluation. */
 export function templateObject(quasi) {
   let strings = templateObjects.get(quasi);
-  if (!strings) {
-    strings = quasi.quasis.map(element => element.value.cooked ?? undefined);
-    Object.defineProperty(strings, 'raw', {value: Object.freeze(quasi.quasis.map(element => element.value.raw))});
-    templateObjects.set(quasi, Object.freeze(strings));
-  }
+  if (!strings) templateObjects.set(quasi, strings = restoreTemplateObject(quasi.quasis.map(element => element.value.cooked ?? null),
+    quasi.quasis.map(element => element.value.raw), quasi.quasis.flatMap((element, index) => element.value.cooked == null ? [index] : [])));
   return strings;
+}
+
+/**
+ * The frozen template object of the `cooked` strings, null at the indices `invalid` of strings whose escapes cook to
+ * undefined, with its frozen `raw` strings. Saved as a property value, it is an expression that restores a copy, as
+ * the serializer saves arrays by value.
+ */
+export function restoreTemplateObject(cooked, raw, invalid = []) {
+  const strings = cooked.map((value, index) => invalid.includes(index) ? undefined : value);
+  Object.defineProperties(strings, {
+    raw: {value: Object.freeze(raw.slice())},
+    [Symbol.for('lively-serialize-closure')]: {value(pool) {
+      return pool.expressionSerializer.exprStringEncode({
+        __expr__: '__restoreTemplateObject(' + [cooked, raw, invalid].map(value => JSON.stringify(value)).join(', ') + ')',
+        bindings: {'lively.context/lib/exception.js': [{exported: 'restoreTemplateObject', local: '__restoreTemplateObject'}]}});
+    }}
+  });
+  return Object.freeze(strings);
 }
 
 const templateSites = debuggerState.templateSites ||= new WeakMap();
