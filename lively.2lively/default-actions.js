@@ -66,7 +66,6 @@ export const defaultTrackerActions = {
         broadcast: true,
         data: broadcast
       });
-      debugger;
       ea.to(room).emit(action, {
         action,
         sender,

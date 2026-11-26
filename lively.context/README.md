@@ -28,6 +28,12 @@ the original module source and a workspace, while the world keeps running.
   `lively.modules`), enables interception explicitly. It wraps the current definitions without
   rerunning the module, and also opens the debugger on uncaught exceptions while the module is
   on the captured stack.
+- An intercepted module runs all of its functions rewritten, not only those with a `debugger;`
+  statement. The rewritten code records its scopes and expression results, which costs time in
+  proportion to the work a function does: a computation-heavy function runs two to three orders
+  of magnitude slower than natively. Remove `debugger;` statements after debugging; Lively's
+  package sources outside tests, examples and docs have none
+  (`lively.modules/tests/debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements. References to
   native functions taken before interception was enabled stay native. Computed class member
   keys are not intercepted. A function whose syntax the rewriter does not support runs natively
