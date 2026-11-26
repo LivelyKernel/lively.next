@@ -496,7 +496,8 @@ export class Rewriter {
 
   /**
    * The body of the rewritten function `node`: the directives of its body, such as 'use strict', stay directives in
-   * front of the generated try statement that wraps the `rewritten` statements.
+   * front of the generated try statement that wraps the `rewritten` statements. A directive keeps its text as written
+   * (the `directive` of its node): only the text use strict without escapes makes code strict.
    */
   functionBody(node, rewritten, args, decls) {
       if (args && !hasSimpleParams(node)) args.native = true;
@@ -505,7 +506,7 @@ export class Rewriter {
       while (count < statements.length && statements[count].directive !== undefined) count++;
       rewritten.body.splice(0, count);
       const directives = statements.slice(0, count).map(statement => this.newNode('ExpressionStatement', {directive: statement.directive,
-          expression: this.newNode('Literal', {value: statement.expression.value, raw: statement.expression.raw})}));
+          expression: this.newNode('Literal', {value: statement.directive})}));
       return this.newNode('BlockStatement', {body: [...directives, this.wrapSequence(rewritten, args, decls, node.registryId)]});
   }
 

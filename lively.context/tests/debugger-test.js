@@ -677,6 +677,9 @@ const semantics = {
   'arrow functions with a directive prologue, also with a stop': 'const strict = () => { "use strict"; return typeof this; };' +
     ' const other = x => { "ngInject"; "use strict"; return x * 2; }; const stops = () => { "use strict"; debugger; return 3; };' +
     ' const args = function () { return (() => { "use strict"; return arguments.length; })(); }; return [strict(), other(2), stops(), args(1, 2)];',
+  'directives written with escapes, which are no use strict directive': 'const escaped = function () { "use\\x20strict"; return this; };' +
+    ' const plain = function () { "use strict"; return this; }; const unicode = function () { "use\\u0020strict"; debugger; return this; };' +
+    ' return [escaped() === globalThis, plain() === undefined, unicode() === globalThis];',
   'closures in parameter default values, which share the parameters with the body, also at a stop':
     'function f(a, g = () => a) { a = 2; return g(); } function inc(a, step = () => a++) { step(); return a; }' +
     ' const arrow = (a, g = () => a) => { a = 5; return g(); }; function pattern({a}, g = () => a, set = v => { a = v; }) { set(7);' +
