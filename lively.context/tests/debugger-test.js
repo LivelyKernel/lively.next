@@ -272,6 +272,9 @@ const scenarios = [
     ' for (const key in {first: 1, second: 2}) { readers.push(() => key); debugger; } return readers.map(read => read()).join(",");',
   {exception: undefined, lookup: {key: 'first'}}, 'resume', {exception: undefined, lookup: {key: 'second'}},
   'resume', {is: 'first,second'}],
+  ['lets hoisted function declarations of an interpreted frame read its body let and const bindings', {},
+    'const k = 2; let m = 1; function read() { return k + m; } const before = read(); for (const value of [1]) debugger;' +
+    ' m = 3; return before + read();', 'resume', {is: 8}],
   ['preserves template literals before and after suspension', {},
     'const before = `before ${2 + 1}`; debugger; return `${before}: after ${4}`;',
     {lookup: {before: 'before 3'}}, 'resume', {is: 'before 3: after 4'}],

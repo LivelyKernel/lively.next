@@ -393,12 +393,11 @@ export class Interpreter {
     const declarations = lexicalDeclarations(node.body);
     let blockScope = frame.getScope();
     if (declarations.length) {
-      if (!frame.isResuming()) blockScope = frame.enterLexicalScope(node.astIndex, __declareLexicalBindings({}, declarations));
-      else if (!(blockScope = frame.recordedLexicalScope(node.astIndex))) {
-        // Function-body lexical declarations share the recorded function scope.
-        if (node !== frame.getOriginalAst().body) throw new Error('Missing recorded block scope at ' + node.astIndex);
-        blockScope = frame.getFunctionScope();
-      }
+      // Function-body lexical declarations live in the function scope, which hoisted function declarations close over.
+      const functionBody = node === frame.getOriginalAst().body;
+      if (!frame.isResuming()) blockScope = functionBody ? frame.getFunctionScope() : frame.enterLexicalScope(node.astIndex, {});
+      else if (!(blockScope = frame.recordedLexicalScope(node.astIndex) || functionBody && frame.getFunctionScope()))
+        throw new Error('Missing recorded block scope at ' + node.astIndex);
       __declareLexicalBindings(blockScope.getMapping(), declarations);
     }
     for (var i = 0; i < node.body.length; i++) {

@@ -654,6 +654,11 @@ describe('interpretation', function() {
     expect(interpret(node)).to.equal(1);
   });
 
+  it('lets hoisted function declarations read the let and const declarations of the function body', function() {
+    var node = parse('function f() { const k = 2; let m = 3; function g() { return k + m; } return g(); } f();');
+    expect(interpret(node)).to.equal(5);
+  });
+
   it('interprets getter', function() {
     var node = parse('var obj = { get prop() { return 123; } }; obj.prop;');
     expect(interpret(node)).to.equal(123);
