@@ -6,7 +6,6 @@
 // handle, or native continuation. LIVELY_APP_FUNCTION_SCOPES=0 disables the
 // page bridge.
 const fs = require('node:fs');
-const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { randomUUID } = require('node:crypto');
 const { Session } = require('node:inspector');
@@ -202,35 +201,33 @@ async function readRenderer (renderer, func, names) {
 }
 
 /**
- * Whether `page` is a desktop entry page: a page of the HTTP desktop origin, the
- * boot page, or the packaged landing page / loading screen. `bootstrap` is
- * start-server.cjs's exports (`desktopOrigin`, `livelyNative.baseURL`).
+ * Whether `page` is a desktop entry page: a page of the HTTP desktop origin, or
+ * the packaged landing page / loading screen. `bootstrap` is start-server.cjs's
+ * exports (`desktopOrigin`, `livelyNative.baseURL`). The boot page
+ * (`chrome-extension://<id>/…/boot.html`) is not one of them.
  */
 function trustedFunctionScopePage (page, bootstrap) {
   try {
     const url = new URL(page.location.href);
     if (bootstrap.desktopOrigin && url.origin === bootstrap.desktopOrigin) return true;
-    if (url.protocol !== 'file:') return false;
-    const file = fs.realpathSync(fileURLToPath(url));
-    const entries = [path.join(__dirname, 'boot.html'), path.join(__dirname, '..', 'boot.html')];
     const base = bootstrap.livelyNative?.baseURL;
-    if (base) {
-      for (const entry of ['landing-page', 'loading-screen']) {
-        entries.push(fileURLToPath(base + 'lively.freezer/' + entry + '/index.html'));
-      }
-    }
-    return entries.some(entry => fs.existsSync(entry) && fs.realpathSync(entry) === file);
+    if (url.protocol !== 'file:' || !base) return false;
+    const file = fs.realpathSync(fileURLToPath(url));
+    return ['landing-page', 'loading-screen'].some(entry => {
+      const entryFile = fileURLToPath(base + 'lively.freezer/' + entry + '/index.html');
+      return fs.existsSync(entryFile) && fs.realpathSync(entryFile) === file;
+    });
   } catch (_) { return false; }
 }
 
 /**
  * Install `livelyDesktop.debugger.captureFunctionBindings` on every trusted page
- * the NW.js window `win` loads, and remove it from untrusted ones. Each call
- * re-checks that the window still shows the same trusted page.
+ * the NW.js window `win` loads after this call, and remove it from untrusted ones.
+ * Each call re-checks that the window still shows the same trusted page.
  */
 function installFunctionScopeReader (win, bootstrap) {
   if (process.env.LIVELY_APP_FUNCTION_SCOPES === '0') return;
-  const install = () => {
+  win.on('loaded', () => {
     const page = win.window;
     if (!trustedFunctionScopePage(page, bootstrap)) {
       if (page.livelyDesktop?.debugger) delete page.livelyDesktop.debugger.captureFunctionBindings;
@@ -254,10 +251,7 @@ function installFunctionScopeReader (win, bootstrap) {
       };
     `)((func, names) => captureRendererFunctionBindings(page, func, names),
       () => win.window === page && trustedFunctionScopePage(page, bootstrap));
-  };
-  win.on('loaded', install);
-  // The boot page may have finished loading before this window was resolved.
-  if (win.window.document?.readyState === 'complete') install();
+  });
 }
 
 module.exports = { captureFunctionBindings, captureRendererFunctionBindings, installFunctionScopeReader };

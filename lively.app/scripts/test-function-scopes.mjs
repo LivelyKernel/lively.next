@@ -84,8 +84,11 @@ const bootstrap = { desktopOrigin: 'http://127.0.0.1:9017', livelyNative: { base
 after(() => fs.rmSync(fixture, { recursive: true }));
 
 let sequence = 0;
-/** Load a page realm with its own inspector context and run the real installer on its window. */
-function openPage (href = 'http://127.0.0.1:9017/worlds/page-' + (sequence + 1)) {
+/**
+ * Load a page realm with its own inspector context, run the real installer on
+ * its window and, unless `load` is false, fire the window's `loaded` event.
+ */
+function openPage (href = 'http://127.0.0.1:9017/worlds/page-' + (sequence + 1), { load = true } = {}) {
   const name = 'lively-function-scope-page-' + ++sequence;
   const context = vm.createContext({}, { name });
   const run = code => vm.runInContext(code, context);
@@ -100,9 +103,10 @@ function openPage (href = 'http://127.0.0.1:9017/worlds/page-' + (sequence + 1))
       return {marker, fn: function read() { return [marker, answer, large, special]; }};
     })();
   `);
-  let loaded;
+  let loaded = () => {};
   const win = { window: run('globalThis'), on (event, callback) { assert.equal(event, 'loaded'); loaded = callback; } };
   installFunctionScopeReader(win, bootstrap);
+  if (load) loaded();
   return { page: win.window, win, run, loaded: () => loaded() };
 }
 
@@ -264,12 +268,16 @@ test('page capture keeps identity, primitives, concurrency and page errors', asy
 });
 
 test('only desktop entry pages receive the bridge', async () => {
-  const untrusted = ['https://example.com/', 'http://127.0.0.1:9018/worlds/', baseURL + 'private.html', 'https://127.0.0.1:9017/'];
+  // NW.js shows the boot page as chrome-extension://<app id>/desktop/boot.html
+  // (development) or chrome-extension://<app id>/boot.html (packaged).
+  const bootPages = ['chrome-extension://ipagdlnjmhagohfmoejfbomopfjfjdgf/desktop/boot.html', 'chrome-extension://ipagdlnjmhagohfmoejfbomopfjfjdgf/boot.html',
+    pathToFileURL(path.join(appDir, 'desktop', 'boot.html')).href];
+  const untrusted = ['https://example.com/', 'http://127.0.0.1:9018/worlds/', baseURL + 'private.html', 'https://127.0.0.1:9017/', ...bootPages];
   for (const href of untrusted) {
     assert.equal(openPage(href).page.livelyDesktop?.debugger?.captureFunctionBindings, undefined, 'Untrusted page received the bridge: ' + href);
   }
   const trusted = [baseURL + 'lively.freezer/landing-page/index.html', baseURL + 'lively.freezer/loading-screen/index.html?world=test',
-    pathToFileURL(path.join(appDir, 'desktop', 'boot.html')).href, 'http://127.0.0.1:9017/worlds/load'];
+    'http://127.0.0.1:9017/worlds/load'];
   for (const href of trusted) {
     const { run } = openPage(href);
     assert.equal(await run("livelyDesktop.debugger.captureFunctionBindings(sample.fn, ['answer']).then(values => values.answer)"), 42, href);
@@ -278,6 +286,13 @@ test('only desktop entry pages receive the bridge', async () => {
   try {
     assert.equal(openPage('http://127.0.0.1:9017/worlds/load').page.livelyDesktop, undefined, 'LIVELY_APP_FUNCTION_SCOPES=0 disables the bridge');
   } finally { delete process.env.LIVELY_APP_FUNCTION_SCOPES; }
+});
+
+test('the page a window shows when the installer runs stays without the bridge until the next load', () => {
+  const { page, loaded } = openPage('http://127.0.0.1:9017/worlds/load', { load: false });
+  assert.equal(page.livelyDesktop, undefined);
+  loaded();
+  assert.equal(typeof page.livelyDesktop.debugger.captureFunctionBindings, 'function');
 });
 
 test('bridge functions, promises, results and errors belong to the page realm', async () => {
