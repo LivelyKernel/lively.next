@@ -189,6 +189,23 @@ describe('module loading', () => {
     expect(warnings[0]).includes('class A').and.includes(module1);
   });
 
+  it('keeps the methods of a frozen class native, with one warning, when enabling debugging and evaluating the module', async () => {
+    const source = 'export function f() { return 2; }\nexport class A { m() { return 1; } }\nexport class B { n() { return 3; } }';
+    await resource(module1).write(source);
+    const {A, B} = await S.import(module1), mod = module(S, module1), {m} = A.prototype;
+    Object.freeze(A.prototype);
+    const warnings = [], warn = console.warn, intercepted = func => !!func[Symbol.for('lively-debug-interception')];
+    console.warn = (...args) => warnings.push(args.join(' '));
+    try {
+      await mod.setDebuggingEnabled(true);
+      expect([mod.debuggingEnabled, intercepted(S.get(module1).f), intercepted(B.prototype.n), A.prototype.m === m, warnings.length])
+        .deep.equals([true, true, true, true, 1]);
+      await mod.changeSource(source + '\n// evaluated again', {doSave: false});
+    } finally { console.warn = warn; }
+    expect([new A().m(), intercepted(B.prototype.n), warnings.length]).deep.equals([1, true, 2]);
+    expect(warnings[0]).includes('class A').and.includes('interception: m');
+  });
+
   it('enables debugging of anonymous classes and records their methods at their source locations', async () => {
     const intercepted = func => !!func?.[Symbol.for('lively-debug-interception')];
     const location = func => { const { moduleSource, start, end } = func[Symbol.for('lively-object-meta')]; return moduleSource.slice(start, end); };

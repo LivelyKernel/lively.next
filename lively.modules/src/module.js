@@ -741,7 +741,7 @@ class ModuleInterface {
     }
     await this.ensureModuleDebugger();
     const source = await this.source();
-    // Every class and function is read before the first one changes, so a failure leaves the module as it was.
+    // Every class and function is read, and its methods checked to be redefinable, before the first one changes.
     const changes = [];
     for (const [name, value] of Object.entries(this.recorder)) {
       if (typeof value !== 'function') continue;
@@ -785,8 +785,9 @@ class ModuleInterface {
 
   /**
    * Reads the methods of `klass` from its declaration in the module source and answers
-   * functions that record each method for debugging. A class whose source cannot be read
-   * runs without debugger interception.
+   * functions that record each method for debugging. A class whose source cannot be read,
+   * and a method whose property cannot be redefined, such as the methods of a frozen
+   * prototype, run without debugger interception.
    */
   debugClassChanges (klass, meta) {
     if (!meta?.moduleSource) return [];
@@ -796,13 +797,14 @@ class ModuleInterface {
       return [];
     }
     const offset = meta.start - 1;
-    const changes = [];
+    const changes = [], fixed = new Set();
     for (const method of classNode.body.body) {
       if (!['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type) || method.computed) continue;
       const holder = method.static ? klass : klass.prototype;
       const key = method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : methodKey(method.key);
       const descriptor = Object.getOwnPropertyDescriptor(holder, key);
       if (!descriptor) continue;
+      if (!descriptor.configurable) { fixed.add(String(key)); continue; }
       const kind = method.kind === 'get' || method.kind === 'set' ? method.kind : 'value';
       const func = descriptor[kind];
       if (typeof func !== 'function') continue;
@@ -826,6 +828,10 @@ class ModuleInterface {
         current[kind] = this.recordDebugClosure(func, cells, offset + method.start, offset + method.end, source, String(key));
         Object.defineProperty(holder, key, current);
       });
+    }
+    if (fixed.size) {
+      console.warn(`[lively.modules] Methods of the class ${klass.name} in ${this.id} that cannot be redefined run ` +
+        `without debugger interception: ${[...fixed].join(', ')}`);
     }
     return changes;
   }
