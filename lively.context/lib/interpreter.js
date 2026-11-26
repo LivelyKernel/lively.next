@@ -497,8 +497,8 @@ export class Interpreter {
           e.shiftFrame(frame);
         }
       }
-      // Any value can be thrown, also null and undefined.
-      if (!frame.isResuming() && e?.error && e.error.toString() != 'Break') {
+      // Any value can be thrown, also null and undefined, and objects with an error property.
+      if (!frame.isResuming() && e?.isUnwindException && e.error && e.error.toString() != 'Break') {
         frame.setPC(node);
         e.shiftFrame(frame);
       }

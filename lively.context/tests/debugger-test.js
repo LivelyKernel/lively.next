@@ -625,6 +625,10 @@ const semantics = {
     ' finally { out.push("finally " + i); } } catch {} } return [out, count, n, calls, decodes];',
   'thrown null and undefined, which catch clauses receive as they are': 'const out = []; try { throw null; } catch (e) { out.push(e === null); }' +
     ' try { throw undefined; } catch (e) { out.push(e === undefined); } return out;',
+  'thrown objects with an error property, which catch clauses receive as they are': 'const out = [];' +
+    ' try { throw {error: "x"}; } catch (e) { out.push(e.error); } function fail() { throw {error: "y"}; }' +
+    ' try { fail(); } catch (e) { out.push(e.error); } try { [1].forEach(() => { throw {error: "z"}; }); } catch (e) { out.push(e.error); }' +
+    ' return out;',
   'computed member keys, which convert once for each access': 'let n = 0; const k = {toString() { n++; return "a"; }}, o = {a: 1};' +
     ' const v = o[k]; o[k] = 2; return [v, o.a, n];',
   'proxies, whose traps run for reads and assignments of native accessors and for calls': 'const seen = [];' +
