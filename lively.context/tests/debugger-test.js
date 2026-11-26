@@ -288,6 +288,9 @@ const scenarios = [
   'resume', {is: [0, 2, 'outer']}],
   ['steps into a switch whose cases declare let bindings', {pick: fn('function pick(value) { switch (value) { case 1: let doubled = value * 2;' +
     ' return doubled; } }')}, 'debugger; return pick(1);', 'stepOver', 'stepInto', {fn: 'pick'}, 'resume', {is: 2}],
+  ['resumes labeled loops and blocks after a suspension before them', {}, 'let n = 0; debugger; outer: for (let i = 0; i < 3; i++) {' +
+    ' for (let j = 0; j < 3; j++) { if (j === 1) continue outer; if (i === 2) break outer; n++; } } block: { n += 10; break block; }' +
+    ' return n;', 'resume', {is: 12}],
   ['preserves template literals before and after suspension', {},
     'const before = `before ${2 + 1}`; debugger; return `${before}: after ${4}`;',
     {lookup: {before: 'before 3'}}, 'resume', {is: 'before 3: after 4'}],

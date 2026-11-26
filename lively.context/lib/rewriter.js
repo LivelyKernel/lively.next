@@ -1842,6 +1842,15 @@ export class RewriteVisitor extends BaseVisitor {
       };
   }
 
+  visitLabeledStatement(n, rewriter) {
+      // A label is no variable reference; the interpreter keeps using the original node.
+      return {
+          start: n.start, end: n.end, type: 'LabeledStatement',
+          label: {...n.label}, body: this.accept(n.body, rewriter),
+          astIndex: n.astIndex
+      };
+  }
+
   visitBreakStatement(n, rewriter) {
       // label is a node of type Identifier
       return {
