@@ -36,6 +36,7 @@ export {
 }
 
 const runtimeRootKey = Symbol('runtime AST root');
+const functionExpressionTypes = ['FunctionExpression', 'ArrowFunctionExpression'];
 const iteratorFrameVisitor = {ForOfStatement(_node, state) { state.found = true; }};
 const iteratorFrameWalker = walk.make({Function() {}}, custom.visitors.stopAtFunctions);
 
@@ -538,9 +539,7 @@ export class Rewriter {
       node.registryId = this.registerAST(node);
       var rewriteVisitor = this.createVisitor(node.registryId),
           rewritten = rewriteVisitor.accept(node, this);
-      // FIXME!
-      rewritten = rewritten.expression.right.arguments[3];
-      return rewritten;
+      return rewritten.right.arguments[3];
   }
 
   rewriteFunctionDeclaration(node, originalRegistryIndex) {
@@ -1450,6 +1449,12 @@ export class RewriteVisitor extends BaseVisitor {
       this.registryIndex = registryIndex;
   }
 
+  /** Rewrite `node`; a function expression stays an expression wherever it occurs. */
+  accept(node, rewriter) {
+      const result = super.accept(node, rewriter);
+      return result.type === 'ExpressionStatement' && functionExpressionTypes.includes(node.type) ? result.expression : result;
+  }
+
   visitSpreadElement(n, rewriter) {
       const value = this.accept(n.argument, rewriter);
       return {...n, argument: value.type === 'ExpressionStatement' ? value.expression : value};
@@ -2038,9 +2043,7 @@ export class RewriteVisitor extends BaseVisitor {
           value = rewriter.newNode('AssignmentExpression', {
               left: this.accept(decl.id, rewriter),
               operator: '=',
-              right: (decl.init && decl.init.type == 'FunctionExpression') ?
-                  value.expression : // unwrap
-                  value,
+              right: value,
               astIndex: decl.astIndex
           });
           return rewriter.storeComputationResult(value, start, end, decl.astIndex, true);
@@ -2072,7 +2075,7 @@ export class RewriteVisitor extends BaseVisitor {
               var value = this.accept(prop.value, rewriter);
               if (prop.kind != 'init') { // set or get
                   // function cannot be replace by a closure directly
-                  value = value.expression.right.arguments[3]; // unwrap
+                  value = value.right.arguments[3]; // unwrap
               }
               var key = prop.key.type == 'Identifier' && !prop.computed ?
                   { // original identifier rule

@@ -552,3 +552,31 @@ describe('suspended computations', function () {
     expect(await second.resume()).equals(10);
   });
 });
+
+/** The JSON of the value that `task` returns, or the name of the error it throws, `async` awaiting the result. */
+async function outcomeOf (task) {
+  try {
+    let value = task();
+    if (value?.isContinuation === false) value = value.returnValue;
+    for (let resumes = 0; value?.isContinuation && !value.exception && resumes < 10; resumes++) value = await value.resume();
+    if (value?.isContinuation) return value.exception ? 'throws ' + value.exception.name : 'suspended';
+    return JSON.stringify(value === undefined ? '<undefined>' : value);
+  } catch (error) { return 'throws ' + error.name + ': ' + error.message; }
+}
+
+/** Function bodies whose result is the same natively, rewritten, interpreted (a for-of makes the frame interpreted) and resumed. */
+const semantics = {
+  'operators applied to function expressions': 'return [typeof function () {}, typeof (() => 1), typeof (async () => 1),' +
+    ' void (() => 1), !(() => 1), (() => 1) ? 2 : 3, (0, () => 4)(), (function () { return 5; }) instanceof Function];'
+};
+
+describe('native semantics of rewritten, interpreted and resumed frames', function () {
+  for (const [title, body] of Object.entries(semantics)) {
+    it(title, async () => {
+      const source = prefix => 'function task() { ' + prefix + body + ' }';
+      const native = await outcomeOf(() => fn(source(''))());
+      const modes = {rewritten: '', interpreted: 'for (const _ of [0]) {} ', resumed: 'debugger; '};
+      for (const [mode, prefix] of Object.entries(modes)) expect(await outcomeOf(() => run(fn(source(prefix)))), mode).equals(native);
+    });
+  }
+});
