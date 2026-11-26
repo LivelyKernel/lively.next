@@ -607,6 +607,10 @@ const semantics = {
     ' const old = o.n--; return [o.n, o[1], String(o.big), a, counter.down(), counter.count, old];',
   'the source of closures, as written': 'const f = v => v * 2, g = function named(x) { return x + 1; };' +
     ' const h = items => { for (const item of items) return item; }; return [String(f), `${g}`, g.toString(), String(h)];',
+  'the source of methods and accessors of object literals, which starts at their key': 'const k = "c";' +
+    ' const o = {m(a) { return a; }, *g() {}, get x() { return 1; }, set x(v) {}, async am() {}, [k]() { return 2; }};' +
+    ' const d = Object.getOwnPropertyDescriptor(o, "x"); return [String(o.m), String(o.g), String(d.get), String(d.set), String(o.am),' +
+    ' String(o.c)];',
   'names, lengths, prototypes and constructors of functions': 'const f = function () {}, g = () => {}; let h; h = function () {};' +
     ' let l = null; l ??= () => {}; const o = {}; o.m = () => {}; const k = (cb = () => {}) => cb.name; const [d = () => {}] = [];' +
     ' const {e = () => {}} = {}; function P(x) { this.x = x; } const p = new P(1); function Q() { this.q = 1; return 2; }' +

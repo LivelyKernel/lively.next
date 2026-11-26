@@ -1844,7 +1844,7 @@ export class Function {
   }
 
   getSource() {
-    var source = this.node.type === 'ArrowFunctionExpression' && this.getAst().source || this.source || this.getAst().source;
+    var source = this.node.methodSource || this.node.type === 'ArrowFunctionExpression' && this.getAst().source || this.source || this.getAst().source;
     if (source) return source;
 
     var ast = this.getAst();

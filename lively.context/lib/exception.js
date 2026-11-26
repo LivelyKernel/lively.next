@@ -450,6 +450,9 @@ export function __lvConstruct(func, args, text) {
 
 Object.assign(Global, { __lvCall, __lvMethod, __lvConstruct });
 
+/** The source of the function `ast` as written: that of a method or accessor starts at its property (see inferFunctionNames). */
+export function writtenSource(ast) { return ast.methodSource || ast.source || escodegen.generate(ast); }
+
 const writtenSources = debuggerState.writtenSources ||= new WeakMap();
 /**
  * The toString method that a proxy of the debugger reports for `target`: a closure that rewritten code created
@@ -459,7 +462,7 @@ export function writtenToString(target) {
   const ast = nativeFrameClosure(target)?.ast || (Object.prototype.hasOwnProperty.call(target, '_cachedAst') ? target._cachedAst : undefined);
   if (!ast) return target.toString.bind(target);
   let toString = writtenSources.get(ast);
-  if (!toString) writtenSources.set(ast, toString = function toString() { return ast.source || escodegen.generate(ast); });
+  if (!toString) writtenSources.set(ast, toString = function toString() { return writtenSource(ast); });
   return toString;
 }
 
@@ -577,7 +580,7 @@ export function __lvNativeClosure(namespace, idx, parentFrameState, f, lexical) 
   if (ast?.inferredName && !f.name) Object.defineProperty(f, 'name', {value: ast.inferredName, configurable: true});
   Object.defineProperties(f, {
     [nativeClosureKey]: {value: {ast, frameState: parentFrameState}, configurable: true},
-    [Symbol.for('lively-debug-function-source')]: {value: ast.source || escodegen.generate(ast), configurable: true}
+    [Symbol.for('lively-debug-function-source')]: {value: writtenSource(ast), configurable: true}
   });
   const module = registerFrameClosure(f, namespace, ast, parentFrameState, lexical);
   return module ? module.System.get('@lively-env').moduleDebugger.wrapFunction(f, module) : adoptConstructor(f, new Proxy(f, nativeClosures));
