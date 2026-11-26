@@ -361,3 +361,8 @@ export function totalOf (items, pause) {
   for (const item of items) { const price = priceOf(item, pause); total += price instanceof Promise ? 100 : price; }
   return total;
 }
+/** Closures whose source lively.bindings keeps as the converter of a connection. */
+export function converters () {
+  const factor = 2;
+  return [value => value * 2, function named (value) { return value + factor; }, values => { for (const value of values) return value; }];
+}

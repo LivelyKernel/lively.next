@@ -604,6 +604,8 @@ const semantics = {
   'decrements of members, also of this, of array lengths, of computed keys and of BigInts': 'const o = {n: 5, 1: 5, big: 3n};' +
     ' o.n--; --o.n; o[1]--; o.big--; const a = [1, 2, 3]; a.length--; const counter = {count: 4, down() { this.count--; return --this.count; }};' +
     ' const old = o.n--; return [o.n, o[1], String(o.big), a, counter.down(), counter.count, old];',
+  'the source of closures, as written': 'const f = v => v * 2, g = function named(x) { return x + 1; };' +
+    ' const h = items => { for (const item of items) return item; }; return [String(f), `${g}`, g.toString(), String(h)];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +

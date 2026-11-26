@@ -361,9 +361,22 @@ export function __lvConstruct(func, args, text) {
 
 Object.assign(Global, { __lvCall, __lvMethod, __lvConstruct });
 
+const writtenSources = debuggerState.writtenSources ||= new WeakMap();
+/**
+ * The toString method that a proxy of the debugger reports for `target`: a closure that rewritten code created
+ * returns the source of its function as written, rather than the code that runs; another function its own toString.
+ */
+export function writtenToString(target) {
+  const ast = nativeFrameClosure(target)?.ast || (Object.prototype.hasOwnProperty.call(target, '_cachedAst') ? target._cachedAst : undefined);
+  if (!ast) return target.toString.bind(target);
+  let toString = writtenSources.get(ast);
+  if (!toString) writtenSources.set(ast, toString = function toString() { return ast.source || escodegen.generate(ast); });
+  return toString;
+}
+
 const boundaryProxy = Symbol('native boundary');
 const nativeBoundaries = {
-  get(target, key, receiver) { return key === 'toString' ? target.toString.bind(target) : Reflect.get(target, key, receiver); },
+  get(target, key, receiver) { return key === 'toString' ? writtenToString(target) : Reflect.get(target, key, receiver); },
   apply(target, receiver, args) {
     return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), !!target._cachedAst?.async && !target._cachedAst.generator,
       isImplicitConversion(target[boundaryProxy]));
@@ -459,7 +472,7 @@ export function __lvNativeClosure(namespace, idx, parentFrameState, f, lexical) 
 
 /** A native frame closure reports its source and is the native caller of the functions it calls. */
 const nativeClosures = {
-  get(target, key, receiver) { return key === 'toString' ? () => runtimeFunctionSource(target) : Reflect.get(target, key, receiver); },
+  get(target, key, receiver) { return key === 'toString' ? writtenToString(target) : Reflect.get(target, key, receiver); },
   apply(target, receiver, args) { return withNativeCaller(target, () => Reflect.apply(target, receiver, args)); },
   construct(target, args, newTarget) { return withNativeCaller(target, () => Reflect.construct(target, args, newTarget)); }
 };

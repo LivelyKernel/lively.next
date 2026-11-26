@@ -3,6 +3,7 @@ import { expect } from 'mocha-es6';
 import { resource } from 'lively.resources';
 import { installModuleDebugger } from '../lib/module-debugger.js';
 import { run } from '../lib/stackReification.js';
+import { Closure } from 'lively.lang';
 
 const nativeMethods = Object.fromEntries(['sort', 'filter', 'forEach', 'some', 'every', 'map', 'reduce', 'reduceRight']
   .map(name => [name, Array.prototype[name]]));
@@ -204,6 +205,12 @@ describe('intercepted module semantics', function () {
     const pending = fixture.iterationShapes(true);
     await finish(await nextStop());
     expect(await pending).deep.equals(control.iterationShapes(false));
+  });
+
+  it('reports the source of closures that intercepted functions create, from which lively.bindings recreates them', () => {
+    const recreate = func => Closure.fromSource(String(func), {factor: 2}).recreateFunc();
+    const results = module => module.converters().map(recreate).map((func, i) => func(i === 2 ? [7] : 3));
+    expect([fixture.converters().map(String)[0], results(fixture)]).deep.equals(['value => value * 2', results(control)]);
   });
 
   it('captures a stop below a function with a for…of loop that runs natively at the boundary of that function', async () => {

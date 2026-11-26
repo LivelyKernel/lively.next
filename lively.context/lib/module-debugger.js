@@ -1,6 +1,6 @@
 import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, isImplicitConversion } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, isImplicitConversion, writtenToString } from './exception.js';
 
 // A native caller is the boundary of a captured computation: outside a computation, or inside one
 // when the caller is an uninstrumented function that instrumented code called. If it suspends,
@@ -110,7 +110,7 @@ export function installModuleDebugger (System, { open } = {}) {
       const proxy = markInstrumented(new Proxy(func, {
         get (target, key, receiver) {
           if (key === Symbol.for('lively-debug-interception')) return true;
-          if (key === 'toString') return target.toString.bind(target);
+          if (key === 'toString') return writtenToString(target);
           if (key === Symbol.for('lively-debug-async')) return !preparing && module.debuggingEnabled && isAsync(prepare());
           if (!preparing && module.debuggingEnabled && ['livelyDebuggingEnabled', '_cachedAst', '_cachedScopeObject'].includes(key)) return prepare()[key];
           return Reflect.get(target, key, receiver);
