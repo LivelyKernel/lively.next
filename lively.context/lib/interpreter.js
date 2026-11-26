@@ -304,7 +304,11 @@ export class Interpreter {
 
   functionHasDebugger(func) {
     if (typeof func !== 'function' || !/\bdebugger\s*;/.test(func.toString())) return false;
-    return containsSyntax(removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func))), ['DebuggerStatement']);
+    let ast;
+    // A function whose source lively.ast cannot read runs natively.
+    try { ast = parseFunction(runtimeFunctionSource(func)); }
+    catch (error) { if (error instanceof SyntaxError) return false; throw error; }
+    return containsSyntax(removeRuntimeClosureAnnotations(ast), ['DebuggerStatement']);
   }
 
   newObject(func) {

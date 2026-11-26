@@ -693,6 +693,16 @@ describe('native semantics of rewritten, interpreted and resumed frames', functi
       .equals(JSON.stringify([true, 'text', '1,2,3']));
   });
 
+  it('compiles a module function whose module source the parser cannot read, such as JSX, from its compiled source', async () => {
+    const view = fn('function view(pause) { if (pause) debugger; return 1; }'), moduleSource = 'function view(pause) { if (pause) debugger; return <div/>; }';
+    Object.defineProperties(view, {[Symbol.for('lively-debug-bindings')]: {value: {}},
+      [Symbol.for('lively-object-meta')]: {value: {moduleSource, start: 0, end: moduleSource.length}}});
+    const task = pause => fn('function task() { for (const _ of [0]) {} return view(' + pause + ') + 1; }');
+    expect(await outcomeOf(() => run(task(false), null, [], {view}))).equals('2');
+    const stopped = run(task(true), null, [], {view});
+    expect([stopped.frames().map(frame => frame.func.name()), stopped.resume()]).deep.equals([['view', 'task'], 2]);
+  });
+
   it('runs a function with class syntax that a resumed frame calls natively', async () => {
     const helper = fn('function helper() { class Local { value() { return 2; } } debugger; return new Local().value(); }');
     expect(await outcomeOf(() => run(fn('function task() { debugger; return helper() + 1; }'), null, [], {helper}))).equals('3');

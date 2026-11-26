@@ -33,11 +33,21 @@ export function withDebugModule(module, invoke) {
   try { return invoke(); } finally { debuggerState.executingDebugModule = previous; }
 }
 
+const readableSources = debuggerState.readableSources ||= new WeakMap();
+/**
+ * The source of `func` that the debugger compiles: its source in its module, or its compiled source when the
+ * module source is syntax that lively.ast does not read, such as JSX.
+ */
 export function runtimeFunctionSource(func) {
   if (func[Symbol.for('lively-debug-function-source')]) return func[Symbol.for('lively-debug-function-source')];
   const meta = func[Symbol.for('lively-object-meta')];
-  return func[Symbol.for('lively-debug-bindings')] && meta
-    ? meta.moduleSource.slice(meta.start, meta.end) : func.toString();
+  if (!func[Symbol.for('lively-debug-bindings')] || !meta) return func.toString();
+  const source = meta.moduleSource.slice(meta.start, meta.end);
+  if (!readableSources.has(meta)) {
+    try { parseFunction(source); readableSources.set(meta, true); }
+    catch (error) { if (!(error instanceof SyntaxError)) throw error; readableSources.set(meta, false); }
+  }
+  return readableSources.get(meta) ? source : func.toString();
 }
 
 export function removeRuntimeClosureAnnotations(ast) {
