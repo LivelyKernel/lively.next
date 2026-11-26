@@ -900,10 +900,12 @@ export class Continuation {
           const path = pcPath.slice(0, length).join('/');
           return blockBindings(oldNodes.get(path), oldAst) === blockBindings(newNodes.get(path), newAst);
       });
-      if (!pc || !newStatement || !prefixUnchanged || !bindingsUnchanged ||
+      if (!pc || !newStatement || !prefixUnchanged ||
           oldAst.params.map(p => escodegen.generate(p)).join() !== newAst.params.map(p => escodegen.generate(p)).join()) {
           throw new DebuggerActionError('Executed code or arguments changed. Restart Frame to apply this edit.');
       }
+      if (!bindingsUnchanged) throw new DebuggerActionError('The let, const or function declarations of a block around the' +
+          ' current statement changed; the block declared them when it was entered. Restart Frame to apply this edit.');
       const computed = {}, indices = new Map();
       for (const [path, oldNode] of oldNodes) {
           const newNode = newNodes.get(path);
