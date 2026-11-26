@@ -695,6 +695,13 @@ const semantics = {
     ' const {x: [p1, p2]} = proxy; const it = {[Symbol.iterator]() { return {i: 0, next() { log.push("next"); return {done: this.i > 2,' +
     ' value: this.i++}; }, return() { log.push("return"); return {}; }}; }}; const [[i1, i2]] = [it];' +
     ' return [x === arr, y === o, a, b, c, k, self, d, rest, p1, p2, i1, i2, log];',
+  'array patterns in the read-only properties of frozen objects and catch parameters, and the arguments of iterator methods':
+    'const {a: [x]} = Object.freeze({a: [1]}); let y; ({a: [y]} = Object.freeze({a: [2]})); const o = {};' +
+    ' Object.defineProperty(o, "a", {value: [3], enumerable: true}); const {a: [z], ...rest} = o; let c;' +
+    ' try { throw Object.freeze({codes: [4]}); } catch ({codes: [first]}) { c = first; } const log = [];' +
+    ' const it = {[Symbol.iterator]() { return {next(...args) { log.push("next " + args.length); return {done: false, value: 5}; },' +
+    ' return(...args) { log.push("return " + args.length); return {}; }}; }}; const [w] = it, {p: [v]} = {p: it};' +
+    ' return [x, y, z, rest, c, w, v, log];',
   'members of objects without prototype': 'const map = Object.create(null); map.x = 1; map.x += 2; map["y"] = map.x ** 2;' +
     ' let power = 2; power **= 3; return [map.x, map.y, power];',
   'logical assignments, which assign only when their current value requires it': 'let a = null, b = 0, c = 1, calls = 0;' +

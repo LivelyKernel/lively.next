@@ -342,14 +342,14 @@ export function __lvIterable(iterable, shape = []) {
     const iterator = withNativeIteration(() => iterable[Symbol.iterator]()), next = iterator?.next;
     let index = 0;
     return {
-      next: value => {
-        const step = withNativeIteration(() => Reflect.apply(next, iterator, [value])), inner = shape[index++];
+      next: (...args) => {
+        const step = withNativeIteration(() => Reflect.apply(next, iterator, args)), inner = shape[index++];
         if (!inner || step === null || typeof step !== 'object' || step.done) return step;
         return {done: false, value: __lvPatternValue(step.value, inner)};
       },
       get return() {
         const close = iterator.return;
-        return close == null ? close : value => withNativeIteration(() => Reflect.apply(close, iterator, [value]));
+        return close == null ? close : (...args) => withNativeIteration(() => Reflect.apply(close, iterator, args));
       }
     };
   }};
@@ -359,16 +359,26 @@ export function __lvIterable(iterable, shape = []) {
  * The value that a destructuring pattern of rewritten code with array patterns in it takes apart: `shape` is the
  * list of element shapes of an array pattern (see __lvIterable), an object of the shapes of the properties of an
  * object pattern, or 0 for a pattern without array patterns. An object pattern reads the properties of `value`
- * through a proxy that wraps the values of the properties with array patterns.
+ * through a proxy that wraps the values of the properties with array patterns. The proxy reads its keys and
+ * properties from `value`, not from its own target: a proxy whose target is `value` cannot report another value
+ * for a read-only property that `value` cannot reconfigure, such as a property of a frozen object.
  */
 export function __lvPatternValue(value, shape) {
   if (Array.isArray(shape)) return __lvIterable(value, shape);
   if (!shape || value === null || typeof value !== 'object' && typeof value !== 'function') return value;
-  return new Proxy(value, {get(target, key) {
-    if (key === destructured) return target;
-    const property = Reflect.get(target, key);
-    return Object.prototype.hasOwnProperty.call(shape, key) ? __lvPatternValue(property, shape[key]) : property;
-  }});
+  return new Proxy(Object.create(null), {
+    get(target, key) {
+      if (key === destructured) return value;
+      const property = Reflect.get(value, key);
+      return Object.prototype.hasOwnProperty.call(shape, key) ? __lvPatternValue(property, shape[key]) : property;
+    },
+    // A rest element copies the own enumerable properties of `value`.
+    ownKeys: () => Reflect.ownKeys(value),
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+      return descriptor && {...descriptor, configurable: true};
+    }
+  });
 }
 
 /** The value of a destructuring assignment of rewritten code, whose right side `value` __lvPatternValue returned: the value it wrapped. */
