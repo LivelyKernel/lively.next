@@ -2160,17 +2160,19 @@ export class RewriteVisitor extends BaseVisitor {
     const result = this.visitFunctionExpression(n, rewriter);
     const wrapped = result.expression.right;
     const func = wrapped.arguments[3];
+    // The generated try statement follows the directives of the body (see functionBody).
+    const guard = func.body.body?.at(-1);
     if (!n.iteratorFrame && !n.nativeClosure) {
       func.type = 'ArrowFunctionExpression';
       func.expression = false;
       delete func.id;
-      const call = func.body.body[0].handler.body.body[1].expression;
+      const call = guard.handler.body.body[1].expression;
       call.arguments[1] = rewriter.newNode('ArrayExpression', {elements: query.helpers.declIds(n.params)});
     }
     const captures = lexicalCaptures(n);
     if (captures.arguments && !n.iteratorFrame && !n.nativeClosure) {
-        const scopeName = func.body.body[0].block.body[0].declarations[4].id.name;
-        func.body.body[0].block.body.splice(2, 0, ...parse(scopeName + '.arguments = typeof arguments === "undefined" ? undefined : arguments;').body);
+        const scopeName = guard.block.body[0].declarations[4].id.name;
+        guard.block.body.splice(2, 0, ...parse(scopeName + '.arguments = typeof arguments === "undefined" ? undefined : arguments;').body);
     }
     const properties = [];
     if (captures.this) properties.push('this: this');

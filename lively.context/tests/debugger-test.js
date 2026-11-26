@@ -674,6 +674,9 @@ const semantics = {
     ' return [a, arguments[0]]; } const sloppy = function () { return T(this); }; const outcome = [g(), g.call(5), g.call(null), h(),' +
     ' h.call(1), undeclared(), typeof globalThis.undeclaredStrictName, frozen(), args(1), defaults(1), sloppy(), sloppy.call(5)];' +
     ' delete globalThis.undeclaredStrictName; return outcome;',
+  'arrow functions with a directive prologue, also with a stop': 'const strict = () => { "use strict"; return typeof this; };' +
+    ' const other = x => { "ngInject"; "use strict"; return x * 2; }; const stops = () => { "use strict"; debugger; return 3; };' +
+    ' const args = function () { return (() => { "use strict"; return arguments.length; })(); }; return [strict(), other(2), stops(), args(1, 2)];',
   'closures in parameter default values, which share the parameters with the body, also at a stop':
     'function f(a, g = () => a) { a = 2; return g(); } function inc(a, step = () => a++) { step(); return a; }' +
     ' const arrow = (a, g = () => a) => { a = 5; return g(); }; function pattern({a}, g = () => a, set = v => { a = v; }) { set(7);' +
