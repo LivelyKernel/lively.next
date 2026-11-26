@@ -44,6 +44,15 @@ describe('expression serializer format', () => {
       }
     });
 
+    it('keeps colons in the paths of jspm module ids', () => {
+      for (const moduleId of ['esm://ga.jspm.io/npm:demo@1.0.0/index.js', 'esm://run/npm:lodash@4.17.21/lodash.js',
+        'https://ga.jspm.io/npm:lit@2.0.0/index.js', 'npm:demo@1.0.0/index.js']) {
+        const expression = {__expr__: 'foo() ? {a: 1} : 2', bindings: {[moduleId]: ['foo'], 'package/helper.js': ['helper']}};
+        expect(sut.exprStringDecode(sut.exprStringEncode(expression)), moduleId).deep.equals(expression);
+        expect(sut.requiredModulesOf__expr__(sut.exprStringEncode(expression))).deep.equals(['package/helper.js', moduleId]);
+      }
+    });
+
     it('just epxression', () =>
       expect(sut.exprStringDecode('_prefix:foo()'))
         .deep.equals({ __expr__: 'foo()', bindings: null }));

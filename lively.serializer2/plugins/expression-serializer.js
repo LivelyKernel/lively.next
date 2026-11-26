@@ -9,6 +9,12 @@ const __eval__ = Closure.fromSource(`function __eval__(__source__, __boundValues
   return eval(__source__); 
 }`).getFunc();
 
+// The scheme, authority and drive of a module id, whose colons are kept when encoding.
+const moduleIdPrefix = /^(?:local:\/\/|[a-z][a-z\d+.-]*:\/\/[^/]*\/(?:[a-z]:\/)?|[a-z][a-z\d+.-]*:\/\/)/i;
+// A colon later in a module id, as in jspm's `esm://ga.jspm.io/npm:pkg@1.0.0/index.js`, is encoded
+// so that the first colon after the prefix ends the module id.
+const encodedModuleIdColon = '%3A';
+
 export default class ExpressionSerializer {
   constructor (opts) {
     const { prefix } = {
@@ -48,9 +54,9 @@ export default class ExpressionSerializer {
       hasBindings = true;
       const importedVars = rest.slice(1, idx);
       rest = rest.slice(idx + 2); // skip }:
-      const uriPrefix = /^(?:local:\/\/|[a-z][a-z\d+.-]*:\/\/[^/]*\/(?:[a-z]:\/)?|[a-z][a-z\d+.-]*:\/\/)/i.exec(rest);
-      idx = rest.indexOf(':', uriPrefix?.[0].length || 0); // end of module, after its scheme, authority and drive
-      const from = rest.slice(0, idx);
+      const prefixLength = moduleIdPrefix.exec(rest)?.[0].length || 0;
+      idx = rest.indexOf(':', prefixLength); // end of module, after its scheme, authority and drive
+      const from = rest.slice(0, prefixLength) + rest.slice(prefixLength, idx).replaceAll(encodedModuleIdColon, ':');
       const imports = importedVars.split(',')
         .filter(ea => Boolean(ea.trim()))
         .map(ea => {
@@ -78,7 +84,9 @@ export default class ExpressionSerializer {
           binding = binding.map(ea =>
             typeof ea === 'string' ? ea : ea.exported + ':' + ea.local).join(',');
         }
-        string = `{${binding}}:${from}:${string}`;
+        const prefixLength = moduleIdPrefix.exec(from)?.[0].length || 0;
+        const encodedFrom = from.slice(0, prefixLength) + from.slice(prefixLength).replaceAll(':', encodedModuleIdColon);
+        string = `{${binding}}:${encodedFrom}:${string}`;
       }
     }
     return this.prefix + string;
