@@ -407,6 +407,25 @@ describe('lively debugger', function () {
     expect([result, completed]).deep.equals([6, [6]]);
   });
 
+  it('abandons the computation when its debugger closes while asking for a saved await result', async () => {
+    const receiver = { calls: 0, later () { this.calls++; return new Promise(() => {}); } }, callbacks = [];
+    const stopped = run(fn('async function task () { debugger; let value = await this.later(); this.calls += 10; return value; }'), null, [], { this: receiver });
+    let pending, answer;
+    try { new Interpreter({ captureErrors: true }).runFromPC(stopped.currentFrame); } catch (error) { pending = Continuation.fromUnwindException(error); }
+    const restored = await debuggerFor(deserialize(serialize(pending)), {
+      onComplete: value => callbacks.push(['complete', value]), onCancel: () => callbacks.push(['cancel'])
+    });
+    const copy = restored.continuation.currentFrame.getThis(), prompt = $world.prompt;
+    $world.prompt = () => new Promise(resolve => { answer = resolve; });
+    try {
+      const proceeding = restored.proceed();
+      await restored.closeDebugger();
+      answer('1');
+      await proceeding;
+    } finally { $world.prompt = prompt; }
+    expect([callbacks, copy.calls], 'the answer after closing runs nothing').deep.equals([[['cancel']], 1]);
+  });
+
   it('keeps the native caller pending when its debugger is closed during Proceed', async () => {
     let resolveAwait, model, completed = false;
     const pending = new Promise(resolve => { resolveAwait = resolve; });
@@ -424,4 +443,32 @@ describe('lively debugger', function () {
       expect(await caller, 'the caller receives the result').equals(42);
     } finally { resolveAwait(42); }
   });
+
+  it('ignores further actions while the resumed computation waits for its await', async () => {
+    let resolveLater;
+    const receiver = { count: 0, later () { return new Promise(resolve => { resolveLater = resolve; }); } };
+    const model = await debuggerFor(run(fn('async function task () { debugger; let value = await this.later(); this.count += value; return this.count; }'), null, [], { this: receiver }));
+    const proceeding = model.proceed();
+    expect(model.continuation.reason, 'the debugger shows the pending await').equals('await');
+    const ignored = [model.proceed(), model.stepOver(), model.runToCursor()];
+    resolveLater(5);
+    expect(await Promise.all(ignored)).deep.equals([false, false, false]);
+    expect([await proceeding, receiver.count]).deep.equals([5, 5]);
+  });
+
+  it('delivers the completion of a running Proceed once when its debugger closed with discarded drafts', () => withModule('closing.js',
+    'export class Task { async run(later) { debugger; return (await later) + 1; } }',
+    async ({ Task }) => {
+      let resolveLater;
+      const later = new Promise(resolve => { resolveLater = resolve; }), callbacks = [];
+      const model = await debuggerFor(run(Task.prototype.run, null, [later], { this: new Task() }), {
+        onComplete: value => callbacks.push(['complete', value]), onCancel: () => callbacks.push(['cancel'])
+      });
+      model.ui.sourcePane.textString += '\n// unsaved draft';
+      const proceeding = model.proceed();
+      expect(await answering('confirm', true, () => model.closeDebugger())).deep.equals(['Discard unsaved debugger module changes?']);
+      resolveLater(41);
+      expect(await proceeding).equals(42);
+      expect([callbacks, model.hasUnsavedChanges()]).deep.equals([[['complete', 42]], false]);
+    }, mod => mod.setDebuggingEnabled(false)));
 });

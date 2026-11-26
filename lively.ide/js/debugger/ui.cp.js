@@ -318,32 +318,27 @@ export class LivelyDebuggerModel extends ViewModel {
 
   async proceed () {
     const { continuation } = this;
-    try {
-      if (continuation.reason === 'await' && !continuation.error?.promise) {
-        // A restored world holds the await without its operation.
-        const source = await this.view.world().prompt('This await was saved before its operation completed. Supply the awaited result:', { input: 'undefined' });
-        if (source == null) return;
+    if (!this.mayAct()) return false;
+    if (continuation.reason === 'await' && !continuation.error?.promise) {
+      // A restored world holds the await without its operation.
+      const source = await this.view.world().prompt('This await was saved before its operation completed. Supply the awaited result:', { input: 'undefined' });
+      // The answer applies only to the computation that the open debugger still shows.
+      if (source == null || this.continuation !== continuation || !this.mayAct()) return;
+      try {
         continuation.supplyAwaitResult(await evaluateInDebuggerScopes(source, this.evaluationScopes()));
-      }
-      this.observeSuspension(continuation);
-      this.isProceeding = true;
-      const result = await continuation.resume();
+      } catch (err) { return this.actionFailed('Proceed', err); }
+    }
+    this.observeSuspension(continuation);
+    return this.runAction('', () => Promise.resolve(continuation.resume()).then(result => {
       signal(this.view, 'debuggerProceed', continuation);
-      if (result?.isContinuation && this.cancelAfterProceed) {
-        this.onCancel?.();
-        this.continuation = null;
-        return result;
-      }
-      return this.showResult('', result);
-    } catch (err) {
-      if (this.cancelAfterProceed) this.onCancel?.();
-      return this.actionFailed('Proceed', err);
-    } finally { this.isProceeding = this.cancelAfterProceed = false; }
+      return result;
+    }), 'Proceed');
   }
 
   retry () { return this.proceed(); }
 
   async returnFromFrame () {
+    if (!this.mayAct()) return false;
     const source = await this.view.world().prompt('Return this value from the selected frame:', { input: 'undefined' });
     if (source == null) return;
     const value = () => evaluateInDebuggerScopes(source, this.evaluationScopes());
@@ -370,17 +365,36 @@ export class LivelyDebuggerModel extends ViewModel {
     });
   }
 
-  /** Run a debugger action; a synchronous failure returns false at once, a completion closes the debugger. */
+  /** Whether a debugger action may start: the debugger holds a suspended computation that does not run. */
+  mayAct () {
+    if (this.isRunning) this.view.setStatusMessage('The computation is running. Wait until it stops or completes.');
+    return !this.isRunning && !!this.continuation;
+  }
+
+  /**
+   * Run a debugger action; a synchronous failure returns false at once, a completion closes the
+   * debugger. While the computation that the action resumed runs, other actions are ignored.
+   */
   runAction (label, action, actionName = label) {
-    try {
-      const result = action();
-      return result?.then
-        ? result.then(result => this.showResult(label, result), err => this.actionFailed(actionName, err))
-        : this.showResult(label, result);
-    } catch (err) { return this.actionFailed(actionName, err); }
+    if (!this.mayAct()) return false;
+    let result;
+    try { result = action(); } catch (err) { return this.actionFailed(actionName, err); }
+    if (!result?.then) return this.showResult(label, result);
+    this.isRunning = true;
+    return result.then(result => this.showResult(label, result)).catch(err => {
+      if (this.closedWhileRunning) this.onCancel?.();
+      return this.actionFailed(actionName, err);
+    }).finally(() => { this.isRunning = this.closedWhileRunning = false; });
   }
 
   async showResult (label, result) {
+    if (this.closedWhileRunning) {
+      // The debugger closed while the computation ran: it delivers a completion and cancels a new stop.
+      if (result?.isContinuation) this.onCancel?.();
+      else this.onComplete?.(result);
+      this.continuation = null;
+      return result;
+    }
     if (result?.isContinuation) {
       this.observeSuspension(result);
       this.continuation = result;
@@ -400,15 +414,21 @@ export class LivelyDebuggerModel extends ViewModel {
     return false;
   }
 
-  /** Show the computation while a resumed `await` is pending. */
+  /** Show the computation while a resumed `await` is pending, unless the debugger closed. */
   observeSuspension (continuation) {
-    if (continuation?.currentFrame) continuation.onSuspend = pending => { this.continuation = pending; this.refreshFromContinuation(); };
+    if (!continuation?.currentFrame) return;
+    continuation.onSuspend = pending => {
+      if (this.closedWhileRunning) return;
+      this.continuation = pending;
+      this.refreshFromContinuation();
+    };
   }
 
   async onWindowClose () {
     if (this.hasUnsavedChanges() && !await this.view.world().confirm('Discard unsaved debugger module changes?', { requester: this.view })) return false;
-    // A running Proceed delivers its completion; a new stop cancels the computation.
-    if (this.isProceeding) this.cancelAfterProceed = true;
+    this.sourceBuffers.clear();
+    // A running computation still delivers its completion; a new stop or a failure cancels it.
+    if (this.isRunning) this.closedWhileRunning = true;
     else if (this.continuation) this.onCancel?.();
     this.continuation = null;
   }

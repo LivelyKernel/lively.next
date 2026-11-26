@@ -36,8 +36,9 @@ the original module source and a workspace, while the world keeps running.
 A native, uninstrumented caller is the boundary of a captured computation. A call that
 completes keeps its synchronous result; a call that stops returns a promise of the result the
 debugger eventually completes with. Closing the debugger abandons the computation and resolves
-that promise to `undefined`; closed during a running Proceed, the debugger still delivers a
-completion and cancels only a new stop.
+that promise to `undefined`. While an action runs the computation, e.g. a Proceed waiting for an
+`await`, the debugger ignores other actions; closed meanwhile, it still delivers a completion and
+cancels only a new stop.
 
 ### Retained runtime closures
 
