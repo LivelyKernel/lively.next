@@ -5,6 +5,10 @@
 // endpoint. It uses no Debugger domain, breakpoint, exception pause, call-frame
 // handle, or native continuation. LIVELY_APP_FUNCTION_SCOPES=0 disables the
 // page bridge.
+//
+// Strict mode hides the functions and receivers of this module's frames from the
+// call sites a page's Error.prepareStackTrace receives for page code they call.
+'use strict';
 const fs = require('node:fs');
 const { fileURLToPath } = require('node:url');
 const { randomUUID } = require('node:crypto');
@@ -220,6 +224,10 @@ function trustedFunctionScopePage (page, bootstrap) {
   } catch (_) { return false; }
 }
 
+// The page functions installFunctionScopeReader creates. They are the only page
+// functions that retain Node functions, so the reader never reads their scopes.
+const bridges = new WeakSet();
+
 /**
  * Install `livelyDesktop.debugger.captureFunctionBindings` on every trusted page
  * the NW.js window `win` loads after this call, and remove it from untrusted ones.
@@ -235,9 +243,11 @@ function installFunctionScopeReader (win, bootstrap) {
     }
     const desktop = page.livelyDesktop || (page.livelyDesktop = new page.Object());
     const debuggerBridge = desktop.debugger || (desktop.debugger = new page.Object());
-    // Keep the backend functions in a closure: functions, promises, errors and
-    // the binding container exposed to the page must belong to its own realm.
-    debuggerBridge.captureFunctionBindings = page.Function('capture', 'trusted', `
+    // Functions, promises, errors and the binding container exposed to the page
+    // belong to its own realm, and the backend functions stay in the bridge's
+    // closure. win.eval compiles the bridge in the page realm without running
+    // page code, which may have replaced the page's Function constructor.
+    const bridge = win.eval(null, `(function (capture, trusted) {
       return async function captureFunctionBindings(func, names) {
         try {
           if (!trusted()) throw new Error('Function scopes require a trusted desktop page');
@@ -249,8 +259,12 @@ function installFunctionScopeReader (win, bootstrap) {
           return result;
         } catch (error) { throw new Error(String(error.message || error)); }
       };
-    `)((func, names) => captureRendererFunctionBindings(page, func, names),
-      () => win.window === page && trustedFunctionScopePage(page, bootstrap));
+    })`)((func, names) => {
+      if (bridges.has(func)) throw new Error('The scopes of the desktop bridge are not readable');
+      return captureRendererFunctionBindings(page, func, names);
+    }, () => win.window === page && trustedFunctionScopePage(page, bootstrap));
+    bridges.add(bridge);
+    debuggerBridge.captureFunctionBindings = bridge;
   });
 }
 

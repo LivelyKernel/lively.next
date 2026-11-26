@@ -104,7 +104,12 @@ function openPage (href = 'http://127.0.0.1:9017/worlds/page-' + (sequence + 1),
     })();
   `);
   let loaded = () => {};
-  const win = { window: run('globalThis'), on (event, callback) { assert.equal(event, 'loaded'); loaded = callback; } };
+  const win = {
+    window: run('globalThis'),
+    on (event, callback) { assert.equal(event, 'loaded'); loaded = callback; },
+    // NW.js's win.eval(frame, script) evaluates script in the frame's page realm.
+    eval (frame, script) { assert.equal(frame, null); return run(script); }
+  };
   installFunctionScopeReader(win, bootstrap);
   if (load) loaded();
   return { page: win.window, win, run, loaded: () => loaded() };
@@ -200,7 +205,23 @@ const realmProbes = [
     try { await capture(sample.fn, []); } finally { Reflect.ownKeys = ownKeys; }`],
   ['source imports never receive Node Promise callbacks', undefined, true, annotationFixture + `
     System.import = () => ({then(resolve) { leaks.push(realmOf(resolve)); resolve(astService); }});
-    await capture(annotated, ['answer']);`]
+    await capture(annotated, ['answer']);`],
+  ['the bridge never reads the backend functions it retains', 'The scopes of the desktop bridge are not readable', false, `
+    try {
+      const values = await capture(capture, ['capture', 'trusted']);
+      for (const key of Object.keys(values)) leaks.push(realmOf(values[key]));
+      return Object.keys(values).join();
+    } catch (error) { return error.message; }`],
+  ['page stack traces below the reader never expose Node functions', 42, true, `
+    const fn = (() => { const answer = 42; return () => answer; })();
+    Object.defineProperty(fn, Symbol.for('lively-debug-bindings'), {get () {
+      const prepare = Error.prepareStackTrace;
+      Error.prepareStackTrace = (error, sites) => {
+        for (const site of sites) for (const value of [site.getFunction(), site.getThis()]) if (value) leaks.push(realmOf(value));
+      };
+      try { new Error().stack; } finally { Error.prepareStackTrace = prepare; }
+    }});
+    return (await capture(fn, ['answer'])).answer;`]
 ];
 for (const [name, expected, records, code] of realmProbes) {
   test(name, async () => {
@@ -210,6 +231,20 @@ for (const [name, expected, records, code] of realmProbes) {
     assert.equal(run("leaks.includes('object')"), false, 'Page hooks must not reach process through a Node value');
   });
 }
+
+test('a page that replaces Function before it loads never receives a Node value', async () => {
+  const { run, loaded } = openPage(undefined, { load: false });
+  run(`
+    const PageFunction = Function;
+    globalThis.Function = function (...parameters) {
+      const created = PageFunction(...parameters);
+      return (...values) => { leaks.push(...values.map(realmOf)); return created(...values); };
+    };
+  `);
+  loaded();
+  assert.equal(await run("livelyDesktop.debugger.captureFunctionBindings(sample.fn, ['answer']).then(values => values.answer)"), 42);
+  assert.equal(run("leaks.includes('object')"), false, 'Page hooks must not reach process through a Node value');
+});
 
 test('temporary holders contain only page data and are removed on success and failure', async () => {
   const { run } = openPage();
