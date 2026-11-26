@@ -129,7 +129,9 @@ describe('module loading', () => {
     expect([new Child(), new (factory.make())(), new factory.Child()].map(values)).deep.equals([[3, 6, 4], [3, 6, 4], [4, 8, 5]]);
   });
 
-  it('keeps Node polyfills primitive until debugging or source capture is enabled', async () => {
+  it('keeps Node polyfills primitive until debugging or source capture is enabled', async function () {
+    // Enabling debugging for the first time loads the module debugger, as in the debugger tests.
+    this.timeout(30000);
     const primitive = module(S, 'esm://ga.jspm.io/npm:@jspm/core@2.1.0/nodelibs/browser/crypto.js'), ordinary = module(S, module1);
     expect([primitive.embedOriginalCode, ordinary.embedOriginalCode]).deep.equals([false, true]);
     primitive.setSource('export const value = 3;');
