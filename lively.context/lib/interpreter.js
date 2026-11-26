@@ -107,7 +107,11 @@ export class Interpreter {
     scope.set(name, state.result);
   }
 
-  setSlot(node, state) {
+  /**
+   * Assign `state.result` to the member `node`. A setter runs as an implicit call of `site`, the
+   * expression whose value is `siteValue`.
+   */
+  setSlot(node, state, site = node, siteValue = state.result) {
     if (node.type != 'MemberExpression')
       throw new Error('setSlot can only be called with a MemberExpression node');
     var value = state.result;
@@ -122,7 +126,11 @@ export class Interpreter {
 
     var setter = obj.__lookupSetter__(prop);
     if (setter) {
-      this.invoke(obj, setter, [value], state.currentFrame, false/*isNew*/);
+      const frame = state.currentFrame;
+      // A resumed setter completes the expression with its value instead of the setter result.
+      frame.setterResult = {astIndex: site.astIndex, value: siteValue};
+      this.invokeImplicitly(site, obj, setter, [value], state);
+      delete frame.setterResult;
     } else if (obj === state.currentFrame.arguments) {
       obj[prop] = value;
       state.currentFrame.setArguments(obj);
@@ -154,7 +162,10 @@ export class Interpreter {
     if (typeof func !== 'function') throw new TypeError(String(func) + ' is not a function');
     const generatorMethod = func === ManagedGenerator.prototype.next ? 'next' : func === ManagedGenerator.prototype.throw ? 'throw' : func === ManagedGenerator.prototype.return ? 'return' : null;
     if (recv instanceof ManagedGenerator && generatorMethod) {
-      if (this.breakAtCall) { this.breakAtCall = false; this.breakAtStatement = true; }
+      // Only Step Into continues stepping in the generator.
+      if (!this.breakAtCall) return recv.advance(generatorMethod, argValues[0], frame, new Interpreter({captureErrors: this.captureErrors}));
+      this.breakAtCall = false;
+      this.breakAtStatement = true;
       return recv.advance(generatorMethod, argValues[0], frame, this);
     }
     // if we send apply to a function (recv) we want to interpret it
@@ -201,6 +212,24 @@ export class Interpreter {
     if (isNew && !obj.isObject(result) && typeof result !== 'function')
       return recv;
     return result;
+  }
+
+  /**
+   * Invoke `func`, which `node` of the current frame calls implicitly, such as an accessor or an
+   * iterator method. A stop or a step in the callee suspends the frame at `node`.
+   */
+  invokeImplicitly(node, recv, func, args, state) {
+    const frame = state.currentFrame;
+    frame.callSite = node;
+    try { return this.invoke(recv, func, args, frame, false); }
+    catch (e) {
+      if (lively.Config && lively.Config.loadRewrittenCode && e.unwindException) e = e.unwindException;
+      if (e?.isUnwindException && !frame.isResuming()) {
+        frame.setPC(node);
+        e.shiftFrame(frame);
+      }
+      throw e;
+    }
   }
 
   isNative(func) {
@@ -794,7 +823,7 @@ export class Interpreter {
         else if (method) {
           frame.pendingIterator = {key, operation};
           if (operation === 'close') iterator.suspended = false;
-          result = receiver === iterator ? method.call(receiver) : this.invoke(receiver, method, [], frame, false);
+          result = receiver === iterator ? method.call(receiver) : this.invokeImplicitly(node, receiver, method, [], state);
           delete frame.pendingIterator;
         } else result = {done: true};
         if (node.await) {
@@ -1163,7 +1192,7 @@ export class Interpreter {
     if (node.left.type == 'Identifier')
       this.setVariable(node.left.name, state);
     else if (node.left.type == 'MemberExpression')
-      this.setSlot(node.left, state);
+      this.setSlot(node.left, state, node);
     else
       throw new Error('Invalid left-hand in AssigmentExpression!');
   }
@@ -1182,7 +1211,7 @@ export class Interpreter {
     if (node.argument.type == 'Identifier')
       this.setVariable(node.argument.name, state);
     else if (node.argument.type == 'MemberExpression')
-      this.setSlot(node.argument, state);
+      this.setSlot(node.argument, state, node, node.prefix ? newVal : oldVal);
     else
       throw new Error('Invalid argument in UpdateExpression!');
     if (!node.prefix)
@@ -1284,7 +1313,7 @@ export class Interpreter {
     }
     var getter = object != null ? object.__lookupGetter__(property) : false;
     if (getter) {
-      state.result = this.invoke(object, getter, [], state.currentFrame, false/*isNew*/)
+      state.result = this.invokeImplicitly(node, object, getter, [], state);
     } else {
       state.result = object[property];
     }
@@ -1359,11 +1388,11 @@ export class Interpreter {
       if (iterator.indexed && method === 'return') throw new GeneratorReturn(request.value);
       if (!operation) {
         if (method === 'return') throw new GeneratorReturn(request.value);
-        if (receiver.return) this.invoke(receiver, receiver.return, [], frame, false);
+        if (receiver.return) this.invokeImplicitly(node, receiver, receiver.return, [], state);
         throw new TypeError('Delegated iterator has no throw method');
       }
       frame.pendingDelegate = {key};
-      step = receiver === iterator ? operation.call(receiver, request.value) : this.invoke(receiver, operation, [request.value], frame, false);
+      step = receiver === iterator ? operation.call(receiver, request.value) : this.invokeImplicitly(node, receiver, operation, [request.value], state);
       delete frame.pendingDelegate;
       if (frame.func.node.async) {
         if (iterator.fromSync) step = Promise.resolve(step).then(async result => ({value: await result.value, done: result.done}));
@@ -1952,14 +1981,15 @@ export class Frame {
   }
 
   supplyCallResult(value) {
-    const pending = this.pendingIterator || this.pendingDelegate;
+    const pending = this.pendingIterator || this.pendingDelegate, setter = this.setterResult;
+    delete this.setterResult;
     if (pending) {
       const iterator = this.alreadyComputed[pending.key];
       iterator.result = value;
       iterator.hasResult = true;
       delete this.pendingIterator;
       delete this.pendingDelegate;
-    } else this.alreadyComputed[this.pc.astIndex] = value;
+    } else this.alreadyComputed[this.pc.astIndex] = setter?.astIndex === this.pc.astIndex ? setter.value : value;
   }
 
   isAlreadyComputed(nodeOrAstIndex) {

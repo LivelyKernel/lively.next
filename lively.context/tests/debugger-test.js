@@ -345,6 +345,15 @@ const scenarios = [
     ' return log;', {fn: 'child'}, 'stepOver', {fn: 'child'}, 'stepOver', {fn: 'task', frames: 1, exception: undefined},
   'stepOver', {fn: 'task'},
   'resume', {is: ['x']}],
+  ['steps into a setter and completes the assignment with the assigned value', {},
+    'debugger; const o = {set v(x) { this.stored = x * 2; }}; const result = (o.v = 5); return [result, o.stored];',
+    'stepOver', 'stepOver', 'stepInto', {frames: 2}, 'resume', {is: [5, 10]}],
+  ['steps into the getter and the setter of an update expression and completes it with the previous value', {},
+    'debugger; const o = {stored: 3, get v() { return this.stored; }, set v(x) { this.stored = x; }}; const before = o.v++;' +
+    ' return [before, o.stored];', 'stepOver', 'stepOver', 'stepInto', {frames: 2}, 'stepOut', {frames: 1}, 'stepInto', {frames: 2},
+  'resume', {is: [3, 4]}],
+  ['steps into a getter and continues the caller with its result', {},
+    'debugger; const o = {get v() { return 7; }}; return o.v + 1;', 'stepOver', 'stepOver', 'stepInto', {frames: 2}, 'resume', {is: 8}],
   ['preserves template literals before and after suspension', {},
     'const before = `before ${2 + 1}`; debugger; return `${before}: after ${4}`;',
     {lookup: {before: 'before 3'}}, 'resume', {is: 'before 3: after 4'}],
@@ -487,6 +496,21 @@ describe('suspended computations', function () {
       ' for (var name in source.keys) keys.push(name); return keys;'));
     for (let steps = 0; c?.isContinuation && steps < 40; steps++) c = c.stepOver();
     expect(c).deep.equals(['a', 'b', 'a', 'b']);
+  });
+
+  it('steps over a for-of loop over a generator without stopping in the generator', () => {
+    let c = run(fn('function* values() { yield 1; yield 2; } debugger; const out = []; for (const v of values()) out.push(v); return out;'));
+    const stops = [];
+    for (let steps = 0; c?.isContinuation && steps < 40; steps++) { stops.push(c.currentFrame.func.name()); c = c.stepOver(); }
+    expect([c, [...new Set(stops)]]).deep.equals([[1, 2], ['task']]);
+  });
+
+  it('steps into the next method of a for-of iterator and continues the loop with its results', () => {
+    let c = run(fn('const source = {[Symbol.iterator]() { let i = 0; return {next() { i++; return {value: i, done: i > 2}; }}; }};' +
+      ' debugger; const out = []; for (const v of source) out.push(v); return out;'));
+    const stops = [];
+    for (let steps = 0; c?.isContinuation && steps < 60; steps++) { stops.push(c.frames().length); c = c.stepInto(); }
+    expect([c, stops.includes(2)]).deep.equals([[1, 2], true]);
   });
 
   it('remaps for-of iterator keys and continues with the third element after a saved edit', () => {
