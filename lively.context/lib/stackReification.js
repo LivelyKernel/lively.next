@@ -538,11 +538,14 @@ function step(continuation, action, frame) {
   return settleAndContinue(next, stopped => step(stopped, action));
 }
 
-/** The method that currently implements the frame's function on its receiver. */
+/**
+ * The method that currently implements the frame's function on its receiver. A frame without a
+ * receiver, or with the global object as receiver, runs a function rather than a method.
+ */
 function savedMethodForFrame(frame) {
   const original = frame.func.originalFunction || frame.func.asFunction();
   const name = original && (original.methodName || original.displayName || original.name);
-  let owner = frame.getThis();
+  let owner = frame.thisObj === Global ? undefined : frame.thisObj;
   while (owner && name) {
       const descriptor = Object.getOwnPropertyDescriptor(owner, name);
       if (descriptor) return descriptor.value;
