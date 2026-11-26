@@ -63,7 +63,10 @@ describe('class transform', () => {
       'class Base { value() { return this.amount; } get doubled() { return this.amount * 2; } }' +
       ` class Child extends Base { ${fields(3)} } var factory = {make() { return class extends Base { ${fields(3)} }; },` +
       ` get Child() { return class extends Base { ${fields(4)} }; }}; [new Child(), new (factory.make())(), new factory.Child()]` +
-      '.map(object => [object.valueFromSuper, object.inherited, object.callback()]);', [[3, 6, 4], [3, 6, 4], [4, 8, 5]]]
+      '.map(object => [object.valueFromSuper, object.inherited, object.callback()]);', [[3, 6, 4], [3, 6, 4], [4, 8, 5]]],
+    ['binds classes named like the variables of their definition function',
+      'class superclass { m() { return new superclass().constructor === superclass; } }' +
+      ' class __lively_class__ { m() { return 2; } } [new superclass().m(), new __lively_class__().m()];', [true, 2]]
   ]) {
     it(title, () => {
       const _rec = {};

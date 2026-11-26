@@ -115,6 +115,21 @@ const propertiesGetterSymbol = Symbol();
 const tempLivelyClassVar = '__lively_class__';
 const tempLivelyClassHolderVar = '__lively_classholder__';
 
+/**
+ * Whether the function that defines a class named `name` binds that name to the class,
+ * as the body of a native class does. The function's own variables keep their meaning.
+ * @param { string } name
+ * @returns { boolean }
+ */
+export function bindsClassNameInBody (name) {
+  return name !== tempLivelyClassVar && name !== tempLivelyClassHolderVar;
+}
+
+/** The parameter of the function that defines a class, which passes the superclass. */
+function superclassParameter (className) {
+  return className === 'superclass' ? '__lively_superclass__' : 'superclass';
+}
+
 function splitExportDefaultWithClass (node, classHolder, options) {
   const n = options.nodes;
   return !node.declaration || !node.declaration[isTransformedClassVarDeclSymbol]
@@ -333,7 +348,8 @@ function replaceClass (node, state, options) {
   if (typeof evalId !== 'undefined') locKeyVals.push(n.property('init', n.id('evalId'), n.literal(evalId)));
   if (sourceAccessorName) locKeyVals.push(n.property('init', n.id('moduleSource'), nodes.id(sourceAccessorName)));
   let locNode = n.objectLiteral(locKeyVals);
-  let funcParts = [[n.id('superclass')],
+  const superclassParam = superclassParameter(classId?.name);
+  let funcParts = [[n.id(superclassParam)],
     n.block([
       n.varDecl(n.id(tempLivelyClassHolderVar), state.classHolder),
       ...useClassHolder
@@ -353,7 +369,7 @@ function replaceClass (node, state, options) {
                 constructorTemplate(classId.name, fields, options)))
           ),
           // Like the inner binding of a class body, so that methods keep their class when the outer name is reassigned.
-          n.varDecl(n.id(classId.name), n.id(tempLivelyClassVar), 'const')]
+          ...bindsClassNameInBody(classId.name) ? [n.varDecl(n.id(classId.name), n.id(tempLivelyClassVar), 'const')] : []]
         : classId
           ? [n.varDecl(classId, constructorTemplate(classId.name, fields, options)), n.varDecl(n.id(tempLivelyClassVar), classId)]
           : [n.varDecl(n.id(tempLivelyClassVar), constructorTemplate(null, fields, options))],
@@ -367,7 +383,7 @@ function replaceClass (node, state, options) {
         n.funcCall(
           options.functionNode,
           [n.id(tempLivelyClassVar),
-            n.id('superclass'),
+            n.id(superclassParam),
             instanceProps, classProps,
             useClassHolder ? n.id(tempLivelyClassHolderVar) : n.id('null'),
             options.currentModuleAccessor || n.id('undefined'),

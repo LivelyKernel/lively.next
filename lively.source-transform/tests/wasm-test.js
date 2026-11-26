@@ -1,9 +1,12 @@
-/* global before, describe, it, System */
+/* global before, after, describe, it, System */
 import { expect } from 'mocha-es6';
 import { parse } from 'lively.ast';
+import { resource } from 'lively.resources';
+import { getSystem, removeSystem } from 'lively.modules';
 import { initializeClass } from 'lively.classes/runtime.js';
 import { initWasm, isAvailable, swcTransform } from '../swc/browser-transform.js';
 import { setupSwcTranspiler, SwcBrowserTranspiler } from '../swc/transpiler-setup.js';
+import { setupBabelTranspiler } from '../babel/plugin.js';
 
 const moduleId = 'lively.source-transform/tests/wasm-test-input.js';
 
@@ -154,4 +157,52 @@ describe('wasm transform', function () {
     declaration.setters[0]({ value: 9 });
     expect(exports.alias).equals(9);
   });
+});
+
+describe('classes in modules compiled by SWC and by Babel', function () {
+  const dir = 'local://lively.source-transform-class-engines/';
+  // Each engine prepares a loader with one transpiler. SWC compiles every module, without the Babel fallback.
+  const engines = {
+    Babel: S => setupBabelTranspiler(S),
+    SWC (S) {
+      setupBabelTranspiler(S);
+      const translate = async load => {
+        const result = new SwcBrowserTranspiler(S, load.name, {}).transpileModule(load.source, { module: load.metadata.module });
+        if (!result) throw new Error(`SWC did not compile ${load.name}`);
+        return result.code;
+      };
+      S.translate = translate;
+      S._loader.transpilerPromise = Promise.resolve({ translate });
+      S.set('lively.transpiler.swc', S.newModule({ default: SwcBrowserTranspiler, translate }));
+      S.config({ transpiler: 'lively.transpiler.swc' });
+    }
+  };
+  let count = 0;
+  /** Loads `source` with `engine` and answers its export `result`. */
+  async function resultOf (engine, source) {
+    const name = 'class-engines-' + engine, S = getSystem(name, { baseURL: dir }), id = dir + `module${count++}.js`;
+    S.useModuleTranslationCache = false;
+    try {
+      await engines[engine](S);
+      await resource(id).write(source);
+      return (await S.import(id)).result;
+    } finally { removeSystem(name); }
+  }
+
+  before(async function () {
+    if (typeof WebAssembly === 'undefined' || typeof document === 'undefined') this.skip();
+    await initWasm(System.baseURL);
+    expect(isAvailable()).equals(true);
+  });
+
+  after(() => resource(dir).remove());
+
+  for (const [title, source, expected] of [
+    ['binds a class named superclass in its methods',
+      'export class superclass { m() { return new superclass().constructor === superclass; } } export const result = new superclass().m();', true]
+  ]) {
+    for (const engine of Object.keys(engines)) {
+      it(`${title} (${engine})`, async () => expect(await resultOf(engine, source)).deep.equals(expected));
+    }
+  }
 });

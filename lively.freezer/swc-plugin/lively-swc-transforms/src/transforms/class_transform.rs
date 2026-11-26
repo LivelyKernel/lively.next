@@ -10,6 +10,21 @@ fn create_this_expr() -> Expr {
     Expr::This(ThisExpr { span: DUMMY_SP })
 }
 
+/// The parameter of the function that defines a class, which passes the superclass.
+fn superclass_param(class_name: Option<&str>) -> &'static str {
+    if class_name == Some("superclass") {
+        "__lively_superclass__"
+    } else {
+        "superclass"
+    }
+}
+
+/// Whether the function that defines a class named `name` binds that name to the class,
+/// as the body of a native class does. The function's own variables keep their meaning.
+fn binds_class_name_in_body(name: &str) -> bool {
+    name != "__lively_class__" && name != "__lively_classholder__"
+}
+
 /// Transform ES6 classes to lively's class system
 ///
 /// Transforms:
@@ -335,20 +350,21 @@ impl ClassTransform {
                     constructor,
                 )),
             });
-            vec![
-                Stmt::Decl(create_var_decl_with_ident(
-                    VarDeclKind::Var,
-                    lively_class_ident.clone(),
-                    Some(class_value_expr),
-                )),
+            let mut stmts = vec![Stmt::Decl(create_var_decl_with_ident(
+                VarDeclKind::Var,
+                lively_class_ident.clone(),
+                Some(class_value_expr),
+            ))];
+            if binds_class_name_in_body(class_name) {
                 // Like the inner binding of a class body, so that methods keep their class
                 // when the outer name is reassigned.
-                Stmt::Decl(create_var_decl_with_ident(
+                stmts.push(Stmt::Decl(create_var_decl_with_ident(
                     VarDeclKind::Const,
                     class_ident.expect("class holder mode requires named classes").clone(),
                     Some(class_ref.clone()),
-                )),
-            ]
+                )));
+            }
+            stmts
         } else if let Some(class_ident) = class_ident {
             let local_ident = class_ident.clone();
             vec![
@@ -413,11 +429,12 @@ impl ClassTransform {
         }
         let source_loc = create_object_lit(source_loc_props);
 
+        let superclass_param = superclass_param(class_ident.map(|id| id.sym.as_ref()));
         let initialize_call = create_call_expr(
             init_fn,
             vec![
                 to_expr_or_spread(class_ref.clone()),
-                to_expr_or_spread(create_ident_expr("superclass")),
+                to_expr_or_spread(create_ident_expr(superclass_param)),
                 to_expr_or_spread(instance_methods),
                 to_expr_or_spread(class_methods),
                 to_expr_or_spread(if use_class_holder {
@@ -437,7 +454,7 @@ impl ClassTransform {
                     span: DUMMY_SP,
                     decorators: vec![],
                     pat: Pat::Ident(BindingIdent {
-                        id: Ident::new("superclass".into(), DUMMY_SP, SyntaxContext::empty()),
+                        id: Ident::new(superclass_param.into(), DUMMY_SP, SyntaxContext::empty()),
                         type_ann: None,
                     }),
                 }],
@@ -1043,6 +1060,25 @@ mod tests {
         assert!(
             output.contains("const Example = __lively_class__;"),
             "methods refer to the class through an inner binding: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_class_named_like_a_definition_variable() {
+        let output = transform_code("class superclass { m() { return superclass; } }");
+        assert!(
+            output.contains("function(__lively_superclass__)")
+                && output.contains("const superclass = __lively_class__;")
+                && output.contains("initializeES6ClassForLively(__lively_class__, __lively_superclass__,"),
+            "the superclass parameter of a class named superclass has another name: {}",
+            output
+        );
+        let output = transform_code("class __lively_class__ { m() { return 1; } }");
+        assert!(
+            output.contains("function(superclass)")
+                && !output.contains("const __lively_class__ ="),
+            "a class named like a variable of its definition function is not bound again: {}",
             output
         );
     }
