@@ -4,7 +4,7 @@
   "description": "Rewriting JavaScript code to introduce first-class contexts and tools to manipulate those contexts (at runtime)",
   "main": "index.js",
   "scripts": {
-    "test": "node --experimental-import-meta-resolve ../mocha-es6/bin/mocha-es6.js tests/*-test.js"
+    "test": "node --expose-gc --experimental-import-meta-resolve ../mocha-es6/bin/mocha-es6.js tests/*-test.js"
   },
   "repository": {
     "type": "git",
