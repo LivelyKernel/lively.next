@@ -33,8 +33,8 @@ the original module source and a workspace, while the world keeps running.
   statement. It wraps the current definitions without rerunning the module; the debugger
   reaches the module's variables and also opens on uncaught exceptions while the module is on
   the captured stack. When interception is turned off, the module's functions run natively
-  again; closures created while it was on run past their stops with a one-time warning, and
-  their exceptions reach their callers unchanged.
+  again; closures created while it was on skip their stops, or run past them with a one-time
+  warning while a captured computation runs, and their exceptions reach their callers unchanged.
 - An intercepted module runs its functions rewritten, not only those with a `debugger;`
   statement. Generators and functions with a `for…of` loop run natively: a module function
   unless it contains a `debugger;` statement of its own, a nested one unless a `debugger` or
@@ -42,8 +42,7 @@ the original module source and a workspace, while the world keeps running.
   native one that Step Into enters. A nested native one reads and assigns the variables of the
   frames around it. A function that runs natively is a native caller of the functions it calls
   (see Native callers); an exception that its own code throws does not open the debugger.
-  Parameter default values see the variables around the function, not the declarations of its
-  body.
+  Closures in parameter default values share the parameters with the body and the debugger.
 - The rewritten code records its scopes and expression results, which costs time in
   proportion to the work a function does: a computation-heavy function runs two to three orders
   of magnitude slower than natively. Remove `debugger;` statements after debugging; Lively's
@@ -74,7 +73,7 @@ while a captured computation runs, stay in the computation. Other built-ins and 
 bound by other code or through `Function.prototype.bind.call` are native callers. An async
 function owns its suspension: debugged code that calls it receives its promise and continues at
 the function's first `await`, as natively, and the function's stops are stops below a native
-caller.
+caller: they open a debugger of their own, and Step Into steps over its call.
 
 The IDE installs the module debugger when the studio starts, lively.modules when it intercepts
 a module. A function that a native caller calls and that completes keeps its synchronous
@@ -88,14 +87,15 @@ a completion, and a new stop or a failure resolves the promise to `undefined`.
 
 Some native callers cannot wait for the debugger: conversions to primitive values for
 operators and template literals (`valueOf`, `toString` and `Symbol.toPrimitive` that debugged
-code does not call directly), and the iteration of a spread in an array literal or in the
-arguments of a call or `new`, or of the array destructuring of a declaration, which calls
-iterator methods and what the body of a native generator calls. What they call does not stop:
-closures of debugged code run past their stops with a one-time warning, the other functions of
-an intercepted module run natively. A synchronous generator that the debugger interprets runs
-past its stops to its next `yield` when code other than a call of debugged code or an
-interpreted `for…of` loop requests its next value: a spread, `Array.from`, a destructuring or a
-`for…of` loop that runs natively.
+code does not call directly), the calls of parameter default values and computed parameter
+keys, which run before the frame of their function exists, and the iteration of a spread in an
+array literal or in the arguments of a call or `new`, or of an array pattern of a declaration,
+an assignment or a catch parameter (also nested, in an object pattern or with a default value),
+which calls iterator methods and what the body of a native generator calls. What they call does
+not stop but runs past its stops, natively or with a one-time warning. A synchronous generator
+that the debugger interprets runs past its stops to its next `yield` when code other than a call
+of debugged code or an interpreted `for…of` loop requests its next value: a spread,
+`Array.from`, a destructuring or a `for…of` loop that runs natively.
 
 ### Retained runtime closures
 
@@ -145,22 +145,30 @@ Node: it reads the scopes of any function they pass, Node functions included.
 - Interpreted functions carry enumerable helper properties, such as `isInterpretableFunction`
   and `ast`; closures that rewritten code creates carry non-enumerable `_cachedAst`,
   `_cachedScopeObject` and `livelyDebuggingEnabled`. The `toString` of such a closure returns
-  its source as written in the module, from which lively.bindings recreates converters; the
-  same closure of a module that is not intercepted returns its compiled source.
+  its source as written in the module (for a method or accessor, from its `async`, `*`, `get`
+  or `set` and key on), from which lively.bindings recreates converters; the same closure of a
+  module that is not intercepted returns its compiled source.
 - Closures that an interpreted (resumed or stepped) frame creates stay interpreted, also
   generators and functions with a `for…of` loop. Step Into cannot enter a generator object
   that a native generator function created before stepping; Step Into the call that creates it.
 - The interpreter calls the accessors of debugged code itself, so a Proxy's `get` and `set`
   traps do not run for them, while its descriptor and prototype traps do; other accessors run
   natively, through the traps.
-- The debugger treats a function as strict only with a `'use strict'` directive of its own:
-  the interpreter converts the primitive receivers of other functions to objects, and their
-  block function declarations are also variables of the function (Annex B). Arrow functions in
-  resumed or restored frames read `new.target` as `undefined`.
-- Unlike that of a declaration, the array destructuring of an assignment, a parameter or a
-  nested pattern iterates as part of the computation: a stop in what that iteration calls, such
-  as in the body of a native generator, ends that generator, and resuming does not continue the
-  destructuring where it stopped.
+- Rewritten code keeps the `'use strict'` directive of a function: the function and the
+  functions nested in it are strict. The interpreter treats a function as strict only with a
+  directive of its own, which keeps its receiver as it is, makes an undeclared assignment throw
+  a ReferenceError and a failing write or delete a TypeError, and keeps `arguments` apart from
+  the parameters. It runs other functions sloppy, also one nested in a strict function that a
+  resumed frame creates, and converts their primitive receivers to objects. Rewritten and
+  interpreted code bind the block function declarations of a function without a directive of
+  its own, even inside a strict function, as variables of that function too (Annex B), but not
+  one named like the simple parameter of a catch clause around it. Arrow functions in resumed or
+  restored frames read `new.target` as `undefined`.
+- In rewritten code, the array pattern of a parameter iterates its argument as part of the
+  computation: a stop in what that iteration calls, such as in the body of a native generator,
+  ends that generator; after resuming, the body of the function does not run and its caller
+  receives the value of the stopped call. Resuming after a stop in a default value of a
+  destructured catch parameter, as in `catch ({a, b = d()})`, throws a ReferenceError.
 - A world saved while an `await` is pending restores it as a checkpoint without its operation:
   Proceed asks for the awaited result.
 - Timers, sockets and OS handles are not saved. Array and string iteration can be saved
@@ -168,10 +176,12 @@ Node: it reads the scopes of any function they pass, Node functions included.
   template objects are saved by value, so each reference restores as a copy of its own;
   accessor properties restore as data properties. The debugger does not step into native code.
 - Restart Frame repeats the effects of the statements it runs again. Apply Saved Method
-  continues in saved source only if the executed code, the arguments and the `let`, `const` and
-  function declarations of the blocks around the current statement are unchanged; otherwise it
-  asks for Restart Frame ("Executed code or arguments changed. …" or "The let, const or
-  function declarations of a block around the current statement changed; …").
+  continues in saved source only if the executed code, the arguments, the expressions the frame
+  has already computed and the `let`, `const` and function declarations of the blocks around the
+  current statement are unchanged; otherwise it asks for Restart Frame ("Executed code or
+  arguments changed.", "A computed expression changed." or "The let, const or function
+  declarations of a block around the current statement changed; …", each followed by "Restart
+  Frame to apply this edit.").
 
 ### Tests
 
