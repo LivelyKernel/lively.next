@@ -740,7 +740,7 @@ export class Continuation {
           }
           computed[newNode.astIndex] = frame.alreadyComputed[oldNode.astIndex];
       }
-      const remapKey = key => key.replace(/^(__forOf_|__delegate_|__yieldValue_|__finally_)(\d+)$/, (key, prefix, index) =>
+      const remapKey = key => key.replace(/^(__forOf_|__forInKeys_|__delegate_|__yieldValue_|__finally_)(\d+)$/, (key, prefix, index) =>
           indices.has(Number(index)) ? prefix + indices.get(Number(index)) : key);
       for (const [key, value] of Object.entries(frame.alreadyComputed)) {
           if (!/^\d+$/.test(key)) computed[remapKey(key)] = value;

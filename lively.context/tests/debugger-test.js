@@ -268,6 +268,10 @@ const scenarios = [
   ['retains destructured bindings in ordinary and iterator loop scopes', {}, 'let total = 0; debugger;' +
     ' for (let [value] = [1]; value < 3; value++) total += value; for (const {value} of [{value: 3}]) { debugger; total += value; }' +
     ' return total;', 'resume', {lookup: {value: 3}}, 'resume', {is: 6}],
+  ['continues the remaining for-in iterations of an interpreted frame after a stop in the body', {},
+    'const keys = []; for (const value of [0]) {} for (const key in {a: 1, b: 2}) { keys.push(key); if (key === "a") debugger; }' +
+    ' for (var name in {c: 3, d: 4}) { keys.push(name); if (name === "c") debugger; } return keys;',
+  'resume', {lookup: {name: 'c'}}, 'resume', {is: ['a', 'b', 'c', 'd']}],
   ['retains per-iteration lexical for-in bindings through suspension and closure capture', {}, 'const readers = [];' +
     ' for (const key in {first: 1, second: 2}) { readers.push(() => key); debugger; } return readers.map(read => read()).join(",");',
   {exception: undefined, lookup: {key: 'first'}}, 'resume', {exception: undefined, lookup: {key: 'second'}},
@@ -415,12 +419,19 @@ describe('suspended computations', function () {
     } finally { disableDebugSupport(); spec.dbg = source; delete spec.astRegistry; }
   });
 
+  it('steps over every iteration of lexical and var for-in loops over a member expression', () => {
+    let c = run(fn('const source = {keys: {a: 1, b: 2}}; debugger; const keys = []; for (const key in source.keys) keys.push(key);' +
+      ' for (var name in source.keys) keys.push(name); return keys;'));
+    for (let steps = 0; c?.isContinuation && steps < 40; steps++) c = c.stepOver();
+    expect(c).deep.equals(['a', 'b', 'a', 'b']);
+  });
+
   it('remaps for-of iterator keys and continues with the third element after a saved edit', () => {
     const source = 'function* values() { for (const item of [1, 2, 3]) { debugger; yield item; } }', receiver = {values: fn(source)};
     const task = fn('let total = 0; for (const value of this.values()) total += value; return total;');
     const stopped = run(task, null, [], {this: receiver}).resume();
     expect(stopped.currentFrame.lookup('item')).equals(2, 'Stop in the second iteration');
-    const frame = stopped.currentFrame, oldLoop = forOfLoop(frame.getOriginalAst()), prefixes = ['__yieldValue_', '__delegate_'];
+    const frame = stopped.currentFrame, oldLoop = forOfLoop(frame.getOriginalAst()), prefixes = ['__yieldValue_', '__delegate_', '__forInKeys_'];
     const iterator = frame.alreadyComputed['__forOf_' + oldLoop.astIndex];
     expect(!!iterator).equals(true, 'Retain the iterator before the edit');
     // A future nested function shifts traversal indices without changing any executed statement.

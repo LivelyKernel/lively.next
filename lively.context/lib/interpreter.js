@@ -691,14 +691,16 @@ export class Interpreter {
   visitForInStatement(node, state) {
     var result = state.result,
         frame = state.currentFrame,
+        keysKey = '__forInKeys_' + node.astIndex,
         keys, left;
 
-    if (frame.isResuming() && frame.isAlreadyComputed(node.right.astIndex)) {
-      // computed value only contains property names
-      keys = frame.alreadyComputed[node.right.astIndex];
-    } else {
+    const pc = frame.getPC(), inRight = pc && node.right.start <= pc.start && pc.end <= node.right.end;
+    if (frame.isResuming() && frame.isAlreadyComputed(keysKey)) keys = frame.alreadyComputed[keysKey];
+    // Rewritten code keeps the property names still to visit, the current one first, under the object's astIndex.
+    else if (frame.isResuming() && !inRight && Array.isArray(frame.alreadyComputed[node.right.astIndex])) keys = frame.alreadyComputed[node.right.astIndex];
+    else {
       this.accept(node.right, state);
-      keys = Object.keys(state.result); // collect enumerable properties (like for-in)
+      keys = frame.alreadyComputed[keysKey] = Object.keys(state.result); // collect enumerable properties (like for-in)
     }
     const declaration = node.left.type === 'VariableDeclaration' ? node.left : null;
     const lexical = declaration && declaration.kind !== 'var';
@@ -740,11 +742,9 @@ export class Interpreter {
         if (frame.continueTriggered) // still on: different labeled continue
           break;
       }
-      if (frame.returnTriggered)
-        return;
-      // TODO: reactivate for debugger
-      // frame.removeValue(node.body);
+      if (frame.returnTriggered) break;
     }
+    delete frame.alreadyComputed[keysKey];
   }
 
   visitForOfStatement(node, state) {
