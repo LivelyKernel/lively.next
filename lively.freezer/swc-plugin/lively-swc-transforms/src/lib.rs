@@ -43,7 +43,7 @@ impl swc_ecma_visit::VisitMut for LivelyTransformVisitor {
         // 3. Wrap component descriptors
         if self.config.enable_component_transform {
             let mut component_transform = ComponentTransform::new(
-                self.config.module_id.clone(),
+                self.config.component_module_id.clone().unwrap_or_else(|| self.config.module_id.clone()),
                 self.config.capture_obj.clone(),
                 self.config.exclude.clone(),
             );
@@ -215,6 +215,26 @@ mod tests {
         let output = transform_code(input, LivelyTransformConfig::default());
         assert!(output.contains("export { rainbow"));
         assert!(output.contains("var rainbow = __varRecorder__.rainbow"));
+    }
+
+    #[test]
+    fn component_metadata_records_the_component_module_id() {
+        let module_id = "http://localhost:9011/lively.ide/js/debugger/ui.cp.js";
+        for (component_module_id, recorded) in [(Some("lively.ide/js/debugger/ui.cp.js"), "lively.ide/js/debugger/ui.cp.js"), (None, module_id)] {
+            let config = LivelyTransformConfig {
+                module_id: module_id.into(),
+                component_module_id: component_module_id.map(String::from),
+                exclude: vec!["component".into(), "System".into()],
+                ..Default::default()
+            };
+            let output = transform_code("export const LivelyDebugger = component({ name: 'debugger' });", config);
+            assert!(
+                output.contains(&format!("module: \"{}\"", recorded)) && output.matches("module: ").count() == 1,
+                "component metadata records {}: {}",
+                recorded,
+                output
+            );
+        }
     }
 
     #[test]

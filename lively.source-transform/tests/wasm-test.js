@@ -3,7 +3,8 @@ import { expect } from 'mocha-es6';
 import { parse } from 'lively.ast';
 import { fun } from 'lively.lang';
 import { resource } from 'lively.resources';
-import { getSystem, removeSystem } from 'lively.modules';
+import { getSystem, removeSystem, registerPackage, removePackage } from 'lively.modules';
+import { serialize, deserialize } from 'lively.serializer2';
 import module from 'lively.modules/src/module.js';
 import { initializeClass } from 'lively.classes/runtime.js';
 import { initWasm, isAvailable, swcTransform } from '../swc/browser-transform.js';
@@ -231,4 +232,27 @@ describe('classes in modules compiled by SWC and by Babel', function () {
         expect([new A().m(), typeof A.prototype.m[Symbol.for('lively-debug-function-source')]]).deep.equals([1, 'string']);
       }));
   }
+});
+
+describe('component modules compiled by the loader', function () {
+  const dir = 'local://lively.source-transform-component-origin/', id = dir + 'example.cp.js';
+  before(async function () {
+    if (typeof document === 'undefined') this.skip();
+    await resource(dir + 'package.json').write(JSON.stringify({ name: 'component-origin-test', version: '0.1.0' }));
+    await resource(id).write("import { component } from 'lively.morphic'; export const Example = component({ name: 'example' });");
+    await registerPackage(dir);
+  });
+  after(async () => {
+    await module(System, id).unload();
+    await removePackage(dir);
+    await resource(dir).remove();
+  });
+
+  it('names the module of a component by its package, so that its snapshots do not depend on the loading origin', async () => {
+    const { Example } = await System.import(id);
+    const json = JSON.stringify(serialize({ Example }));
+    expect([Example[Symbol.for('lively-module-meta')].moduleId, json.includes(dir), json.includes('{Example}:component-origin-test/example.cp.js:')])
+      .deep.equals(['component-origin-test/example.cp.js', false, true]);
+    expect(deserialize(JSON.parse(json)).Example).equals(Example);
+  });
 });

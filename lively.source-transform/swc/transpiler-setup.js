@@ -56,6 +56,8 @@ function buildSwcConfig (module, opts = {}, source) {
   const config = {
     captureObj: recorderName,
     moduleId: module.id,
+    // Component metadata names the module without the origin it was loaded from, as Babel does.
+    componentModuleId: module.shortName?.(),
     exclude: dontTransform,
     captureImports: !opts.noScopeCapture,
     enableExportSplit: true,
