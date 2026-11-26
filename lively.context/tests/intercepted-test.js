@@ -190,6 +190,16 @@ describe('intercepted module semantics', function () {
     await finish(stop);
   });
 
+  it('runs a generator that native iteration consumes past its stop to its next yield', () => {
+    const log = [], warn = console.warn, warnings = [];
+    const helper = iterable => { const out = []; for (const value of iterable) out.push(value * 10); return out; };
+    console.warn = (...args) => warnings.push(args);
+    try {
+      expect(fixture.iterateStoppingGenerator(helper, log)).deep.equals([[1, 2], [1, 2], [1, 2], [10, 20]]);
+    } finally { console.warn = warn; }
+    expect([log.filter(entry => entry === 'resumed').length, stops.length, warnings.length]).deep.equals([4, 0, 1]);
+  });
+
   it('continues the computation through bound methods and getters that instrumented code calls', async () => {
     const log = [], pending = fixture.stopInBoundAndGetter(log);
     const stop = await nextStop();

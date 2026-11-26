@@ -316,3 +316,9 @@ export function stopInMapThroughHelper (helper, log) {
   log.push('after ' + result);
   return result;
 }
+function* stoppingValues (log) { log.push('start'); yield 1; debugger; log.push('resumed'); yield 2; }
+/** Consumes a generator that stops through native iteration: spread, Array.from, destructuring and an uninstrumented helper. */
+export function iterateStoppingGenerator (helper, log) {
+  const [a, b] = stoppingValues(log);
+  return [[...stoppingValues(log)], Array.from(stoppingValues(log)), [a, b], helper(stoppingValues(log))];
+}

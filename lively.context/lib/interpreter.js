@@ -1,8 +1,8 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parseFunction, query } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, withNativeCaller } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, withNativeCaller } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
-import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary } from './stackReification.js';
+import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations } from './lexical-captures.js';
 import { unsupportedSyntax } from './rewriter.js';
@@ -1531,14 +1531,21 @@ export class ManagedGenerator {
   throw(value) { return this.request('throw', value); }
   return(value) { return this.request('return', value); }
 
+  /**
+   * Instrumented code that calls next, throw or return continues its computation in the generator. Another
+   * caller, such as the iteration of a spread or native code, cannot wait for a stop: the generator runs to its
+   * next yield, and an async generator stops through the debugger of its module or of native boundaries.
+   */
   request(method, value) {
+    const direct = isDirectCall(ManagedGenerator.prototype[method]);
     const execute = () => {
       try { return this.advance(method, value); }
       catch (error) {
-        if (this.debuggerRuntime && !debugSupportEnabled()) return this.debuggerRuntime.capture(error);
-        if (error.isUnwindException && error.error.reason === 'await') return Continuation.fromUnwindException(error).resume();
         if (error?.isUnwindException && !isControlSignal(error.error)) { this.state = 'done'; throw error.release(); }
-        throw error;
+        // An async generator settles its awaits and stops by itself; its requests are promises.
+        if (this.async) return settleAtNativeBoundary(error, this.debuggerRuntime);
+        if (direct) throw error;
+        return settleAtNativeBoundary(error, null);
       }
     };
     if (!this.async) return execute();

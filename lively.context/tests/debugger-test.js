@@ -713,4 +713,15 @@ describe('native callers of computations without module', function () {
       });
     }
   });
+
+  it('runs generators that native iteration consumes to their next yield past their stops', async () => {
+    const helper = iterable => { const out = []; for (const value of iterable) out.push(value * 10); return out; };
+    for (const prefix of ['', interpreted]) {
+      await withBoundaryRuntime(undefined, async () => {
+        const task = fn('function task(helper) { ' + prefix + 'function* values() { yield 1; debugger; yield 2; }' +
+          ' const [a, b] = values(); return [[...values()], Array.from(values()), [a, b], helper(values())]; }');
+        expect(await outcomeOf(() => run(task, null, [helper])), prefix).equals(JSON.stringify([[1, 2], [1, 2], [1, 2], [10, 20]]));
+      });
+    }
+  });
 });
