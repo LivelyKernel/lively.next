@@ -228,6 +228,14 @@ const scenarios = [
     'function task() {\n function* values() {\n debugger;\n yield 1;\n yield 2;\n }\n const iterator = values();\n' +
     ' const first = iterator.next();\n return [first, iterator.next()];\n}', {fn: 'values'}, ['runToLine', 5], {fn: 'task', frames: 1},
   'resume', {is: [{value: 1, done: false}, {value: 2, done: false}]}],
+  ['steps through the finally block that return() runs in a generator and delivers the iterator result', {log: []},
+    'function* values() { try { yield 1; } finally { log.push("finally"); } } const iterator = values(); iterator.next();' +
+    ' debugger; return iterator.return(7);', 'stepInto', 'stepInto', {fn: 'values'}, 'stepOver', {fn: 'task'},
+  'resume', {is: {value: 7, done: true}, env: {log: ['finally']}}],
+  ...['stepOver', 'stepOut'].map(action => [`delivers the exception of throw() to the caller after ${action} through the generator finally`,
+    {log: []}, 'function* values() { try { yield 1; } finally { log.push("finally"); } } const iterator = values(); iterator.next();' +
+    ' debugger; try { return iterator.throw(new Error("stop")); } catch (error) { return error.message; } return "none";',
+    'stepInto', 'stepInto', {fn: 'values'}, action, {fn: 'task', frames: 1}, 'resume', {is: 'stop', env: {log: ['finally']}}]),
   ['returns an override result to next', {}, 'function* values() { debugger; yield 2; } return values().next();',
     ['returnFrom', 7], 'resume', {is: {value: 7, done: true}}],
   ['resumes for await without replaying next and retains iteration closures', {source: {reads: 0, closes: 0,

@@ -531,6 +531,20 @@ function throwToCaller(stopped) {
   return continuation;
 }
 
+/**
+ * Deliver the completion of the generator `frame` through return() or throw() to its caller, as the
+ * generator does: the caller receives the iterator result or throws the exception at its call.
+ */
+function completeGenerator(continuation, frame, completion) {
+  if (completion.isGeneratorReturn) return returnFromFrame(continuation, frame, completion.value);
+  frame.generator.state = 'done';
+  const caller = frame.getParentFrame();
+  frame.setParentFrame(null);
+  if (!caller) throw completion.value;
+  caller.pendingThrow = {error: completion.value};
+  return new Continuation(caller);
+}
+
 /** Suspend the generator of `frame` at the yield that stopped it and continue in its caller with the iterator result. */
 function yieldToCaller(continuation, frame, stopped) {
   frame.generator.state = 'yield';
@@ -549,9 +563,15 @@ function step(continuation, action, frame) {
       continuation = result;
   }
   const current = continuation.currentFrame, interpreter = new Interpreter({captureErrors: true});
-  const result = action === 'stepInto'
-      ? interpreter.stepToNextCallOrStatement(current)
-      : interpreter.stepToNextStatement(current);
+  let result;
+  try {
+      result = action === 'stepInto'
+          ? interpreter.stepToNextCallOrStatement(current)
+          : interpreter.stepToNextStatement(current);
+  } catch (error) {
+      if (current.generator && (error?.isGeneratorReturn || error?.isGeneratorThrow)) return completeGenerator(continuation, current, error);
+      throw error;
+  }
   const next = continuationFromStepResult(result, continuation);
   if (next?.reason === 'yield' && current.generator) return yieldToCaller(continuation, current, next);
   if (!next?.isContinuation) return returnFromFrame(continuation, current, next);
@@ -693,7 +713,12 @@ export class Continuation {
           result = current.generator ? current.generator.resume(interpreter) : interpreter.runFromPC(current);
       } catch (error) {
           result = continuationFromStepResult(error, this);
-          if (!result?.isContinuation) throw error;
+          if (!result?.isContinuation) {
+              // The generator completed through throw(): its caller receives the exception.
+              if (!current.generator || !parent) throw error;
+              parent.pendingThrow = {error};
+              return new Continuation(parent);
+          }
       }
       result = continuationFromStepResult(result, this);
       if (result?.reason === 'await') return settleAndContinue(result, stopped => stopped.stepOut());
@@ -720,6 +745,7 @@ export class Continuation {
       interpreter.shouldHaltAtNextStatement = node => targets.has(node);
       try { return returnFromFrame(this, frame, interpreter.runFromPC(frame)); }
       catch (error) {
+          if (frame.generator && (error?.isGeneratorReturn || error?.isGeneratorThrow)) return completeGenerator(this, frame, error);
           const result = continuationFromStepResult(error, this);
           if (!result?.isContinuation) throw error;
           if (result.reason === 'yield' && frame.generator) return yieldToCaller(this, frame, result);
