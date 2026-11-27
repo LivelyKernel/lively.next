@@ -2,7 +2,7 @@ import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
-import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary } from './stackReification.js';
+import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations, annexBFunctions, isStrictFunction } from './lexical-captures.js';
 import { unsupportedSyntax, inferFunctionNames, containsSyntax } from './rewriter.js';
@@ -499,6 +499,7 @@ export class Interpreter {
     if (closure) return new Function(closure.ast, Scope.recreateFromFrameState(closure.frameState), func).asFunction();
     if (!func.livelyDebuggingEnabled) {
       let ast;
+      recordModuleFunction(func);
       try { ast = removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true})); }
       catch (error) { if (error instanceof SyntaxError) return null; throw error; }
       // A function whose syntax the debugger cannot run, or cannot parse, runs natively.

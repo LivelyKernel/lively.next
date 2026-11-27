@@ -1,5 +1,5 @@
 /*global global, module,Global*/
-import { Path, arr, Closure } from "lively.lang";
+import { Path, arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
@@ -472,6 +472,20 @@ export function defineRecorderBindings(bindings, recorder, names) {
         }}, {checked: false, configurable: true});
         bindings[namesKey].push(name);
     }
+}
+
+/**
+ * Record the top-level function `func` of a module that lively.modules loaded without interception for debugging, as
+ * an intercepted module records its functions (see recordDebugClosure): the module that the lively-module-meta of
+ * `func` names, if its recorder holds `func`. The debugger then runs the source of `func` as written, whose module
+ * variables are views of the recorder, without the desktop reader.
+ */
+export function recordModuleFunction(func) {
+    const meta = func[Symbol.for('lively-object-meta')], location = func[Symbol.for('lively-module-meta')], S = Global.System;
+    if (func[Symbol.for('lively-debug-bindings')] || typeof meta?.moduleSource !== 'string' || !location || typeof S?.get !== 'function') return;
+    const {package: pkg, pathInPackage} = location;
+    const module = S.get('@lively-env')?.loadedModules[S.decanonicalize(pkg?.name ? string.joinPath(pkg.name, pathInPackage) : pathInPackage)];
+    if (module?.recorder[func.name] === func) module.recordDebugClosure(func, {}, meta.start, meta.end, meta.moduleSource, func.name, undefined, undefined, undefined, true);
 }
 
 export async function prepareCapturedFunction(func, names) {

@@ -334,6 +334,26 @@ describe('intercepted module semantics', function () {
     } finally { await counter.unload(); await resource(counterId).remove(); }
   });
 
+  it('steps into a top-level function of a module without interception, which reads and assigns its module variables', async () => {
+    const depId = 'local://intercepted-steps/dep.js', callerId = 'local://intercepted-steps/caller.js';
+    await resource(depId).write('export let count = 0; export function bump(n = 1) { count += n; return count; }');
+    await resource(callerId).write('import { bump } from "./dep.js"; export function callDep() { debugger; const r = bump(2); return r * 10; }');
+    try {
+      const caller = await System.import(callerId), dep = await System.import(depId), pending = caller.callDep(), frames = [];
+      const {continuation, callbacks} = await nextStop();
+      let result = continuation;
+      for (let steps = 0; result?.isContinuation && !result.exception && steps < 20; steps++) {
+        frames.push(result.frames().map(frame => frame.func.name()).join('<'));
+        result = await result.stepInto();
+      }
+      callbacks.onComplete(result?.isContinuation ? undefined : result);
+      expect([moduleEnv(depId).debuggingEnabled, frames.includes('bump<callDep'), result, await pending, dep.count])
+        .deep.equals([false, true, 20, 20, 2]);
+    } finally {
+      for (const id of [callerId, depId]) { await moduleEnv(id).unload(); await resource(id).remove(); }
+    }
+  });
+
   it('runs functions with a direct eval or with arguments that alias their parameters natively and warns once', () => {
     const warn = console.warn, warnings = [];
     console.warn = (...args) => warnings.push(String(args[0]));
