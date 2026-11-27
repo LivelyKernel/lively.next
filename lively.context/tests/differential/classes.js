@@ -55,6 +55,17 @@ const Expression = class extends Base { m () { debugger; return super.hello(); }
 function makeClass (k) { return class { get () { debugger; return k; } }; }
 const objectProto = { m () { return 'proto'; } };
 const objectWithSuper = { __proto__: objectProto, m () { debugger; return 'own+' + super.m(); } };
+// Methods with a for…of loop run natively; the arrows that they and field initializers create keep their this and arguments.
+class Panel {
+  constructor () { this.tag = 'panel'; this.items = ['a', 'b']; this.handlers = []; this.k = 3; }
+  attach () { for (const item of this.items) this.handlers.push(() => this.tag + ':' + item); return this.handlers.map(h => h()); }
+  attachLater () { for (const item of this.items) this.handlers.push(() => this.select(item)); return this; }
+  select (item) { this.selected = item; return 'selected ' + item; }
+  scaled (xs) { const out = []; for (const x of xs) out.push(x); return out.map(x => x * this.k); }
+  async scaledLater (xs) { for (const x of xs) await null; return xs.map(x => x * this.k); }
+  argumentsLater () { for (const x of []); return () => [arguments.length, arguments[0]]; }
+}
+class Clicker { count = 0; onClick = () => ++this.count; owner = () => this.constructor.name; }
 
 export const scenarios = {
   // constructors
@@ -102,5 +113,12 @@ export const scenarios = {
     const p = new P(1);
     return [p.x, p.y, p instanceof P];
   },
-  objectMethodWithSuper: log => objectWithSuper.m()
+  objectMethodWithSuper: log => objectWithSuper.m(),
+  // arrows of natively running methods and of field initializers
+  nativeClosuresWithThis: log => new Panel().attach(),
+  nativeClosuresCalledLater: log => { const p = new Panel().attachLater(); return [p.handlers.map(h => h()), p.selected]; },
+  nativeMapCallbackWithThis: log => new Panel().scaled([1, 2]),
+  asyncNativeMapCallbackWithThis: async log => new Panel().scaledLater([1, 2]),
+  nativeClosureArguments: log => new Panel().argumentsLater('P', 'Q')(),
+  fieldArrows: log => { const c = new Clicker(), click = c.onClick, owner = c.owner; return [click(), click(), c.count, owner()]; }
 };

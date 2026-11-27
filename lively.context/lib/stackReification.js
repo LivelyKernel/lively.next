@@ -679,8 +679,8 @@ export class RewrittenClosure extends Closure {
       var func = this.recreateFuncFromSource(this.getRewrittenSource());
       if (this.originalAst.type === 'ArrowFunctionExpression') {
           const factory = this.recreateFuncFromSource('function() { return (' + this.getRewrittenSource() + '); }');
-          const receiver = this.originalFunc && Object.prototype.hasOwnProperty.call(this.originalFunc, '_lexicalThis') ? this.originalFunc._lexicalThis : this.varMapping.this;
-          const args = this.originalFunc && this.originalFunc._lexicalArguments || this.varMapping.arguments;
+          const receiver = Object.prototype.hasOwnProperty.call(original, '_lexicalThis') ? original._lexicalThis : this.varMapping.this;
+          const args = original._lexicalArguments || this.varMapping.arguments;
           func = factory.apply(receiver, args || []);
           defineLexicalCaptures(func, lexicalCaptures(this.originalAst), receiver, args);
       }
