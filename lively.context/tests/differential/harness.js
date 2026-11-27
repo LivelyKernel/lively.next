@@ -1,0 +1,244 @@
+/* global System */
+// Runs the scenarios of the fixture modules in this directory natively and debugged, and describes each run by a
+// normalized outcome: result or thrown error, effect log, debugger stops and debugger windows.
+import { parse, query } from 'lively.ast';
+import { resource } from 'lively.resources';
+import { serialize, deserialize } from 'lively.serializer2';
+import { installModuleDebugger } from '../../lib/module-debugger.js';
+import { run } from '../../lib/stackReification.js';
+
+/**
+ * Entry paths: `module` calls the scenarios of an intercepted copy of the fixture module, `interpreted` of a copy
+ * whose scenarios the debugger interprets from their start, `toggled` of a copy without debugger statements whose
+ * interception `setDebuggingEnabled(true)` enables after loading, and `run` passes the source of each self-contained
+ * scenario to `run()`. Actions: `noStop` runs a copy whose stops are unreachable, `save` runs that copy and saves and
+ * restores the result, the others drive every debugger window that opens with Proceed, a step, Run to Line, or a save
+ * and restore of the stopped computation followed by Proceed.
+ */
+const entries = {
+  module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'stepOut', 'runToLine', 'roundtrip'],
+  interpreted: ['noStop', 'proceed', 'roundtrip'],
+  run: ['noStop', 'proceed', 'stepOver', 'stepInto', 'stepOut', 'roundtrip']
+};
+// The toggle wraps the module's functions and classes, which the scenarios of flow and forms do not use.
+const toggled = { ...entries, toggled: ['noStop'] };
+const fixtures = { flow: entries, forms: entries, classes: toggled, natives: toggled, modules: toggled, saving: { module: ['save'] } };
+export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
+  actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));
+/** Plain modules that the fixtures import; every copy of the fixtures imports its own copies. */
+const dependencies = ['dep.js', 'reader.js'];
+const STEPS = 400, WINDOWS = 8, DEADLINE = 3000, IDLE = 500;
+
+const here = System.decanonicalize('lively.context/tests/differential/harness.js').replace(/harness\.js$/, '');
+const root = 'local://lively-context-differential/';
+const unreachable = 'if (globalThis.lvDiff.never) debugger;';
+const variants = {
+  native: source => source.replace(/\bdebugger;/g, 'globalThis.lvDiff.hits++;'),
+  debug: source => source,
+  noStop: source => source.replace(/\bdebugger;/g, unreachable),
+  interpreted: source => interpretedSource(source),
+  interpretedNoStop: source => variants.noStop(interpretedSource(source)),
+  toggled: source => source.replace(/\bdebugger;/g, ';')
+};
+
+/** The scenario functions of a fixture source: name, source range and body. */
+function scenarioNodes (source) {
+  const declaration = parse(source).body.find(node => node.declaration?.declarations?.[0].id.name === 'scenarios');
+  return declaration.declaration.declarations[0].init.properties.map(({ key, value, method }) =>
+    ({ name: key.name, method, start: value.start, end: value.end, body: value.body }));
+}
+
+/** Starts each scenario body with an unreachable stop and a `for…of` loop, so that the debugger interprets it. */
+function interpretedSource (source) {
+  const prefix = unreachable + ' for (const _ of []) {} ';
+  return scenarioNodes(source).reverse().reduce((result, { start, end, body }) => {
+    if (body.type === 'BlockStatement') return result.slice(0, body.start + 1) + prefix + result.slice(body.start + 1);
+    const arrow = source.indexOf('=>', start) + 2;
+    return result.slice(0, arrow) + ' { ' + prefix + 'return (' + result.slice(arrow, end) + '); }' + result.slice(end);
+  }, source);
+}
+
+/** The effects of a scenario. It lies outside the saved state: a restored computation logs to the same log. */
+class EffectLog {
+  constructor () { this.entries = []; }
+  push (...values) { return this.entries.push(...values); }
+  get length () { return this.entries.length; }
+  __serialize__ () { return { __expr__: 'System.global.lvDiff.log' }; }
+}
+
+/** A completion of a debugger window that ended with an exception. */
+class Thrown { constructor (error) { this.error = error; } }
+
+const describeError = error => error instanceof Error ? error.name + ': ' + error.message : 'throw ' + show(error);
+function show (value) {
+  try {
+    return JSON.stringify(value, (key, v) => v === undefined ? '<undefined>' : typeof v === 'function' ? `<fn ${v.name}>`
+      : typeof v === 'bigint' ? v + 'n' : typeof v === 'symbol' ? String(v) : typeof v === 'number' && !Number.isFinite(v) ? String(v)
+        : v instanceof Promise ? '<promise>' : v instanceof Thrown ? `<thrown ${describeError(v.error)}>`
+          : v instanceof Error ? `<${describeError(v)}>` : v instanceof Map || v instanceof Set ? [v.constructor.name, ...v] : v);
+  } catch (error) { return '<unshowable: ' + error.message + '>'; }
+}
+
+const roundTrip = value => deserialize(JSON.parse(JSON.stringify(serialize(value))));
+/** Saves and restores a stopped computation; a failing save is an outcome of its own. */
+function restore (continuation) {
+  try { return roundTrip(continuation); } catch (error) { throw new Error('save failed: ' + error.message); }
+}
+const drivers = {
+  proceed: c => c.resume(),
+  stepOver: c => c.stepOver(),
+  stepInto: c => c.stepInto(),
+  stepOut: c => c.stepOut(),
+  roundtrip: c => restore(c).resume(),
+  /** Runs to the next source line of the frame, and proceeds where that line has no statement of the frame. */
+  async runToLine (c) {
+    try { return await c.runToLine(c.currentFrame.getPC().loc.start.line + 1); } catch (error) {
+      if (error?.name !== 'DebuggerActionError') throw error;
+      return c.resume();
+    }
+  }
+};
+
+const windows = [];
+const macrotask = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** Resolves to `value`, or to `late` if it does not settle before `deadline`. */
+function beforeDeadline (value, deadline, late) {
+  let timer;
+  return Promise.race([value, new Promise(resolve => { timer = setTimeout(resolve, deadline - Date.now(), late); })])
+    .finally(() => clearTimeout(timer));
+}
+
+/** Runs a debugger window to completion with `driver`, within the step limit and the deadline, counting windows and stops. */
+async function complete ({ continuation, callbacks }, driver, state, deadline) {
+  state.windows++;
+  let c = continuation;
+  try {
+    for (let steps = 0; c?.isContinuation; steps++) {
+      if (steps === STEPS) { state.limit = 'step limit'; return callbacks.onCancel(); }
+      if (c.exception) return callbacks.onComplete(new Thrown(c.exception));
+      if (c.currentFrame.getPC()?.type === 'DebuggerStatement') state.stops++;
+      c = await beforeDeadline(driver(c), deadline, state);
+      if (c === state) { state.limit = 'action never completes'; return callbacks.onCancel(); }
+    }
+  } catch (error) { return callbacks.onComplete(new Thrown(error)); }
+  callbacks.onComplete(c);
+}
+
+/** Starts a `run()` computation; its stop opens a window like a stop of an intercepted module. */
+function startRun (func, log) {
+  return Promise.resolve(run(func, null, [log])).then(result => {
+    if (!result?.isContinuation) return result.returnValue;
+    // run() answers an uncaught exception with a continuation stopped at it.
+    if (result.exception) throw result.exception;
+    return new Promise(resolve => windows.unshift({ continuation: result, callbacks: { onComplete: resolve, onCancel: () => resolve(undefined) } }));
+  });
+}
+
+/** The outcome of `start(log)`; `driver` runs every debugger window that opens, as a user would. */
+async function outcome (start, driver, save) {
+  const state = { log: new EffectLog(), stops: 0, windows: 0, limit: '' }, warnings = [], { warn, error } = console;
+  globalThis.lvDiff = { hits: 0, never: false, log: state.log };
+  console.warn = console.error = (...args) => warnings.push(args.map(String).join(' ').slice(0, 300));
+  let result;
+  Promise.resolve().then(() => start(state.log)).then(value => value instanceof Thrown ? { error: value.error } : { value },
+    error => ({ error })).then(settled => { result = settled; });
+  try {
+    await macrotask();
+    // Without a window to drive, the result settles within IDLE milliseconds or not at all.
+    for (let deadline = Date.now() + DEADLINE, idle = Date.now(); Date.now() < deadline;) {
+      if (state.windows === WINDOWS) { state.limit = 'window limit'; break; }
+      if (windows.length) { await complete(windows.shift(), driver, state, deadline); idle = Date.now(); } else if (!result) {
+        if (Date.now() - idle > IDLE) break;
+        await macrotask();
+      } else { await macrotask(); await macrotask(); if (!windows.length) break; }
+    }
+    if (result && save && !('error' in result)) {
+      try { result = roundTrip({ value: result.value }); } catch (error) { result = { error: new Error('save failed: ' + error.message) }; }
+    }
+  } finally {
+    Object.assign(console, { warn, error });
+    for (const { callbacks } of windows.splice(0)) callbacks.onCancel();
+  }
+  const { log, ...counts } = state;
+  const text = !result ? 'TIMEOUT' : 'error' in result ? 'threw ' + describeError(result.error) : show(result.value);
+  return { result: text + ' log=' + show(log.entries) + (state.limit ? ` (${state.limit})` : ''), hits: globalThis.lvDiff.hits, ...counts, warnings };
+}
+
+/** Writes and imports every copy of the fixtures; returns the module namespaces per variant and the scenarios per fixture. */
+export async function load () {
+  const names = Object.keys(fixtures), sources = {}, modules = {}, scenarios = {};
+  for (const file of [...dependencies, ...names.map(name => name + '.js')]) sources[file] = await resource(here + file).read();
+  for (const [variant, transform] of Object.entries(variants)) {
+    for (const [file, source] of Object.entries(sources)) {
+      const id = root + variant + '/' + file;
+      if (variant === 'native') await System.get('@lively-env').moduleEnv(id).setDebuggingEnabled(false);
+      await resource(id).write(dependencies.includes(file) ? source : transform(source));
+    }
+    modules[variant] = {};
+    for (const name of names) {
+      const id = root + variant + '/' + name + '.js';
+      try { modules[variant][name] = (await System.import(id)).scenarios; } catch (error) { throw new Error(`Loading ${id} failed: ${error.message}`); }
+      if (variant === 'toggled') await System.get('@lively-env').moduleEnv(id).setDebuggingEnabled(true);
+    }
+  }
+  for (const name of names) {
+    const moduleNames = query.topLevelDeclsAndRefs(parse(sources[name + '.js'])).declaredNames;
+    scenarios[name] = scenarioNodes(sources[name + '.js']).map(node => {
+      const source = (node.method ? 'function ' : '') + sources[name + '.js'].slice(node.start, node.end);
+      const selfContained = !query.findGlobalVarRefs(parse('(' + source + ')')).some(ref => moduleNames.includes(ref.name));
+      return { name: node.name, source, selfContained };
+    });
+  }
+  return { modules, scenarios };
+}
+
+export async function unload () {
+  const env = System.get('@lively-env');
+  for (const id of Object.keys(env.loadedModules).filter(id => id.startsWith(root))) await env.moduleEnv(id).unload();
+  await resource(root).remove();
+  delete globalThis.lvDiff;
+}
+
+const compile = source => globalThis.Function('return (' + source + ')')();
+
+/**
+ * Reports `{key, native, debugged}` for `action` of every scenario of `fixture` through `entry` whose key `only`
+ * matches and that `starting(key)` accepts. Stop actions skip scenarios that reach no debugger statement natively;
+ * `run` skips scenarios that use module bindings.
+ */
+export async function runSuite ({ modules, scenarios }, { fixture, entry, action, suite }, { report, starting, only }) {
+  const save = action === 'save', stops = !['noStop', 'save'].includes(action);
+  for (const { name, source, selfContained } of scenarios[fixture]) {
+    const key = suite + '/' + name + ' ' + action;
+    if (only && !only.test(key) || entry === 'run' && !selfContained || !starting(key)) continue;
+    const native = await outcome(entry === 'run' ? log => compile(variants.native(source))(log) : log => modules.native[fixture][name](log), null, save);
+    if (stops && !native.hits) continue;
+    const variant = entry === 'interpreted' ? (stops ? 'interpreted' : 'interpretedNoStop') : entry === 'toggled' ? 'toggled' : stops ? 'debug' : 'noStop';
+    const start = entry === 'run' ? log => startRun(compile(stops ? source : variants.noStop(source)), log) : log => modules[variant][fixture][name](log);
+    report({ key, native, debugged: await outcome(start, drivers[action], save) });
+  }
+}
+
+/**
+ * Whether the debugged outcome matches the native one: the same result and log, one window for the stops of the
+ * scenario (none without stops), and for Proceed, also after a restore, a stop at every debugger statement reached.
+ */
+export function matches (action, { native, debugged }) {
+  if (native.result !== debugged.result || debugged.windows !== (['noStop', 'save'].includes(action) || !native.hits ? 0 : 1)) return false;
+  return !['proceed', 'roundtrip'].includes(action) || native.hits === debugged.stops;
+}
+
+let runtime, open, interception;
+/** Collects the debugger windows that stops open instead of opening the debugger UI. */
+export function installDebugger () {
+  interception = System.debuggerInterception;
+  System.debuggerInterception = true;
+  runtime = installModuleDebugger(System);
+  open = runtime.open;
+  runtime.open = (continuation, callbacks) => { windows.push({ continuation, callbacks }); };
+}
+export function uninstallDebugger () {
+  runtime.open = open;
+  System.debuggerInterception = interception;
+}
