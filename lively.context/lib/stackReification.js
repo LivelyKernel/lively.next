@@ -1173,6 +1173,9 @@ export class Continuation {
 
 }
 
+// A saved continuation leaves out the values that a snapshot cannot hold or restore (see lively-serialize-leniently).
+Object.defineProperty(Continuation.prototype, Symbol.for('lively-serialize-leniently'), {value: true});
+
 /** `result` of an action of a continuation of `computation`; a completion settles the computation. */
 function settleOnCompletion(computation, result) {
   if (result instanceof Promise) return result.then(value => settleOnCompletion(computation, value));

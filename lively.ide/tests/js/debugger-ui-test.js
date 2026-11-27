@@ -4,7 +4,9 @@ import { pt, Color } from 'lively.graphics';
 import { promise, string } from 'lively.lang';
 import { serialize, deserialize } from 'lively.serializer2';
 import * as modules from 'lively.modules';
-import { serializeMorph, loadMorphFromSnapshot } from 'lively.morphic/serialization.js';
+import { Morph } from 'lively.morphic';
+import { Event } from 'lively.morphic/events/Event.js';
+import { serializeMorph, loadMorphFromSnapshot, createMorphSnapshot } from 'lively.morphic/serialization.js';
 import { RuntimeSourceDescriptor } from 'lively.classes/source-descriptors.js';
 import { run, Continuation } from 'lively.context/lib/stackReification.js';
 import { Interpreter } from 'lively.context/lib/interpreter.js';
@@ -161,6 +163,64 @@ describe('lively debugger', function () {
     } finally { await counter.getWindow().close(); }
     expect(results, JSON.stringify(results)).deep.equals([['scopeLesson', 2, [1, 2]], ['loopLesson', 0, [0, 1, 2]]]);
   });
+
+  // The module has a debugger statement, so it is intercepted; no computation of it is stopped.
+  const relaySource = 'import { Morph } from "lively.morphic";\nimport { connect } from "lively.bindings";\n' +
+    'export class Relay extends Morph {\n' +
+    '  static get properties () { return { hits: { defaultValue: 0 }, onFire: { defaultValue: null } }; }\n' +
+    '  onLoad () { connect(this, "tooltip", () => { this.hits++; }); }\n' +
+    '  onMouseDown (evt) { super.onMouseDown(evt); const popup = this.addMorph(new Morph({ name: "popup" }));' +
+    ' connect(popup, "remove", () => { this.closed = true; }); }\n' +
+    '  arm () { const node = this.env.renderer.getNodeForMorph(this), ready = this.whenRendered(), target = document;' +
+    ' this.onFire = () => this.hits; }\n' +
+    '  press (evt) { super.onMouseDown(evt); const node = this.env.renderer.getNodeForMorph(this); this.onFire = () => this.hits + 10;' +
+    ' debugger; return [this.onFire(), typeof evt, typeof node]; }\n' +
+    '}\n';
+  const pointerEvent = morph => new Event('pointerdown', new PointerEvent('pointerdown'), $world.env.eventDispatcher, [morph, $world],
+    $world.firstHand, $world.firstHand?.halo, $world.firstHand?.layoutHalo);
+
+  it('saves and reloads morphs whose closures of debugged code hold events, DOM nodes and connections, as natively', () => withModule('relay.js',
+    relaySource, async ({ Relay }) => {
+      const relay = $world.addMorph(new Relay());
+      try {
+        await relay.whenRendered();
+        relay.onMouseDown(pointerEvent(relay));
+        relay.arm();
+        // A world save loads the snapshot it makes; the packages of the local module are not saved.
+        const snapshot = await createMorphSnapshot(relay, { moduleManager: modules, addPackages: false });
+        const loaded = await loadMorphFromSnapshot(snapshot, { moduleManager: modules });
+        loaded.tooltip = 'changed';
+        expect([loaded.onFire, loaded.attributeConnections.filter(connection => connection.sourceAttrName === 'tooltip').length, loaded.hits])
+          .deep.equals([undefined, 1, 1]);
+        expect(relay.copy().onFire).equals(undefined);
+      } finally { relay.remove(); }
+    }));
+
+  it('saves and reloads a debugger stopped after a super call in an event handler of a morph, and proceeds', () => withModule('pressed.js',
+    relaySource, async ({ Relay }) => {
+      const relay = $world.addMorph(new Relay({ hits: 2 })), runtime = installModuleDebugger(System), open = runtime.open;
+      let model;
+      runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
+      try {
+        await relay.whenRendered();
+        const pending = relay.press(pointerEvent(relay));
+        await promise.waitFor(5000, () => model);
+        // The window and the morph are saved together, as in a world.
+        const holder = $world.addMorph(new Morph({ submorphs: [model.view.getWindow(), relay] }));
+        const snapshot = await createMorphSnapshot(holder, { moduleManager: modules, addPackages: false });
+        const loaded = await loadMorphFromSnapshot(snapshot, { moduleManager: modules });
+        $world.addMorph(loaded);
+        const restored = loaded.submorphs.find(morph => morph.isWindow).targetMorph.viewModel;
+        try {
+          expect([typeof restored.continuation.currentFrame.lookup('evt'), restored.continuation.currentFrame.lookup('node')]).deep.equals(['object', undefined]);
+          expect(await restored.proceed()).deep.equals([12, 'object', 'undefined']);
+          expect(relay.copy().onFire()).equals(12);
+        } finally { restored.sourceBuffers.clear(); if (restored.view.getWindow()?.owner) await restored.closeDebugger(); loaded.remove(); }
+        expect(await model.proceed()).deep.equals([12, 'object', 'object']);
+        expect([await pending, relay.copy().onFire]).deep.equals([[12, 'object', 'object'], undefined]);
+        holder.remove();
+      } finally { runtime.open = open; relay.remove(); }
+    }));
 
   it('keeps original module positions when stepping into a method or nested closure', async () => {
     const counter = new LiveCounter(), moduleSource = RuntimeSourceDescriptor.for(LiveCounter).moduleSource;

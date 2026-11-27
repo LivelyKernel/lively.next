@@ -34,7 +34,8 @@ function classReference(cls, serializer) {
 function saveDeclaringClass(pool) {
   const serializer = pool.expressionSerializer;
   const cls = this.value, {moduleId, stable} = classReference(cls, serializer);
-  if (!stable) throw new Error('Cannot save super callback: declaring class ' + (cls?.name || '<anonymous>') + ' has no stable module reference (' + (moduleId || 'unknown module') + ')');
+  // The save fails, also of a debugger frame, whose values that cannot be saved otherwise restore as undefined.
+  if (!stable) throw Object.assign(new Error('Cannot save super callback: declaring class ' + (cls?.name || '<anonymous>') + ' has no stable module reference (' + (moduleId || 'unknown module') + ')'), {[Symbol.for('lively-serialize-refusal')]: true});
   const expression = serializer.exprStringDecode(serializer.getExpressionForFunction(cls));
   const helperModule = 'lively.context/lib/exception.js';
   return {...expression, __expr__: '__restoreDeclaringClassCell(' + expression.__expr__ + ')',

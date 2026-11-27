@@ -87,6 +87,11 @@ function createsClosures(nodes) {
   return found;
 }
 
+/** Whether `value` is a thenable, such as a Promise; a value whose then property cannot be read is none. */
+function isThenable(value) {
+  try { return !!value && typeof value.then === 'function'; } catch (error) { return false; }
+}
+
 /** Whether `args` is a list of arguments that savedArguments saves: an array or an Arguments object. */
 function isArgumentList(args) { return Array.isArray(args) || Object.prototype.toString.call(args) === '[object Arguments]'; }
 
@@ -2073,8 +2078,9 @@ export class Frame {
   get __dont_serialize__() { return ['alreadyComputed', 'pc', 'pcStatement', 'callSite', 'resumeCaller', 'arguments']; }
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
+    const resumed = this.resumedComputations();
     const computed = Object.fromEntries(Object.entries(this.alreadyComputed)
-      .filter(([, value]) => !value || typeof value.then !== 'function'));
+      .filter(([key, value]) => !isThenable(value) && (!resumed || !/^\d+$/.test(key) || resumed.has(Number(key)))));
     addFn('alreadyComputed', computed);
     addFn('serializedPC', this.pc && this.pc.astIndex);
     addFn('serializedPCStatement', this.pcStatement && this.pcStatement.astIndex);
@@ -2105,6 +2111,27 @@ export class Frame {
     this.pcStatement       = null;  // statement node of the pc
     this.alreadyComputed   = {};    // maps astIndex to values. Filled
                                     // when we unwind from captured state
+  }
+
+  /**
+   * The ast indices of the nodes whose computed values resuming the frame can read, or null for a frame without pc:
+   * the nodes whose innermost statement contains the pc, such as the test of an if statement around it and the callee
+   * and arguments of the call at it. Resuming skips the statements that do not contain the pc.
+   */
+  resumedComputations() {
+    const pc = this.getPC(), root = this.func?.node;
+    if (!pc || !root) return null;
+    const indices = new Set(), enclosing = [true];
+    const isStatement = node => node.type.endsWith('Statement') || node.type === 'VariableDeclaration' || node.type === 'FunctionDeclaration';
+    withMozillaAstDo(root, null, (next, node) => {
+      const statement = node !== root && isStatement(node);
+      if (statement) enclosing.push(node.start <= pc.start && pc.end <= node.end);
+      if (node.astIndex != null && enclosing[enclosing.length - 1]) indices.add(node.astIndex);
+      // A nested function has frames of its own.
+      if (node === root || !['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type)) next();
+      if (statement) enclosing.pop();
+    });
+    return indices;
   }
 
   newFrame(func, scope, mapping) {
@@ -2528,6 +2555,10 @@ export class Scope {
   }
 
 }
+
+// A saved frame, scope or function leaves out the values that a snapshot cannot hold or restore, such as events and
+// DOM nodes, and restores them as undefined (see lively-serialize-leniently in lively.serializer2).
+for (const cls of [Frame, Scope, Function]) Object.defineProperty(cls.prototype, Symbol.for('lively-serialize-leniently'), {value: true});
 
 obj.extend(Scope, {
 

@@ -340,6 +340,65 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('saves a stopped computation whose frame and closures hold values that a snapshot cannot hold or restore, as undefined', async () => {
+    const file = resource('local://closure-persistence/unsaveable.js'), warn = console.warn, warnings = [];
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    console.warn = (...args) => warnings.push(args.join(' '));
+    try {
+      await file.write('export class Holder { constructor () { this.cb = null; } }\n' +
+        'export function hold(n) { const h = new Holder(), loading = new Promise(() => {}), where = new URL("http://localhost/x"), big = BigInt(10);' +
+        ' const bad = {ok: 1, get value () { throw new Error("getter"); }};' +
+        ' const proxy = new Proxy({}, {get () { throw new Error("proxy"); }, ownKeys () { throw new Error("proxy keys"); }});' +
+        ' h.cb = () => n + 1; debugger; return [h.cb(), typeof loading, typeof where, typeof big, bad.ok, typeof proxy]; }\n');
+      const {hold} = await System.import(file.url), pending = hold(1), {continuation, callbacks} = stops.shift();
+      const h = continuation.currentFrame.lookup('h'), json = JSON.stringify(serialize({h, continuation}));
+      // A world loads each object of its snapshot, also those that no property refers to.
+      const restored = deserialize(JSON.parse(json), {skipMigrations: false}), frame = restored.continuation.currentFrame;
+      expect([restored.h.cb(), ...['loading', 'where', 'big', 'proxy'].map(name => frame.lookup(name)), frame.lookup('bad').ok])
+        .deep.equals([2, undefined, undefined, undefined, undefined, 1]);
+      expect(warnings.filter(warning => /is not saved/.test(warning)).length, warnings.join('\n')).at.least(4);
+      expect(restored.continuation.resume()).deep.equals([2, 'undefined', 'undefined', 'undefined', 1, 'undefined']);
+      callbacks.onComplete(await continuation.resume());
+      expect(await pending).deep.equals([2, 'object', 'object', 'bigint', 1, 'object']);
+    } finally {
+      console.warn = warn;
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await System.get('@lively-env').moduleEnv(file.url).unload();
+      await file.remove();
+    }
+  });
+
+  it('saves stops after and inside a super call of a method whose superclass prototype a snapshot cannot save', async () => {
+    const file = resource('local://closure-persistence/super-frames.js'), warn = console.warn;
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    console.warn = () => {};
+    try {
+      // The properties that a Base saves, read on Base.prototype, throw, as those of a Morph prototype do.
+      await file.write('export class Base { get __only_serialize__ () { return this.names.slice(); } m (k) { if (k > 1) debugger; return k; } }\n' +
+        'export class Sub extends Base { constructor () { super(); this.names = []; } after (k) { const r = super.m(k); debugger; return r + 1; }' +
+        ' inside (k) { return super.m(k) + 10; } }\n');
+      const {Sub} = await System.import(file.url), results = [];
+      for (const [method, k] of [['after', 1], ['inside', 2]]) {
+        const pending = new Sub()[method](k), {continuation, callbacks} = stops.shift();
+        results.push(deserialize(JSON.parse(JSON.stringify(serialize({continuation}))), {skipMigrations: false}).continuation.resume());
+        callbacks.onComplete(await continuation.resume());
+        results.push(await pending);
+      }
+      expect(results).deep.equals([2, 2, 12, 12]);
+    } finally {
+      console.warn = warn;
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await System.get('@lively-env').moduleEnv(file.url).unload();
+      await file.remove();
+    }
+  });
+
   it('saves a pending await as a checkpoint and accepts its result without issuing the operation twice', () => {
     const receiver = {calls: 0, later () { this.calls++; return new Promise(() => {}); }};
     const stopped = run(fn('async function task() { debugger; let value = await this.later(); return value + this.calls; }'), null, [],
