@@ -1,5 +1,5 @@
 /*global global, module*/
-import { Scope, Frame, Function as AcornFunction, serializeManagedFunction, scopeOfFrameState } from "./interpreter.js";
+import { Scope, Frame, Function as AcornFunction, serializeManagedFunction, scopeOfFrameState, defineClosureSaving } from "./interpreter.js";
 import { getCurrentASTRegistry, inferFunctionNames } from "lively.context";
 import { custom, query, escodegen, parseFunction, parseMethod, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
 import { addRecorderBindings, callAtNativeBoundary, isRecorderName } from './stackReification.js';
@@ -655,6 +655,7 @@ function registerFrameClosure(f, namespace, ast, parentFrameState, lexical) {
     interpreted.computation = computation;
     return serializeManagedFunction(this, interpreted, pool, snapshots, path);
   }});
+  defineClosureSaving(f, () => isSuspendedComputation(computation) || !!module?.retainRuntimeClosures);
   if (!module) return;
   const original = frameFunction(parentFrameState)?.func || originalFunctions.get(getCurrentASTRegistry()[namespace]?.[ast._parentEntry]);
   const meta = original?.[Symbol.for('lively-object-meta')];

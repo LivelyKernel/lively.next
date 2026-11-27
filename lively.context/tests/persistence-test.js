@@ -399,6 +399,74 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('saves the classes and functions that the modules of saved frames hold by reference and warns about other functions', async () => {
+    const dir = 'local://closure-persistence/held/', warn = console.warn, warnings = [];
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    console.warn = (...args) => warnings.push(args.join(' '));
+    try {
+      await resource(dir + 'dep.js').write('export function twice (x) { return x * 2; }\n' +
+        'export class Base { constructor (name) { this.name = name; } hello () { return "hello " + this.name; } }\n' +
+        'export const util = { twice: x => x * 2 };\n');
+      await resource(dir + 'held.js').write('import { twice, Base, util } from "./dep.js";\n' +
+        'class K { constructor (n) { this.n = n; } static make (n) { debugger; return new this(n).n; } }\n' +
+        'function apply (cb, v) { debugger; return cb(v); }\n' +
+        'export const scenarios = {\n' +
+        '  localClass: () => { const C = K; debugger; return new C(2).n; },\n' +
+        '  importedFunction: () => { const f = twice; debugger; return f(4); },\n' +
+        '  importedClass: () => { const B = Base; debugger; return new B("x").hello(); },\n' +
+        '  staticReceiver: () => K.make(3),\n' +
+        '  functionArgument: () => apply(twice, 5),\n' +
+        '  classArgument: () => apply(C => new C(1).n, K),\n' +
+        '  nativeFunction: () => { const max = Math.max; debugger; return max(1, 2); },\n' +
+        '  boundArgument: () => apply(twice.bind(null), 3),\n' +
+        '  nativeCallback: () => { const f = util.twice; debugger; return f(4); },\n' +
+        '  resolver: () => new Promise(resolve => { debugger; resolve(6); })\n' +
+        '};\n');
+      const {scenarios} = await System.import(dir + 'held.js'), results = {};
+      for (const [name, scenario] of Object.entries(scenarios)) {
+        const pending = scenario(), {continuation, callbacks} = stops.shift();
+        const result = roundTrip({continuation}).continuation.resume();
+        results[name] = result?.isContinuation ? result.exception.constructor.name : result;
+        callbacks.onComplete(await continuation.resume());
+        await pending;
+      }
+      expect(results).deep.equals({localClass: 2, importedFunction: 8, importedClass: 'hello x', staticReceiver: 3, functionArgument: 10,
+        classArgument: 1, nativeFunction: 'TypeError', boundArgument: 'TypeError', nativeCallback: 'TypeError', resolver: 'TypeError'});
+      const unsaved = warnings.filter(warning => /of a saved frame holds/.test(warning)).map(warning => warning.match(/: (.*) of a saved/)[1]);
+      expect(unsaved).deep.equals(['the variable max', 'the variable cb', 'the variable f', 'the variable resolve']);
+    } finally {
+      console.warn = warn;
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      for (const name of ['held.js', 'dep.js']) await System.get('@lively-env').moduleEnv(dir + name).unload();
+      await resource(dir).remove();
+    }
+  });
+
+  it('restores the own name of a recursive top-level function of a module without interception in its saved frame', async () => {
+    const dir = 'local://closure-persistence/own-name/', runtime = installModuleDebugger(System), open = runtime.open;
+    const automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    try {
+      await resource(dir + 'depth.js').write('export function depth (n) { return n > 0 ? depth(n - 1) + 1 : 0; }\n');
+      await resource(dir + 'caller.js').write('import { depth } from "./depth.js";\nexport function measure () { debugger; return depth(2); }\n');
+      const {measure} = await System.import(dir + 'caller.js'), pending = measure(), {continuation, callbacks} = stops.shift();
+      const entered = await (await continuation.stepOver()).stepInto();
+      expect([System.get('@lively-env').moduleEnv(dir + 'depth.js').debuggingEnabled, entered.currentFrame.func.name()]).deep.equals([false, 'depth']);
+      expect(roundTrip({entered}).entered.resume()).equals(2);
+      callbacks.onComplete(await entered.resume());
+      expect(await pending).equals(2);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      for (const name of ['caller.js', 'depth.js']) await System.get('@lively-env').moduleEnv(dir + name).unload();
+      await resource(dir).remove();
+    }
+  });
+
   it('saves a pending await as a checkpoint and accepts its result without issuing the operation twice', () => {
     const receiver = {calls: 0, later () { this.calls++; return new Promise(() => {}); }};
     const stopped = run(fn('async function task() { debugger; let value = await this.later(); return value + this.calls; }'), null, [],

@@ -111,6 +111,32 @@ export default class ExpressionSerializer {
     });
   }
 
+  /**
+   * The expression of the module binding that holds the function `func` (see getExpressionForFunction), or undefined:
+   * the recorder or the exports of the module that the lively-module-meta of `func` names hold `func`, or under its
+   * name a function with the same lively-object-meta, such as a wrapper that intercepts it.
+   */
+  moduleReference (func) {
+    const meta = func[Symbol.for('lively-module-meta')];
+    if (!meta?.pathInPackage) return;
+    const moduleId = meta.package?.name ? joinPath(meta.package.name, meta.pathInPackage) : meta.pathInPackage;
+    let recorder, exports;
+    try { recorder = this.getModuleRecorder(moduleId); exports = this.getModuleExports(moduleId); } catch (error) { return; }
+    const held = recorder?.[func.name], objectMeta = func[Symbol.for('lively-object-meta')];
+    if (held !== func && !(typeof held === 'function' && objectMeta && held[Symbol.for('lively-object-meta')] === objectMeta) &&
+        !Object.values(exports || {}).includes(func)) return;
+    return this.getExpressionForFunction(func);
+  }
+
+  /** The expression of `value` when it is the prototype of a class that its module holds (see moduleReference), or undefined. */
+  prototypeReference (value) {
+    const klass = Object.prototype.hasOwnProperty.call(value, 'constructor') && value.constructor;
+    const reference = typeof klass === 'function' && klass.prototype === value && this.moduleReference(klass);
+    if (!reference) return;
+    const { __expr__, bindings } = this.exprStringDecode(reference);
+    return this.exprStringEncode({ __expr__: __expr__ + '.prototype', bindings });
+  }
+
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   // serialization
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-

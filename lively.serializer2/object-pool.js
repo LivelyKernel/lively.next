@@ -438,8 +438,9 @@ export class ObjectRef {
                     `(serialization path: ${path.join('.')})`);
     }
 
-    // An object marked lively-serialize-leniently, such as a frame of a saved debugger, saves the values that a
-    // snapshot cannot hold or restore, and those whose snapshot fails, as undefined (see snapshotProperty).
+    // An object marked lively-serialize-leniently, such as a frame of a saved debugger, saves the functions and class
+    // prototypes that their modules hold as module references, and the values that a snapshot cannot hold or restore,
+    // and those whose snapshot fails, as undefined (see snapshotProperty).
     const lenient = realObj[lenientKey] === true;
     if (lenient) pool.lenientDepth = (pool.lenientDepth || 0) + 1;
     try {
@@ -485,10 +486,17 @@ export class ObjectRef {
     if (isPrimitive(value)) return value; // stored as is
 
     if (!pool.lenientDepth) return this.snapshotValue(sourceObjId, value, path, serializedObjMap, pool);
+    // A function or class prototype that its module holds is saved as a reference to its module binding.
+    const { expressionSerializer } = pool;
     let reason;
     try {
+      const reference = typeof value === 'object' && expressionSerializer.prototypeReference(value);
+      if (reference) return reference;
       reason = unrestorableValue(value);
-      if (!reason) return this.snapshotValue(sourceObjId, value, path, serializedObjMap, pool);
+      if (!reason) {
+        const serialized = this.snapshotValue(sourceObjId, value, path, serializedObjMap, pool);
+        return serialized === undefined && typeof value === 'function' ? expressionSerializer.moduleReference(value) : serialized;
+      }
     } catch (error) {
       if (error?.[refusalKey]) throw error;
       pool.forget(value, serializedObjMap);

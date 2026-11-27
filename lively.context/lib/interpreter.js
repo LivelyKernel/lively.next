@@ -107,6 +107,7 @@ export function RestoredFunction() {
   Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
     return savesClosure(this.interpretedFunction) ? serializeManagedFunction(this, this.interpretedFunction, pool, snapshots, path) : undefined;
   }});
+  defineClosureSaving(fn, () => savesClosure(fn.interpretedFunction));
   fn.__after_deserialize__ = function() {
     if (!fn.interpretedFunction.node) { fn.interpretedFunction._restoredFunction = fn; return; }
     // A closure restored inside a scope of its scope chain, such as a variable of that scope, completes with that scope.
@@ -152,6 +153,40 @@ function unsavedClassOf(interpreted, serializer) {
 export function savesClosure(interpreted) {
   const {computation} = interpreted;
   return computation === undefined || isSuspendedComputation(computation) || !!interpreted.lexicalScope?.debugModule()?.retainRuntimeClosures;
+}
+
+const savesClosureKey = Symbol.for('lively-debug-saves-closure');
+/** Define on the closure `fn` of debugged code whether a save keeps it, which `saves` answers (see functionSaved). */
+export function defineClosureSaving(fn, saves) {
+  Object.defineProperty(fn, savesClosureKey, {configurable: true, get: saves});
+}
+
+/**
+ * Whether a save keeps the function `fn`: a closure of debugged code that the save keeps (see savesClosure), a
+ * function with a serializer of its own, such as a retained runtime closure, and a function that its module holds,
+ * such as a class or a top-level function, which a saved frame refers to through its module (see moduleReference in
+ * lively.serializer2).
+ */
+function functionSaved(fn, serializer) {
+  const saves = fn[savesClosureKey];
+  if (saves !== undefined) return saves;
+  return typeof fn[Symbol.for('lively-serialize-closure')] === 'function' || typeof fn.__serialize__ === 'function' || !!serializer.moduleReference(fn);
+}
+
+const unsavedFunctionWarnings = new WeakMap();
+/**
+ * Warn once in the save of `pool` that the function `value` that `binding`, a variable, the receiver or an argument of a
+ * saved frame, holds is not saved (see functionSaved), as a native function, a bound function or a callback that native code
+ * created: it restores as undefined.
+ */
+function warnUnsavedFunction(pool, binding, value) {
+  if (typeof value !== 'function') return;
+  try { if (functionSaved(value, pool.expressionSerializer)) return; } catch (error) { /* warn */ }
+  const warned = savedOnce(unsavedFunctionWarnings, pool, pool, () => new Set());
+  if (warned.has(value)) return;
+  warned.add(value);
+  console.warn(`Lively debugger: ${binding} of a saved frame holds ${value.name ? 'the function ' + value.name : 'an anonymous function'}, ` +
+    'which is not saved and restores as undefined: a save keeps the closures of the stopped computation and the functions that their module holds');
 }
 
 const unsavedClassWarnings = new Set();
@@ -1934,6 +1969,7 @@ export class Function {
     Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
       return savesClosure(self) ? serializeManagedFunction(fn, self, pool, snapshots, path) : undefined;
     }});
+    defineClosureSaving(fn, () => savesClosure(self));
     if (fn.methodName && fn.declaredClass)
       fn.displayName = fn.declaredClass + '$' + fn.methodName;
     else if (optFunc && optFunc.displayName)
@@ -2082,6 +2118,8 @@ export class Frame {
     const computed = Object.fromEntries(Object.entries(this.alreadyComputed)
       .filter(([key, value]) => !isThenable(value) && (!resumed || !/^\d+$/.test(key) || resumed.has(Number(key)))));
     addFn('alreadyComputed', computed);
+    warnUnsavedFunction(pool, 'the receiver', this.thisObj);
+    if (this.arguments) Array.from(this.arguments).forEach((value, index) => warnUnsavedFunction(pool, 'argument ' + index, value));
     addFn('serializedPC', this.pc && this.pc.astIndex);
     addFn('serializedPCStatement', this.pcStatement && this.pcStatement.astIndex);
     if (isArgumentList(this.arguments)) addFn('serializedArguments', savedArguments(pool, this.arguments));
@@ -2452,6 +2490,7 @@ export class Scope {
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     const cells = bindingCells(this.mapping);
+    for (const [name, value] of this.savedBindingValues(cells)) warnUnsavedFunction(pool, 'the variable ' + name, value);
     if (cells) {
       addFn('serializedBindingCells', cells);
       const moduleNames = this.mapping[Symbol.for('lively-debug-module-bindings')] || [];
@@ -2467,6 +2506,22 @@ export class Scope {
         .filter(name => !Object.prototype.hasOwnProperty.call(cells, name) && !moduleNames.includes(name)).map(name => [name, this.mapping[name]])));
     }
     else addFn('mapping', this.mapping);
+  }
+
+  /**
+   * The names and values of the variables that the scope saves with its binding `cells`, or with its mapping: none of the
+   * global object or of a mapping that a snapshot refers to by an expression, such as the helpers of the Array replacements.
+   */
+  *savedBindingValues(cells) {
+    const mapping = this.mapping;
+    if (!cells && (mapping === Global || typeof mapping[Symbol.for('lively-serialize-closure')] === 'function' || typeof mapping.__serialize__ === 'function')) return;
+    const moduleNames = mapping[Symbol.for('lively-debug-module-bindings')] || [];
+    for (const name of Object.keys(mapping)) {
+      if (moduleNames.includes(name)) continue;
+      const cell = cells && Object.prototype.hasOwnProperty.call(cells, name) ? cells[name] : undefined;
+      if (cell && (cell.initialized === false || typeof cell.__serialize__ === 'function')) continue;
+      try { yield [name, cell ? cell.value : mapping[name]]; } catch (error) { /* a value that cannot be read is no function to warn about */ }
+    }
   }
 
   /** While the scope is restored, the closures restored inside it wait for it (see RestoredFunction). */
