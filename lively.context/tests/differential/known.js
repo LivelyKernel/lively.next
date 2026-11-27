@@ -46,6 +46,17 @@ const ARRAY_COPIES = readme('Limits / Saved values', 'arrays are saved by value,
 const CAUGHT_OUTSIDE = readme('Interception', 'with the module toggle, an exception that leaves a computation to code outside debugged code, such as a ' +
   'closure that the module created before the toggle or a natively running async function after its first await, opens the debugger also where ' +
   'that code catches it');
+const RUN_EXCEPTION_STOP = readme('Limits / Stepping and resuming', 'an Error that no catch clause receives stops a run() computation ' +
+  'before the finally blocks around it run; the caller of run() receives the exception stop');
+const EXCEPTION_STOP = readme('Interception; Limits / Stepping and resuming', 'with interception enabled explicitly, an Error that leaves the ' +
+  'computation to a caller outside debugged code stops before the finally blocks around it run, and closing the debugger resolves the call to undefined');
+const PROMISES = readme('Limits / Saved values', 'Promises restore as undefined');
+const DESKTOP_READER = readme('Desktop scope reader', 'Step Into a class method of a module without interception that uses module variables, ' +
+  'such as Closure of lively.lang or Group of lively.bindings, needs the reader and fails with Missing closure bindings');
+const RESTORED_CONNECTIONS = readme('Limits / Saved values', 'a restored frame holds copies of the objects that it held; loading the copies ' +
+  'of objects that a lively.bindings connection joins fires the connection once with undefined');
+const OWN_NAME_IDENTITY = readme('Appendix / Reflection', 'inside a named function expression of an intercepted module, its own name is the ' +
+  'function that the debugger compiles, not the function that the module holds');
 const TOP_LEVEL_ARROW = readme('Appendix / this, new.target and strictness', 'a top-level arrow function of an intercepted module, which the debugger compiles ' +
   'from its own source, reads an undefined this as globalThis');
 
@@ -117,5 +128,18 @@ export const known = {
   'morphs@toggled/errorInHandlerCaught noStop': CAUGHT_OUTSIDE,
   'classes@toggled/caughtAfterAwaitInNativeLoop noStop': CAUGHT_OUTSIDE,
   'binds/boundArrow noStop': TOP_LEVEL_ARROW,
-  'binds/boundStopping,boundStoppingAfterStop,boundStoppingInMap roundtrip rtStepInto': UNHELD_FUNCTIONS
+  'binds/boundStopping,boundStoppingAfterStop,boundStoppingInMap roundtrip rtStepInto': UNHELD_FUNCTIONS,
+  'tryfin@run/uncaughtThroughFinally,uncaughtThroughFinallyInCallee,uncaughtThroughNestedFinally,uncaughtThroughFinallyOfCaller,uncaughtAfterCatchRethrow,stopInCalleeThenThrowsThroughFinallyUncaught stops': RUN_EXCEPTION_STOP,
+  'tryfin@run/asyncRejectUncaughtFinally *': RUN_EXCEPTION_STOP,
+  'tryfin@toggledDebug/uncaughtThroughFinally,uncaughtThroughFinallyInCallee,uncaughtThroughNestedFinally,uncaughtThroughFinallyOfCaller,uncaughtAfterCatchRethrow,conditionalReturnInFinallyNotTakenUncaught,innerBlockBreakInFinallyUncaught,throwFromFinallyUncaught,finallyReturnInLoopWithThrowingCall,asyncRejectUncaughtFinally,stopInCalleeThenThrowsThroughFinallyUncaught,doWhileFinallyContinue proceed stepOver stepInto': EXCEPTION_STOP,
+  'tryfin2@toggledDebug/stopInFinallyOfThrowUncaught proceed stepOver stepInto': EXCEPTION_STOP,
+  'tryfin,tryfin@toggledDebug/generatorStopInFinally stops': NATIVE_ITERATION,
+  'asyncs@toggled/lockReleasedAfterFailure noStop': CAUGHT_OUTSIDE,
+  'asyncstops,asyncstops@interpreted,asyncstops@toggledDebug/stopInCallerWhileCalleeRejects roundtrip': PROMISES,
+  'ownname/namedFunctionExpression noStop': OWN_NAME_IDENTITY,
+  'realbind/connectMethod,disconnectInHandler,onceConnection,handlerThrowsCaught,handlerThrowsCaughtNoLoop,langCallbacks stepInto': DESKTOP_READER,
+  'realbind/connectMethod,disconnectInHandler,onceConnection,handlerThrowsCaught roundtrip': RESTORED_CONNECTIONS,
+  'realbind@interpreted/connectMethod,onceConnection,handlerThrowsCaught roundtrip': RESTORED_CONNECTIONS,
+  'realbind*/langDeferred roundtrip': PROMISES,
+  'realbind*/connectArrowInMethod stops': UNSUPPORTED
 };

@@ -10,12 +10,13 @@ import { run } from '../../lib/stackReification.js';
 /**
  * Entry paths: `module` calls the scenarios of an intercepted copy of the fixture module, `interpreted` of a copy
  * whose scenarios the debugger interprets from their start, `toggled` of a copy without debugger statements whose
- * interception `setDebuggingEnabled(true)` enables after loading, and `run` passes the source of each self-contained
- * scenario to `run()`. Actions: `noStop` runs a copy whose stops are unreachable, `save` runs that copy and saves and
- * restores the result, the others drive every debugger window that opens with Proceed, a step, Run to Line, or a save
- * and restore of the stopped computation followed by Proceed (`roundtrip`), by a second save and restore and Proceed
- * (`rtTwice`), or by Proceed and a save and restore of the result (`roundtripSave`), or with a save and restore before
- * every Step Over or Step Into (`rtStepOver`, `rtStepInto`).
+ * interception `setDebuggingEnabled(true)` enables after loading, `toggledDebug` of a copy with debugger statements
+ * whose interception is enabled the same way, and `run` passes the source of each self-contained scenario to `run()`.
+ * Actions: `noStop` runs a copy whose stops are unreachable, `save` runs that copy and saves and restores the result,
+ * the others drive every debugger window that opens with Proceed, a step, Run to Line, or a save and restore of the
+ * stopped computation followed by Proceed (`roundtrip`), by a second save and restore and Proceed (`rtTwice`), or by
+ * Proceed and a save and restore of the result (`roundtripSave`), or with a save and restore before every Step Over or
+ * Step Into (`rtStepOver`, `rtStepInto`).
  */
 const entries = {
   module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'stepOut', 'runToLine', 'roundtrip'],
@@ -26,6 +27,8 @@ const entries = {
 const toggled = { ...entries, toggled: ['noStop'] };
 /** `paths` whose module entry also runs `actions`, which save and restore more often and cost more time. */
 const saving = (paths, ...actions) => ({ ...paths, module: [...paths.module, ...actions] });
+// With interception enabled explicitly, exceptions that leave a computation to code outside debugged code stop.
+const exceptionStops = { ...entries, toggledDebug: ['proceed', 'stepOver', 'stepInto', 'roundtrip'] };
 const fixtures = {
   flow: entries,
   forms: entries,
@@ -35,7 +38,13 @@ const fixtures = {
   saving: { module: ['save'] },
   closures: saving(entries, 'rtStepOver', 'rtTwice', 'roundtripSave'),
   morphs: saving({ module: entries.module, interpreted: entries.interpreted, toggled: ['noStop'] }, 'rtStepInto', 'roundtripSave'),
-  binds: saving({ module: entries.module, toggled: ['noStop'] }, 'rtStepInto')
+  binds: saving({ module: entries.module, toggled: ['noStop'] }, 'rtStepInto'),
+  tryfin: exceptionStops,
+  tryfin2: exceptionStops,
+  asyncs: { module: ['noStop'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
+  asyncstops: exceptionStops,
+  ownname: { module: entries.module, interpreted: entries.interpreted, toggled: ['noStop'] },
+  realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));
@@ -52,8 +61,11 @@ const variants = {
   noStop: source => source.replace(/\bdebugger;/g, unreachable),
   interpreted: source => interpretedSource(source),
   interpretedNoStop: source => variants.noStop(interpretedSource(source)),
-  toggled: source => source.replace(/\bdebugger;/g, ';')
+  toggled: source => source.replace(/\bdebugger;/g, ';'),
+  toggledDebug: source => source
 };
+/** The variants whose interception `setDebuggingEnabled(true)` enables after loading. */
+const toggledVariants = ['toggled', 'toggledDebug'];
 
 /** The scenario functions of a fixture source: name, source range and body. */
 function scenarioNodes (source) {
@@ -80,16 +92,12 @@ class EffectLog {
   __serialize__ () { return { __expr__: 'System.global.lvDiff.log' }; }
 }
 
-/** A completion of a debugger window that ended with an exception. */
-class Thrown { constructor (error) { this.error = error; } }
-
 const describeError = error => error instanceof Error ? error.name + ': ' + error.message : 'throw ' + show(error);
 function show (value) {
   try {
     return JSON.stringify(value, (key, v) => v === undefined ? '<undefined>' : typeof v === 'function' ? `<fn ${v.name}>`
       : typeof v === 'bigint' ? v + 'n' : typeof v === 'symbol' ? String(v) : typeof v === 'number' && !Number.isFinite(v) ? String(v)
-        : v instanceof Promise ? '<promise>' : v instanceof Thrown ? `<thrown ${describeError(v.error)}>`
-          : v instanceof Error ? `<${describeError(v)}>` : v instanceof Map || v instanceof Set ? [v.constructor.name, ...v] : v);
+        : v instanceof Promise ? '<promise>' : v instanceof Error ? `<${describeError(v)}>` : v instanceof Map || v instanceof Set ? [v.constructor.name, ...v] : v);
   } catch (error) { return '<unshowable: ' + error.message + '>'; }
 }
 
@@ -127,29 +135,40 @@ function beforeDeadline (value, deadline, late) {
     .finally(() => clearTimeout(timer));
 }
 
-/** Runs a debugger window to completion with `driver`, within the step limit and the deadline, counting windows and stops. */
+/**
+ * Runs a debugger window to completion with `driver`, within the step limit and the deadline, counting windows and
+ * stops. At an exception stop, which no action continues, and after a failing action, the window closes, as a user
+ * closes the debugger; the window of a `run()` computation answers an exception stop to its caller instead (see
+ * startRun).
+ */
 async function complete ({ continuation, callbacks }, driver, state, deadline) {
   state.windows++;
   let c = continuation;
   try {
     for (let steps = 0; c?.isContinuation; steps++) {
       if (steps === STEPS) { state.limit = 'step limit'; return callbacks.onCancel(); }
-      if (c.exception) return callbacks.onComplete(new Thrown(c.exception));
+      if (c.exception && callbacks.onExceptionStop) return callbacks.onExceptionStop(c.exception);
+      if (c.exception) { state.limit = 'closed at the exception stop ' + describeError(c.exception); return callbacks.onCancel(); }
       if (c.currentFrame.getPC()?.type === 'DebuggerStatement') state.stops++;
       c = await beforeDeadline(driver(c), deadline, state);
       if (c === state) { state.limit = 'action never completes'; return callbacks.onCancel(); }
     }
-  } catch (error) { return callbacks.onComplete(new Thrown(error)); }
+  } catch (error) { state.limit = 'action failed with ' + describeError(error); return callbacks.onCancel(); }
   callbacks.onComplete(c);
 }
 
-/** Starts a `run()` computation; its stop opens a window like a stop of an intercepted module. */
+/**
+ * Starts a `run()` computation; its stop opens a window like a stop of an intercepted module. run() answers an uncaught
+ * exception with a continuation stopped at it, which the caller of run() receives as the exception, also after a stop.
+ */
 function startRun (func, log) {
   return Promise.resolve(run(func, null, [log])).then(result => {
     if (!result?.isContinuation) return result.returnValue;
-    // run() answers an uncaught exception with a continuation stopped at it.
     if (result.exception) throw result.exception;
-    return new Promise(resolve => windows.unshift({ continuation: result, callbacks: { onComplete: resolve, onCancel: () => resolve(undefined) } }));
+    return new Promise((resolve, reject) => windows.unshift({ continuation: result, callbacks: {
+      onComplete: value => value?.isThrowCompletion ? reject(value.error) : resolve(value), onCancel: () => resolve(undefined),
+      onExceptionStop: reject
+    } }));
   });
 }
 
@@ -159,8 +178,7 @@ async function outcome (start, driver, save) {
   globalThis.lvDiff = { hits: 0, never: false, log: state.log };
   console.warn = console.error = (...args) => warnings.push(args.map(String).join(' ').slice(0, 300));
   let result;
-  Promise.resolve().then(() => start(state.log)).then(value => value instanceof Thrown ? { error: value.error } : { value },
-    error => ({ error })).then(settled => { result = settled; });
+  Promise.resolve().then(() => start(state.log)).then(value => ({ value }), error => ({ error })).then(settled => { result = settled; });
   try {
     await macrotask();
     // Without a window to drive, the result settles within IDLE milliseconds or not at all.
@@ -197,7 +215,7 @@ export async function load () {
     for (const name of names) {
       const id = root + variant + '/' + name + '.js';
       try { modules[variant][name] = (await System.import(id)).scenarios; } catch (error) { throw new Error(`Loading ${id} failed: ${error.message}`); }
-      if (variant === 'toggled') await System.get('@lively-env').moduleEnv(id).setDebuggingEnabled(true);
+      if (toggledVariants.includes(variant)) await System.get('@lively-env').moduleEnv(id).setDebuggingEnabled(true);
     }
   }
   for (const name of names) {
@@ -232,7 +250,8 @@ export async function runSuite ({ modules, scenarios }, { fixture, entry, action
     if (only && !only.test(key) || entry === 'run' && !selfContained || !starting(key)) continue;
     const native = await outcome(entry === 'run' ? log => compile(variants.native(source))(log) : log => modules.native[fixture][name](log), null, save);
     if (stops && !native.hits) continue;
-    const variant = entry === 'interpreted' ? (stops ? 'interpreted' : 'interpretedNoStop') : entry === 'toggled' ? 'toggled' : stops ? 'debug' : 'noStop';
+    const variant = entry === 'interpreted' ? (stops ? 'interpreted' : 'interpretedNoStop') : entry === 'toggled' ? 'toggled'
+      : entry === 'toggledDebug' ? (stops ? 'toggledDebug' : 'toggled') : stops ? 'debug' : 'noStop';
     const start = entry === 'run' ? log => startRun(compile(stops ? source : variants.noStop(source)), log) : log => modules[variant][fixture][name](log);
     report({ key, native, debugged: await outcome(start, drivers[action], save) });
   }
