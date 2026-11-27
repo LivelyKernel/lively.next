@@ -13,7 +13,9 @@ import { run } from '../../lib/stackReification.js';
  * interception `setDebuggingEnabled(true)` enables after loading, and `run` passes the source of each self-contained
  * scenario to `run()`. Actions: `noStop` runs a copy whose stops are unreachable, `save` runs that copy and saves and
  * restores the result, the others drive every debugger window that opens with Proceed, a step, Run to Line, or a save
- * and restore of the stopped computation followed by Proceed.
+ * and restore of the stopped computation followed by Proceed (`roundtrip`), by a second save and restore and Proceed
+ * (`rtTwice`), or by Proceed and a save and restore of the result (`roundtripSave`), or with a save and restore before
+ * every Step Over or Step Into (`rtStepOver`, `rtStepInto`).
  */
 const entries = {
   module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'stepOut', 'runToLine', 'roundtrip'],
@@ -22,7 +24,16 @@ const entries = {
 };
 // The toggle wraps the module's functions and classes, which the scenarios of flow and forms do not use.
 const toggled = { ...entries, toggled: ['noStop'] };
-const fixtures = { flow: entries, forms: entries, classes: toggled, natives: toggled, modules: toggled, saving: { module: ['save'] } };
+/** `paths` whose module entry also runs `actions`, which save and restore more often and cost more time. */
+const saving = (paths, ...actions) => ({ ...paths, module: [...paths.module, ...actions] });
+const fixtures = {
+  flow: entries,
+  forms: entries,
+  classes: toggled,
+  natives: saving(toggled, 'rtStepInto'),
+  modules: saving(toggled, 'rtStepInto'),
+  saving: { module: ['save'] }
+};
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));
 /** Plain modules that the fixtures import; every copy of the fixtures imports its own copies. */
@@ -90,6 +101,10 @@ const drivers = {
   stepInto: c => c.stepInto(),
   stepOut: c => c.stepOut(),
   roundtrip: c => restore(c).resume(),
+  rtTwice: c => restore(restore(c)).resume(),
+  roundtripSave: c => restore(c).resume(),
+  rtStepOver: c => restore(c).stepOver(),
+  rtStepInto: c => restore(c).stepInto(),
   /** Runs to the next source line of the frame, and proceeds where that line has no statement of the frame. */
   async runToLine (c) {
     try { return await c.runToLine(c.currentFrame.getPC().loc.start.line + 1); } catch (error) {
@@ -208,7 +223,7 @@ const compile = source => globalThis.Function('return (' + source + ')')();
  * `run` skips scenarios that use module bindings.
  */
 export async function runSuite ({ modules, scenarios }, { fixture, entry, action, suite }, { report, starting, only }) {
-  const save = action === 'save', stops = !['noStop', 'save'].includes(action);
+  const save = action === 'save' || action === 'roundtripSave', stops = !['noStop', 'save'].includes(action);
   for (const { name, source, selfContained } of scenarios[fixture]) {
     const key = suite + '/' + name + ' ' + action;
     if (only && !only.test(key) || entry === 'run' && !selfContained || !starting(key)) continue;
@@ -226,7 +241,7 @@ export async function runSuite ({ modules, scenarios }, { fixture, entry, action
  */
 export function matches (action, { native, debugged }) {
   if (native.result !== debugged.result || debugged.windows !== (['noStop', 'save'].includes(action) || !native.hits ? 0 : 1)) return false;
-  return !['proceed', 'roundtrip'].includes(action) || native.hits === debugged.stops;
+  return !['proceed', 'roundtrip', 'rtTwice', 'roundtripSave'].includes(action) || native.hits === debugged.stops;
 }
 
 let runtime, open, interception;

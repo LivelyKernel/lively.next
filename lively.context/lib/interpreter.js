@@ -116,7 +116,7 @@ export function RestoredFunction() {
     for (let scope = fn.interpretedFunction.lexicalScope; scope; scope = scope.parentScope)
       if (scope.restoredClosures) return scope.restoredClosures.push(fn);
     Object.assign(fn, fn.interpretedFunction.asFunction());
-    Object.defineProperty(fn, 'name', {value: fn.interpretedFunction.name(), configurable: true});
+    Object.defineProperty(fn, 'name', {value: fn.interpretedFunction.name() || '', configurable: true});
   };
   return fn;
 }
@@ -242,6 +242,27 @@ function deleteMember(object, key, strict) {
 
 /** The function declarations among the statements `nodes`, which a block binds at its start. */
 function functionDeclarations(nodes) { return nodes.filter(node => node.type === 'FunctionDeclaration'); }
+
+const loopTypes = ['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement'];
+/**
+ * Whether the finally block `block` can end with a return, a labeled break or continue, or a break or continue of a
+ * loop or switch around the try statement: such an end replaces an exception that reaches the block.
+ */
+function completesAbruptly(block) {
+  let found = false;
+  const visit = (node, inLoop, inSwitch) => {
+    if (found || !node || typeof node.type !== 'string' || /Function|Class/.test(node.type)) return;
+    if (node.type === 'ReturnStatement' || node.type === 'BreakStatement' && (node.label || !inLoop && !inSwitch) ||
+        node.type === 'ContinueStatement' && (node.label || !inLoop)) return found = true;
+    const loop = inLoop || loopTypes.includes(node.type), switches = inSwitch || node.type === 'SwitchStatement';
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(child => visit(child, loop, switches));
+      else if (value && typeof value.type === 'string') visit(value, loop, switches);
+    }
+  };
+  visit(block, false, false);
+  return found;
+}
 
 /** The value that a logical assignment returns instead of assigning one. */
 const unassigned = Symbol('unassigned');
@@ -884,9 +905,9 @@ export class Interpreter {
         if (inHandler) this.accept(node.handler, state);
       } catch (error) {
         const unwind = error?.isUnwindException ? error : error?.unwindException;
-        // The finalizer runs before a catch clause of this frame or of a caller receives the exception;
-        // other unwinds keep the frame at the stop or throw.
-        if (unwind && (isControlSignal(unwind.error) || !node.finalizer || !frame.catchesExceptionAt(node))) throw error;
+        // The finalizer runs before a catch clause of this frame or of a caller receives the exception, and when it
+        // can replace the exception (see completesAbruptly); other unwinds keep the frame at the stop or throw.
+        if (unwind && (isControlSignal(unwind.error) || !node.finalizer || !completesAbruptly(node.finalizer) && !frame.catchesExceptionAt(node))) throw error;
         completion.error = unwind ? this.releaseCaughtUnwind(unwind, frame) : error;
         completion.hasError = true;
         frame.setScope(scope);
@@ -2013,7 +2034,7 @@ export class Function {
     markInstrumented(fn);
     const module = this.lexicalScope?.debugModule();
     if (module) fn = module.System.get('@lively-env').moduleDebugger.wrapFunction(fn, module);
-    this._cachedFunction = fn;
+    return this._cachedFunction = fn;
   }
 
   /**
@@ -2111,7 +2132,7 @@ export class Function {
   }
 
   asFunction() {
-    return this.prepareFunction() && this._cachedFunction;
+    return this.prepareFunction();
   }
 
   resume(frame) {
@@ -2367,10 +2388,16 @@ export class Frame {
 
   getException() { return this.exception; }
 
+  /**
+   * Whether a try statement of this frame receives an exception thrown at `pc`: one whose block holds `pc` and that
+   * has a catch clause, or one whose block or catch clause holds `pc` and whose finally block can replace the
+   * exception (see completesAbruptly).
+   */
   canCatchAt(pc) {
     let handled = false;
+    const inside = node => !!node && node.start <= pc.start && pc.end <= node.end;
     walk.simple(this.func.node.body, {TryStatement(node) {
-      if (node.handler && node.block.start <= pc.start && pc.end <= node.block.end) handled = true;
+      if (inside(node.block) && node.handler || (inside(node.block) || inside(node.handler)) && completesAbruptly(node.finalizer)) handled = true;
     }}, custom.visitors.stopAtFunctions);
     return handled;
   }

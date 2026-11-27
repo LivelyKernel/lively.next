@@ -25,12 +25,10 @@ const CLASS_EXPRESSION = 'round7-1806-loader.md Low 2: a class expression counts
 const SUPER_OPTIONAL = 'round7-1806-loader.md Low 1: super.m?.() of a debugged class method throws where m is missing';
 const COMPOUND_EXPORT = 'round7-1806-engine.md (compound-assignment export bug of main): compiled module code exports the right-hand side of x += …, debugged code the new value';
 const UNHELD_FUNCTIONS = readme('Limits / Saving', 'functions that no module holds restore undefined with a warning');
-const FINALLY_RETURN = readme('Limits / Stepping and resuming', 'finally { return } does not override a throw in interpreted frames');
 const PATTERN_CLOSE = readme('Limits / Stepping and resuming', 'Step Into an array-pattern assignment whose setter throws repeats the iterator\'s return() every step');
 const COMPOUND_STEP = readme('Limits / Stepping and resuming', 'Step Into a call in x += f() reads x after the call');
 const RUN_CALLBACKS = readme('Limits / Stepping and resuming', 'under run(), callbacks that native code calls later (Promise.then, setTimeout) skip their stops without a warning');
 const SYMBOL_KEYS = readme('Limits / Saving', 'save and restore drop the symbol-keyed properties of plain objects in frames');
-const RESTORED_SOURCE = readme('Limits / Saving', 'the toString of a restored closure returns the source of its wrapper');
 const BIGINT_SAVE = readme('Limits / Saving', 'a stopped function containing a BigInt literal cannot be resumed after a save');
 const ACCESSOR_READS = readme('Limits / Saving', 'saving a debugger reads the accessors of plain objects its frames hold: a getter with a stop opens a debugger ' +
   'during the save, and the saved value is left out');
@@ -43,7 +41,6 @@ export const known = {
   'flow@interpreted/asyncCallOrder roundtrip': MICROTASKS,
   'flow*/forOfBreakCloses roundtrip': NATIVE_ITERATOR_SAVE,
   'flow,flow@run/generatorReturnRunsFinally roundtrip': NATIVE_ITERATOR_SAVE,
-  'flow*/finallyOverridesThrow proceed stepOver stepInto stepOut runToLine': FINALLY_RETURN,
   'flow*/iteratorCloseOnThrow stepInto': PATTERN_CLOSE,
   'flow*/iteratorCloseOnThrow roundtrip': SYMBOL_KEYS,
   'forms,forms@interpreted/methodSource *': REFLECTION,
@@ -57,7 +54,6 @@ export const known = {
   'forms,forms@run/bodyVarNamedLikeParameter stepInto roundtrip': PARAMETER_CLOSURES,
   'forms*/compoundReadsFirst stepInto': COMPOUND_STEP,
   'forms*/iteratorCloseOnEarlyExit roundtrip': SYMBOL_KEYS,
-  'forms@run/methodSource roundtrip': RESTORED_SOURCE,
   'forms*/numbersAndSpreads roundtrip': BIGINT_SAVE,
   'classes*/superOptionalCall *': SUPER_OPTIONAL,
   'classes*/reflectConstruct stops': REFLECT_CONSTRUCT,
@@ -73,12 +69,13 @@ export const known = {
   'natives/generatorInForOfOfNativeFunction stops': NATIVE_ITERATION,
   'natives*/stopBeforeFirstAwait stops': ASYNC,
   'natives*/uninstrumentedCaller,findWithStop,mapForEachWithStop,jsonReviver,replaceCallback stops': NATIVE_CALLER,
-  'natives*/boundPartial,promiseResolverInTimer roundtrip': UNHELD_FUNCTIONS,
-  'natives*/functionConstructor roundtrip': LOCAL_CLASS_SAVE,
+  'natives*/boundPartial,promiseResolverInTimer roundtrip rtStepInto': UNHELD_FUNCTIONS,
+  'natives/timerCallback rtStepInto': UNHELD_FUNCTIONS,
+  'natives*/functionConstructor roundtrip rtStepInto': LOCAL_CLASS_SAVE,
   'natives@run/literalAccessors roundtrip': ACCESSOR_SAVE,
-  'natives,natives@interpreted/literalAccessors,definedAccessor roundtrip': ACCESSOR_READS,
+  'natives,natives@interpreted/literalAccessors,definedAccessor roundtrip rtStepInto': ACCESSOR_READS,
   'natives@run/promiseCallback,timerCallback stops': RUN_CALLBACKS,
   'modules,modules@interpreted/exportUpdates *': COMPOUND_EXPORT,
   'modules,modules@interpreted/plainCallReceiver *': PLAIN_CALL_THIS,
-  'modules*/importedFunction,builtinFunction,callbackParameter,boundParameter roundtrip': UNHELD_FUNCTIONS
+  'modules*/importedFunction,builtinFunction,callbackParameter,boundParameter roundtrip rtStepInto': UNHELD_FUNCTIONS
 };

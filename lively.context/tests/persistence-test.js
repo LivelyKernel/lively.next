@@ -93,6 +93,19 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('steps into the closures and object methods of a restored frame, which return their source as written', () => {
+    for (const [source, written, expected] of [
+      ['function task() { const make = k => () => k * 3; const f = make(2); debugger; return f(); }', ['f', '() => k * 3'], 6],
+      ['function task() { const o = {k: 2, m(x) { return this.k * x; }}; debugger; return o.m(3); }', ['o', 'm(x) { return this.k * x; }'], 6],
+      ['function task() { let n = 1; const bump = () => ++n; debugger; bump(); return n; }', ['bump', '() => ++n'], 2]]) {
+      let state = roundTrip(run(fn(source), null, [], {}));
+      const value = state.currentFrame.lookup(written[0]);
+      expect(String(typeof value === 'function' ? value : value.m), source).equals(written[1]);
+      for (let steps = 0; state?.isContinuation && steps < 20; steps++) state = state.stepInto();
+      expect(state, source).equals(expected);
+    }
+  });
+
   it('saves a stop 150 frames deep in a recursion completely, next to an ordinary object that its frames refer to', () => {
     const source = 'function task(shared) { const down = (n, acc) => { if (n === 0) { debugger; return acc + shared.tag; }' +
       ' return down(n - 1, acc + 1); }; return down(150, 0); }';
