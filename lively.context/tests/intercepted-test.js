@@ -366,6 +366,36 @@ describe('intercepted module semantics', function () {
     } finally { await counter.unload(); await resource(counterId).remove(); }
   });
 
+  it('applies a saved top-level function and refuses to apply a saved closure, also to a restarted frame', async () => {
+    const editsId = 'local://intercepted-edits/top.js', edits = moduleEnv(editsId);
+    const source = 'export let total = 0; function helper(x) { return x * 100; } const LIMIT = 7;\n' +
+      'export function top(amount) { var a = amount; debugger; let r = a; return r; }\n' +
+      'export function make() { return amount => { var a = amount; debugger; let r = a; return r; }; }\n' +
+      'export function viaClosure() { return make()(2); }\n';
+    const editedTop = source.replace('let r = a; return r; }\n', 'let r = helper(a) + LIMIT; total = r; return r; }\n');
+    const editedClosure = source.replace('let r = a; return r; }; }', 'let r = a * 3; return r; }; }');
+    await resource(editsId).write(source);
+    try {
+      const exports = await System.import(editsId), results = [];
+      for (const [run, edited] of [['top', editedTop], ['viaClosure', editedClosure], ['viaClosure', editedTop]]) {
+        for (const action of ['applySavedMethod', 'restartFrame']) {
+          await edits.changeSource(source, {doSave: false});
+          const pending = run === 'top' ? exports.top(2) : exports.viaClosure(), {continuation, callbacks} = await nextStop();
+          await edits.changeSource(edited, {doSave: false});
+          let result;
+          try { result = await continuation[action](); } catch (error) { results.push(error.message.split(':')[0]); result = continuation; }
+          while (result?.isContinuation && !result.exception) result = await result.resume();
+          callbacks.onComplete(result?.isContinuation ? undefined : result);
+          results.push([run, action, await pending, exports.total]);
+        }
+      }
+      const refusal = 'The debugger cannot find the saved source of the selected frame, which runs a closure or a function that its module does not hold by its name';
+      expect(results).deep.equals([['top', 'applySavedMethod', 207, 207], ['top', 'restartFrame', 207, 207],
+        refusal, ['viaClosure', 'applySavedMethod', 2, 0], refusal, ['viaClosure', 'restartFrame', 2, 0],
+        ['viaClosure', 'applySavedMethod', 2, 0], ['viaClosure', 'restartFrame', 2, 0]]);
+    } finally { await edits.unload(); await resource(editsId).remove(); }
+  });
+
   it('steps into a top-level function of a module without interception, which reads and assigns its module variables', async () => {
     const depId = 'local://intercepted-steps/dep.js', callerId = 'local://intercepted-steps/caller.js';
     await resource(depId).write('export let count = 0; export function bump(n = 1) { count += n; return count; }');

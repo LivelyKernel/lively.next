@@ -469,6 +469,38 @@ describe('lively debugger', function () {
       expect(counter.count).equals(6);
     }));
 
+  it('reports whether Apply Saved Method and Restart Frame run the saved source of a top-level function or refuse a closure', () => withModule('top.js',
+    'export function top (amount) { var a = amount; debugger; let r = a; return r; }\n' +
+    'export function make () { return amount => { var a = amount; debugger; let r = a; return r; }; }\n',
+    async ({ top, make }, { mod }) => {
+      const source = await mod.source(), runtime = installModuleDebugger(System), open = runtime.open, models = [], reports = [];
+      runtime.open = async (continuation, callbacks) => {
+        const model = await debuggerFor(continuation, callbacks);
+        model.view.setStatusMessage = message => reports.push(message);
+        model.view.showError = message => reports.push(message);
+        models.push(model);
+      };
+      try {
+        const results = [];
+        for (const [call, edit, action] of [[() => top(2), ['let r = a;', 'let r = a * 3;'], 'applySavedMethod'],
+          [() => top(2), ['let r = a;', 'let r = a * 4;'], 'restartFrame'], [() => make()(2), ['let r = a; return r; };', 'let r = a * 5; return r; };'], 'applySavedMethod']]) {
+          await mod.changeSource(source, { doSave: false });
+          const pending = call();
+          await promise.waitFor(5000, () => models.length);
+          const model = models.shift();
+          await mod.changeSource(source.replace(...edit), { doSave: false });
+          await model[action]();
+          let result = await model.proceed();
+          while (result?.isContinuation) result = await model.proceed();
+          results.push(result, await pending);
+        }
+        expect(reports).deep.equals(['Apply Saved Method: the frame continues in the saved source.', 'Restart Frame: the frame restarts in the saved source.',
+          'Apply Saved Method failed: The debugger cannot find the saved source of the selected frame, which runs a closure or a function that its module' +
+          ' does not hold by its name: restart the frame of the method or the top-level function that created it.']);
+        expect(results).deep.equals([6, 6, 8, 8, 2, 2]);
+      } finally { runtime.open = open; }
+    }));
+
   // The module is debugged: the debugger runs its class methods from their written source.
   it('shows the current line of class methods with super calls and closures and runs them to the cursor', () => withModule('pad.js',
     'import { Morph } from "lively.morphic";\nexport class Pad extends Morph {\n  remove() {\n    debugger;\n    this.removedOnce = true;\n' +

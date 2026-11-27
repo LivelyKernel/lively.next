@@ -858,6 +858,54 @@ function savedMethodForFrame(frame) {
   }
 }
 
+/** The module recorder that the scope `scope` or one around it binds, or undefined. */
+function recorderOfScope(scope) {
+  for (; scope; scope = scope.getParentScope()) {
+    const recorder = scope.getMapping().__lvVarRecorder;
+    if (recorder) return recorder;
+  }
+}
+
+/**
+ * Whether the module `recorder` holds a newer definition of the function of `frame` than the one it runs, a closure or
+ * another function that the recorder does not hold by its name: the module was evaluated again since the function was
+ * created, and no function or class that it defined then contains the source of the function as the frame runs it.
+ */
+function evaluatedAgainWithout(frame, recorder) {
+  const {moduleSource, start, end} = frame.func.runtimeObjectMeta || {}, path = frame.func.runtimeModuleMeta?.pathInPackage;
+  if (!recorder || typeof moduleSource !== 'string' || !path) return false;
+  const source = moduleSource.slice(start, end), definitions = Object.values(recorder).flatMap(value => {
+    const meta = typeof value === 'function' && value[Symbol.for('lively-module-meta')]?.pathInPackage === path && value[Symbol.for('lively-object-meta')];
+    return typeof meta?.moduleSource === 'string' ? [meta] : [];
+  });
+  const encloses = meta => meta.moduleSource === moduleSource ? meta.start <= start && end <= meta.end : meta.moduleSource.slice(meta.start, meta.end).includes(source);
+  return definitions.some(meta => meta.moduleSource !== moduleSource) && !definitions.some(encloses);
+}
+
+/**
+ * The saved function that implements the function of `frame`, or undefined when it has not changed: the saved method
+ * on the receiver (see savedMethodForFrame) or, for a top-level function of a module, the function that the module
+ * recorder holds under its name. The debugger finds no saved function for another function, such as a closure: when
+ * the module was evaluated again without the function as the frame runs it (see evaluatedAgainWithout), Apply Saved
+ * Method and Restart Frame throw a DebuggerActionError instead of continuing in the function as the frame runs it.
+ */
+function savedFunctionForFrame(frame) {
+  const method = savedMethodForFrame(frame);
+  if (method) return method;
+  const original = frame.func.originalFunction || frame.func.asFunction(), name = frame.func.name();
+  const meta = Symbol.for('lively-object-meta'), outer = frame.func.outerScope(), recorder = outer?.getMapping().__lvVarRecorder;
+  // A top-level function of a module is no local closure, and its scope is that of the module variables.
+  if (recorder && name && original && !original[Symbol.for('lively-local-closure')] && Object.prototype.hasOwnProperty.call(recorder, name)) {
+    const current = recorder[name];
+    if (current === original || typeof current === 'function' && current[meta] === original[meta]) return;
+    if (typeof current === 'function' && !isDebuggerCode(current)) return current;
+  }
+  if (evaluatedAgainWithout(frame, recorderOfScope(outer))) {
+    throw new DebuggerActionError('The debugger cannot find the saved source of the selected frame, which runs a closure or a function' +
+      ' that its module does not hold by its name: restart the frame of the method or the top-level function that created it.');
+  }
+}
+
 /**
  * The function of the saved method `method` with the syntax `ast` in the scope of the function of `frame`, where the
  * module variables that `ast` uses are bound (see addRecorderBindings), also those that the replaced function did not use.
@@ -1058,23 +1106,23 @@ export class Continuation {
 
   returnFrom(value, {frame} = {}) { return returnFromFrame(this, frame || this.currentFrame, value); }
 
-  /** Restart `frame` at its first statement, using the receiver's saved method if it changed. */
+  /** Restart `frame` at its first statement, using the saved function of the frame if it changed (see savedFunctionForFrame). */
   restartFrame({frame} = {}) {
       frame = frame || this.currentFrame;
-      const current = savedMethodForFrame(frame);
+      const current = savedFunctionForFrame(frame);
       if (current) frame.func = savedMethodFunction(frame, asRewrittenClosure(current).originalAst, current);
       frame.reset();
       return continuationFromStepResult(new Interpreter({captureErrors: true}).stepToNextStatement(frame));
   }
 
   /**
-   * Continue `frame` in the receiver's saved method at the corresponding pc.
+   * Continue `frame` in its saved function (see savedFunctionForFrame) at the corresponding pc.
    * The code executed so far, the arguments and every computed expression must be unchanged.
    */
   applySavedMethod({frame} = {}) {
       frame = frame || this.currentFrame;
       if (!this.frames().includes(frame)) throw new DebuggerActionError('Selected frame is no longer suspended.');
-      const current = savedMethodForFrame(frame);
+      const current = savedFunctionForFrame(frame);
       if (!current) return this;
       const oldAst = frame.getOriginalAst(), newAst = asRewrittenClosure(current).originalAst;
       const oldNodes = astPaths(oldAst), newNodes = astPaths(newAst);

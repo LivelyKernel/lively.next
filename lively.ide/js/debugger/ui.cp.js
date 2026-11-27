@@ -360,8 +360,19 @@ export class LivelyDebuggerModel extends ViewModel {
   stepInto () { return this.runAction('Step Into', () => this.continuation.stepInto({ frame: this.selectedFrame })); }
   stepOver () { return this.runAction('Step Over', () => this.continuation.stepOver({ frame: this.selectedFrame })); }
   stepOut () { return this.runAction('Step Out', () => this.continuation.stepOut({ frame: this.selectedFrame })); }
-  restartFrame () { return this.runAction('Restart Frame', () => this.continuation.restartFrame({ frame: this.selectedFrame })); }
-  applySavedMethod () { return this.runAction('Apply Saved Method', () => this.continuation.applySavedMethod({ frame: this.selectedFrame })); }
+  restartFrame () { return this.runEditAction('Restart Frame', 'restartFrame', ['restarts in the saved source', 'restarts']); }
+  applySavedMethod () { return this.runEditAction('Apply Saved Method', 'applySavedMethod', ['continues in the saved source', 'already runs the saved source']); }
+
+  /**
+   * Run the editing action `label` of the selected frame, the continuation method `method`, and tell whether the frame
+   * runs a saved function since: `changed` when it does, `unchanged` otherwise.
+   */
+  async runEditAction (label, method, [changed, unchanged]) {
+    const frame = this.selectedFrame, func = frame?.func;
+    const result = await this.runAction(label, () => this.continuation[method]({ frame }));
+    if (result?.isContinuation && this.continuation === result) this.view.setStatusMessage(label + ': the frame ' + (frame.func !== func ? changed : unchanged) + '.');
+    return result;
+  }
 
   runToCursor () {
     return this.runAction('Run to Cursor', () => {
