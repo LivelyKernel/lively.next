@@ -153,6 +153,21 @@ describe('module debugger interception', function () {
     expect([A.x, new A().value()]).deep.equals([3, 2]);
   });
 
+  // The subclass module is debugged by automatic interception or by its toggle, or is not debugged.
+  for (const mode of ['automatic interception', 'the module toggle', 'no interception']) {
+    it(`keeps the methods of a subclass with ${mode} when the module of its superclass changes`, async () => {
+      const base = dir + 'base.js', debugged = mode !== 'no interception';
+      S.debuggerInterception = mode === 'automatic interception';
+      await load('export class Base { value() { return 1; } }', {name: base});
+      const {A} = await load('import { Base } from "./base.js"; export class A extends Base { m(pause) { if (pause) debugger; return this.value(); } }');
+      if (mode === 'the module toggle') await module(S, id).setDebuggingEnabled(true);
+      await module(S, base).changeSource('export class Base { value() { return 2; } }', {doSave: false});
+      expect([new A().m(false), !!A.prototype.m[Symbol.for('lively-debug-interception')], module(S, id).debuggingEnabled])
+        .deep.equals([2, debugged, debugged]);
+      if (debugged) await expectStop(new A().m(true), 2);
+    });
+  }
+
   for (const automatic of [true, false]) {
     it(`records private methods under their lowered names with ${automatic ? 'automatic interception' : 'the module toggle'}`, async () => {
       const methods = ['m() { return this.#m() + 1; }', '#m() { debugger; return 1; }'];

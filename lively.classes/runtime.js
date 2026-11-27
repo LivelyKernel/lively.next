@@ -315,6 +315,8 @@ export function initializeClass (
           // Static fields, assigned after the class methods are installed, are kept.
           installMethods(klass, instanceMethods, classMethods, false);
           prepareClassForManagedPropertiesAfterCreation(klass);
+          // The methods of a class that its module debugs are recorded again (see 8.).
+          if (debugBindings !== undefined || currentModule.debuggingEnabled) currentModule.recordDebugClass?.(klass, sourceLoc, debugBindings);
         });
     }
   }
