@@ -312,6 +312,38 @@ describe('intercepted module semantics', function () {
     }
   });
 
+  it('keeps the callbacks of Array methods that a resumed or stepped frame calls in the computation', async () => {
+    const arraysId = 'local://intercepted-arrays/arrays.js';
+    await resource(arraysId).write('function label(i) { if (i === 2) debugger; return "L" + i; }\n' +
+      'export function sum(items) { let s = 0; debugger; items.forEach(i => { if (i > 1) debugger; s += i; }); return s; }\n' +
+      'export function labels(items) { debugger; return items.map(i => label(i)); }\n' +
+      'export function twice(items) { const a = items.map(x => { debugger; return x; }); const b = items.map(x => { debugger; return x * 10; });' +
+      ' return [a, b]; }\n' +
+      'export function nested(rows) { return rows.map(r => r.map(x => { debugger; return x; })); }\n' +
+      'export function filtered(items) { debugger; return items.filter(x => { debugger; return x > 1; }).reduce((s, x) => { debugger; return s + x; }, 0); }\n' +
+      'export function into(items) { debugger; return items.map(x => x * 10); }\n');
+    try {
+      const exports = await System.import(arraysId), results = [];
+      for (const [name, args] of [['sum', [[1, 2, 3]]], ['labels', [[1, 2, 3]]], ['twice', [[1, 2]]], ['nested', [[[1, 2], [3]]]], ['filtered', [[1, 2, 3]]]]) {
+        const pending = exports[name](...args);
+        await finish(await nextStop());
+        results.push([name, await pending, stops.length]);
+      }
+      expect(results, 'each computation opens one debugger and completes as natively').deep.equals([['sum', 6, 0],
+        ['labels', ['L1', 'L2', 'L3'], 0], ['twice', [[1, 2], [10, 20]], 0], ['nested', [[1, 2], [3]], 0], ['filtered', 5, 0]]);
+      const names = continuation => continuation.frames().map(frame => frame.func.name() || frame.func.node.type);
+      const label = exports.labels([1, 2, 3]), labelStop = await nextStop();
+      const stepped = await (await labelStop.continuation.stepOver()).stepOver();
+      expect([names(stepped), stops.length], 'Step Over stops in the function that the callback calls').deep.equals([['label', 'ArrowFunctionExpression', 'map', 'labels'], 0]);
+      labelStop.callbacks.onComplete(await stepped.resume());
+      const into = exports.into([1, 2]), intoStop = await nextStop();
+      const entered = await (await intoStop.continuation.stepOver()).stepInto();
+      expect(names(entered), 'Step Into enters the callback').deep.equals(['ArrowFunctionExpression', 'map', 'into']);
+      intoStop.callbacks.onComplete(await entered.resume());
+      expect([await label, await into, stops.length]).deep.equals([['L1', 'L2', 'L3'], [10, 20], 0]);
+    } finally { await moduleEnv(arraysId).unload(); await resource(arraysId).remove(); }
+  });
+
   it('applies a saved method and restarts its frame with an edit that uses module bindings the method did not use', async () => {
     const counterId = 'local://intercepted-edits/counter.js', counter = moduleEnv(counterId);
     const source = 'export let total = 0; function helper(x) { return x * 100; } const LIMIT = 7;\n' +

@@ -2,7 +2,7 @@ import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
 import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
-import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule } from './stackReification.js';
+import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule, interpretedArrayMethod } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations, annexBFunctions, isStrictFunction } from './lexical-captures.js';
 import { unsavedClass } from '../../lively.modules/src/runtime-closure.js';
@@ -447,6 +447,15 @@ export class Interpreter {
       // Use the native argument-list conversion before interpreting callbacks.
       return this.invoke(receiver, target, Reflect.apply(Array.of, undefined, parameters), frame, false);
     }
+    const replacement = !isNew && interpretedArrayMethod(func);
+    if (replacement && this.mayStop(argValues[0])) {
+      // Step Into enters the first callback that the replacement calls, and the next statement of the caller
+      // when it calls none.
+      const interpreter = new Interpreter({captureErrors: this.captureErrors});
+      if (this.shouldHaltAtNextCall()) { this.breakAtCall = false; interpreter.breakAtCall = true; }
+      replacement.setParentFrame(frame);
+      return withNativeCaller(null, () => replacement.forInterpretation(interpreter).apply(recv, argValues));
+    }
     // Async module calls must keep their own Promise/suspension boundary even
     // when their caller is being resumed by the interpreter.
     if (!isNew && func[Symbol.for('lively-debug-async')]) return this.callAsInstrumentedCode(func, recv, argValues, () => Reflect.apply(func, recv, argValues));
@@ -504,6 +513,12 @@ export class Interpreter {
       }
       throw e;
     }
+  }
+
+  /** Whether a call of `func` can stop or be stepped into: a function of debugged code or one with a debugger statement. */
+  mayStop(func) {
+    return typeof func === 'function' && (isInstrumented(func) || func.livelyDebuggingEnabled === true ||
+      func.isInterpretableFunction === true || this.functionHasDebugger(func));
   }
 
   isNative(func) {

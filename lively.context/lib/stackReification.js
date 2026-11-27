@@ -1,6 +1,6 @@
 /*global global, module,Global*/
 import { Path, arr, Closure, string } from "lively.lang";
-import { ReplaceVisitor, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
+import { ReplaceVisitor, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
@@ -123,6 +123,10 @@ Object.defineProperty(arrayHelpers, Symbol.for('lively-serialize-closure'), {val
   return pool.expressionSerializer.exprStringEncode({__expr__: '__lvArrayHelpers',
     bindings: {'lively.context/lib/stackReification.js': [{exported: 'arrayHelpers', local: '__lvArrayHelpers'}]}});
 }});
+// The interpreter calls the helpers natively, also for Step Into (see lively-debug-native).
+for (const helper of Object.values(arrayHelpers)) {
+  if (typeof helper === 'function') Object.defineProperty(helper, Symbol.for('lively-debug-native'), {value: true});
+}
 
 let NativeArrayFunctions = {
   sort: function(compare) {
@@ -271,6 +275,30 @@ export const debugReplacements = {
             stringify: {}
         }
     }
+
+// The native Array methods that have replacements, by name.
+const replacedArrayMethods = new Map(Object.keys(debugReplacements.Array).map(name => [debugReplacements.Array[name].original || Array.prototype[name], name]));
+const interpretedArrayMethods = {};
+
+/**
+ * The interpreted function of the replacement (see debugReplacements) of the native Array method `func`, in the scope
+ * of the helpers of the replacements, or undefined for another function. Interpreted code that calls a native Array
+ * method with a replacement runs it: the calls of its callbacks are calls of interpreted code, which stay in the
+ * computation, as in rewritten code while debug support is enabled.
+ */
+export function interpretedArrayMethod(func) {
+  const name = replacedArrayMethods.get(func);
+  if (!name) return;
+  if (!interpretedArrayMethods[name]) {
+    const replacement = debugReplacements.Array[name].dbg;
+    // The source of a bundle reads the helpers from the module recorder, which the scope of the helpers stands for.
+    const ast = custom.addAstIndex(removeToplevelRecorderRefs(parseFunction(String(replacement), {locations: true, addSource: true})));
+    // Native methods keep null and undefined receivers, as strict code does.
+    Object.assign(ast, {inStrictCode: true, inferredName: name});
+    interpretedArrayMethods[name] = new AcornFunction(ast, new Scope(arrayHelpers, new Scope(Global)), replacement).asFunction();
+  }
+  return interpretedArrayMethods[name];
+}
 
 debuggerState.supportDepth ||= 0;
 
