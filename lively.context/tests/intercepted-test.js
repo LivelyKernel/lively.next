@@ -1,6 +1,7 @@
 /* global System, describe, before, after, afterEach, it */
 import { expect } from 'mocha-es6';
 import { resource } from 'lively.resources';
+import { serialize, deserialize } from 'lively.serializer2';
 import { installModuleDebugger } from '../lib/module-debugger.js';
 import { run } from '../lib/stackReification.js';
 import { Closure } from 'lively.lang';
@@ -288,6 +289,27 @@ describe('intercepted module semantics', function () {
       expect([caught instanceof RangeError, caught?.isUnwindException, rejected instanceof RangeError, closures.stop(), log, stops.length])
         .deep.equals([true, undefined, true, 1, ['stop'], 0]);
     } finally { await moduleEnv(closuresId).unload(); await resource(closuresId).remove(); }
+  });
+
+  it('updates the importers of the exported variables that intercepted functions assign, also after a stop and in a restored frame', async () => {
+    const counterId = 'local://intercepted-exports/counter.js', readerId = 'local://intercepted-exports/reader.js';
+    await resource(counterId).write('let other = 1; export let count = 0, total = 0; export { other as renamed };\n' +
+      'export function assign(value) { count = value; renamed = value; return count; }\n' +
+      'export function assignAfterStop(value) { debugger; total = value; return total; }\nlet renamed;');
+    await resource(readerId).write('import { count, total, renamed } from "./counter.js"; export function read() { return [count, total, renamed]; }');
+    try {
+      const counter = await System.import(counterId), reader = await System.import(readerId);
+      expect([counter.assign(5), reader.read()]).deep.equals([5, [5, 0, 1]]);
+      let pending = counter.assignAfterStop(6);
+      await finish(await nextStop());
+      expect([await pending, reader.read()]).deep.equals([6, [5, 6, 1]]);
+      pending = counter.assignAfterStop(7);
+      const {continuation, callbacks} = await nextStop();
+      callbacks.onComplete(deserialize(serialize(continuation)).resume());
+      expect([await pending, reader.read(), counter.count, counter.total]).deep.equals([7, [5, 7, 1], 5, 7]);
+    } finally {
+      for (const id of [readerId, counterId]) { await moduleEnv(id).unload(); await resource(id).remove(); }
+    }
   });
 
   it('runs functions with a direct eval or with arguments that alias their parameters natively and warns once', () => {

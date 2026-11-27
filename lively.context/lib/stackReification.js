@@ -1,6 +1,6 @@
 /*global global, module,Global*/
 import { Path, arr, Closure } from "lively.lang";
-import { ReplaceVisitor, escodegen, parseFunction, withMozillaAstDo } from "lively.ast";
+import { ReplaceVisitor, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
@@ -435,13 +435,33 @@ export function addRecorderBindings(bindings, ast) {
         .filter(name => !Object.prototype.hasOwnProperty.call(bindings, name) && name in recorder));
 }
 
-/** Define `names` on `bindings` as live views of the module `recorder`, listed under lively-debug-module-bindings. */
+const renamedExports = new WeakMap();
+/** Whether `module` exports another variable under the name of its variable `name`, as `export { other as name }`. */
+function exportsOtherVariableAs(module, name) {
+    let entry = renamedExports.get(module);
+    if (entry?.source !== module._source) {
+        let exports = [];
+        try { exports = query.exports(query.topLevelDeclsAndRefs(parse(module._source)).scope); } catch (error) { /* unparsed source */ }
+        renamedExports.set(module, entry = {source: module._source,
+            names: new Set(exports.filter(({local, exported}) => local !== exported).map(({exported}) => exported))});
+    }
+    return entry.names.has(name);
+}
+
+/**
+ * Define `names` on `bindings` as live views of the module `recorder`, listed under lively-debug-module-bindings.
+ * An assignment goes through the module's variable definition callback, as in the compiled code of the module:
+ * the module updates the export of the variable for its importers.
+ */
 export function defineRecorderBindings(bindings, recorder, names) {
-    const namesKey = Symbol.for('lively-debug-module-bindings');
+    const namesKey = Symbol.for('lively-debug-module-bindings'), module = recorder.__currentLivelyModule;
+    const define = module && recorder[module.varDefinitionCallbackName];
     if (!bindings[namesKey]) Object.defineProperty(bindings, namesKey, {value: []});
     for (const name of names) {
-        defineBindingCell(bindings, name, {get value() { return recorder[name]; }, set value(value) { recorder[name] = value; }},
-            {checked: false, configurable: true});
+        defineBindingCell(bindings, name, {get value() { return recorder[name]; }, set value(value) {
+            if (typeof define === 'function') define(name, 'assignment', value, recorder, {exportConflict: exportsOtherVariableAs(module, name)});
+            else recorder[name] = value;
+        }}, {checked: false, configurable: true});
         bindings[namesKey].push(name);
     }
 }
