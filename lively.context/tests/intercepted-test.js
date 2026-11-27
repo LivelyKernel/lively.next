@@ -482,6 +482,47 @@ describe('intercepted module semantics', function () {
     }
   });
 
+  it('steps into the top-level functions of plain and bundled modules with the imports and module variables that are named like globals', async () => {
+    const dir = 'local://intercepted-globals/', depId = dir + 'dep.js', plainId = dir + 'plain.js', bundledId = dir + 'bundled.js', callerId = dir + 'caller.js';
+    // `name` and `status` are globals of the browser, `crypto` and `Event` of the browser and of Node.
+    const written = 'import { Event } from "./dep.js";\nconst name = "module-name";\nlet status = "module-status", crypto = "module-crypto";\n' +
+      'export function label() { return [name, status].join("/"); }\nexport function key() { return crypto; }\n' +
+      'export function make(type) { return new Event(type).type; }\n';
+    await resource(depId).write('export class Event { constructor (type) { this.type = "module:" + type; } }');
+    await resource(plainId).write(written);
+    await resource(bundledId).write(written);
+    await resource(callerId).write('import * as plain from "./plain.js";\nimport * as bundled from "./bundled.js";\n' +
+      'export function callBoth() { debugger; return [plain.label(), plain.key(), plain.make("p"), bundled.label(), bundled.key(), bundled.make("b")]; }');
+    // A freezer bundle runs a compilation of the written module: lively.modules lists the module with the bundle's
+    // recorder, which holds its variables, and the bundle's own scope binds the imports. The loader has the module.
+    const dep = await System.import(depId), location = {package: {}, pathInPackage: bundledId};
+    const recorder = {name: 'module-name', status: 'module-status', crypto: 'module-crypto'};
+    recorder.label = new Function('__varRecorder__', 'return function () { return [__varRecorder__.name, __varRecorder__.status].join("/"); }')(recorder);
+    recorder.key = new Function('__varRecorder__', 'return function () { return __varRecorder__.crypto; }')(recorder);
+    recorder.make = new Function('Event', 'return function (type) { return new Event(type).type; }')(dep.Event);
+    for (const name of ['label', 'key', 'make']) recorder[name][Symbol.for('lively-module-meta')] = location;
+    Object.assign(moduleEnv(bundledId), {_recorder: recorder, _frozenModule: true});
+    System.set(System.decanonicalize(bundledId), System.newModule({...recorder}));
+    try {
+      const caller = await System.import(callerId), entered = new Set(), results = {};
+      const native = ['module-name/module-status', 'module-crypto', 'module:p', 'module-name/module-status', 'module-crypto', 'module:b'];
+      for (const action of ['resume', 'stepInto']) {
+        const pending = caller.callBoth(), {continuation, callbacks} = await nextStop();
+        let result = continuation;
+        for (let steps = 0; result?.isContinuation && !result.exception && steps < 40; steps++) {
+          entered.add(result.frames().map(frame => frame.func.name()).join('<'));
+          result = await result[action]();
+        }
+        callbacks.onComplete(result?.isContinuation ? undefined : result);
+        results[action] = [result, await pending];
+      }
+      expect(results, JSON.stringify(results)).deep.equals({resume: [native, native], stepInto: [native, native]});
+      expect([...entered].filter(names => names !== 'callBoth').sort()).deep.equals(['key<callBoth', 'label<callBoth', 'make<callBoth']);
+    } finally {
+      for (const id of [callerId, plainId, bundledId, depId]) { await moduleEnv(id).unload(); await resource(id).remove(); }
+    }
+  });
+
   it('runs functions with a direct eval or with arguments that alias their parameters natively and warns once', () => {
     const warn = console.warn, warnings = [];
     console.warn = (...args) => warnings.push(String(args[0]));

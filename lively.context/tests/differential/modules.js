@@ -1,7 +1,7 @@
 // Module variables, exports, imports and module-level closures; frames that hold functions and classes.
-import defaultHelper, { depCount, bump, reset, Base, util } from './dep.js';
+import defaultHelper, { depCount, bump, reset, Base, util, globalNames } from './dep.js';
 import * as dep from './dep.js';
-import { read } from './reader.js';
+import { read, makeEvent } from './reader.js';
 
 export let total = 0, status = 'idle';
 let calls = 0;
@@ -28,6 +28,7 @@ export const scenarios = {
   nestedModuleCalls: log => { calls = 0; const r = middle(3); return [r, calls]; },
   methodAssignsModuleVariables: log => { total = 1; status = 'idle'; return [new Tally().add(3), read()]; },
   callsIntoPlainModule: log => { reset(); debugger; return [bump(1), new Base('x').hello(), util.twice(3), defaultHelper(1)]; },
+  plainModuleBindingsNamedLikeGlobals: log => { debugger; return [globalNames(), makeEvent('x')]; },
   moduleClosure: log => { const add = makeAdder(10); return [add(1), add(2)]; },
   moduleConstantsInDefaults: log => { config.scale = 2; return [layout(), layout({ size: [1] })]; },
   plainCallReceiver: log => topLevelThis(),

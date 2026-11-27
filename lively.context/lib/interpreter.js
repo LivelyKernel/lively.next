@@ -2,7 +2,7 @@ import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
 import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
-import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule, interpretedArrayMethod } from './stackReification.js';
+import { Continuation, debugSupportEnabled, addRecorderBindings, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule, interpretedArrayMethod } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations, annexBFunctions, isStrictFunction } from './lexical-captures.js';
 import { unsavedClass } from '../../lively.modules/src/runtime-closure.js';
@@ -634,7 +634,10 @@ export class Interpreter {
       const names = freeVariableNames(ast).filter(name => !(name in Global));
       // The source of a function of a bundled module is read before it runs (see recordBundledFunction).
       if (names.length || bundledModuleFunction(func)) throw new UnwindException({reason: 'bindings', func, names, toString() { return 'Function bindings'; }}, true);
-      return new Function(ast, new Scope(Global), func).asFunction();
+      // A recorded function runs with its recorded bindings, also with those named like globals.
+      const bindings = func[Symbol.for('lively-debug-bindings')];
+      if (bindings) addRecorderBindings(bindings, ast);
+      return new Function(ast, bindings ? new Scope(bindings, new Scope(Global)) : new Scope(Global), func).asFunction();
     }
     var topScope = Scope.recreateFromFrameState(func._cachedScopeObject);
     func = new Function(func._cachedAst, topScope, func);

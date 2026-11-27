@@ -448,8 +448,9 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
     if (func.livelyDebuggingEnabled) return run(func, astRegistry, args, mapping);
     const ast = removeRuntimeClosureAnnotations(runtimeFunctionAst(func));
     const missing = freeVariableNames(ast).filter(name => !Object.prototype.hasOwnProperty.call(mapping, name) && !(name in Global));
-    if (!missing.length) return run(func, astRegistry, args, mapping);
     const liveBindings = func[Symbol.for('lively-debug-bindings')];
+    // A recorded function runs with its recorded bindings, also those named like globals.
+    if (!missing.length && !liveBindings) return run(func, astRegistry, args, mapping);
     const capture = Global.livelyDesktop?.debugger?.captureFunctionBindings;
     if (liveBindings) addRecorderBindings(liveBindings, ast);
     const available = liveBindings && missing.every(name => Object.prototype.hasOwnProperty.call(liveBindings, name));
@@ -567,9 +568,9 @@ export function importCell(moduleName, imported, S = Global.System) {
  * Record the top-level function `func` of a module of a freezer bundle (see bundledModuleFunction) like
  * recordModuleFunction, with the source of the module's file, which the bundle does not contain: the debugger runs the
  * source of `func` as written, whose module variables are views of the bundle's recorder and whose imports are views
- * of the exports of the modules they name (see importCell). Answers whether it recorded `func`. A function stays as
- * it is when the module's source cannot be read, does not declare it, or when it uses a variable that is neither in
- * the recorder nor an import of a module that the loader has.
+ * of the exports of the modules they name (see importCell), also those named like globals. Answers whether it
+ * recorded `func`. A function stays as it is when the module's source cannot be read, does not declare it, or when it
+ * uses a variable that is neither in the recorder, an import of a module that the loader has, nor a global.
  */
 export async function recordBundledFunction(func) {
     const bundled = bundledModuleFunction(func);
@@ -580,13 +581,13 @@ export async function recordBundledFunction(func) {
     const declaration = scope.funcDecls.find(node => node.id?.name === name);
     if (!declaration || func[Symbol.for('lively-debug-bindings')]) return false;
     const {start, end} = declaration;
-    try { used = freeVariableNames(parseFunction(source.slice(start, end))).filter(variable => !(variable in Global)); } catch (error) { return false; }
+    try { used = freeVariableNames(parseFunction(source.slice(start, end))); } catch (error) { return false; }
     const cells = {};
     for (const {local, imported, fromModule} of query.imports(scope)) {
         const id = local && used.includes(local) && S.decanonicalize(fromModule, module.id);
         if (id && S.get(id)) cells[local] = importCell(S.get('@lively-env').loadedModules[id]?.shortName() || id, imported, S);
     }
-    if (used.some(variable => !(variable in cells) && !(variable in module.recorder))) return false;
+    if (used.some(variable => !(variable in cells) && !(variable in module.recorder) && !(variable in Global))) return false;
     module.recordDebugClosure(func, cells, start, end, source, name, undefined, undefined, undefined, true);
     return true;
 }

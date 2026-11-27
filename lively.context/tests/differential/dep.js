@@ -7,3 +7,7 @@ export const util = { twice: x => x * 2 };
 /** Calls `callback` for each item, as uninstrumented library code does. */
 export function each (items, callback) { const out = []; for (const item of items) out.push(callback(item)); return out; }
 export default function defaultHelper (x) { return 'd' + x; }
+// A module variable and a class named like globals of the browser and of Node.
+let crypto = 'dep-crypto';
+export function globalNames () { return crypto; }
+export class Event { constructor (type) { this.type = 'dep:' + type; } }
