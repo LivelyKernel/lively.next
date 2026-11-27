@@ -1,6 +1,6 @@
 import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, isImplicitConversion, writtenToString, adoptConstructor, withComputation, newComputation } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, callOf, writtenToString, adoptConstructor, withComputation, newComputation } from './exception.js';
 
 const constructorKey = Symbol.for('lively-debug-constructor'), superclassKey = Symbol.for('lively-instance-superclass'),
   initializerKey = Symbol.for('lively-instance-initialize');
@@ -26,18 +26,24 @@ export function installModuleDebugger (System, { open } = {}) {
     if (open) env.moduleDebugger.open = open;
     return env.moduleDebugger;
   }
-  let preparing = false;
+  // The module function that a call of a module function invokes as its compiled function, such as the rewritten
+  // function that the module wraps as well, and whether the exceptions of that call reach its caller (see call).
+  let preparing = false, forwarded = null;
   const runtime = env.moduleDebugger = System['__lively.modules__moduleDebugger'] = {
     open: open || (async (continuation, callbacks) => {
       const debuggerModule = 'lively.ide/js/debugger/ui.cp.js';
       const { openForContinuation } = await System.import(debuggerModule);
       return openForContinuation(continuation, System.global.$world, callbacks);
     }),
-    deliver (result) {
+    /**
+     * The result of a captured computation for its caller: a completion as it is, or the promise of the result of the
+     * debugger that a stop opens. A debugger statement stops automatically. An exception opens the debugger only for a
+     * computation that runs through an explicitly enabled module and that a caller outside debugged code started;
+     * for a caller in debugged code (`passOn`), the exception reaches the caller as it is (see capture).
+     */
+    deliver (result, passOn = false) {
       if (!result?.isContinuation) return result;
-      // A debugger statement enables stops automatically; exception stops need
-      // an explicitly enabled module anywhere in the captured computation.
-      if (result.reason === 'exception' && (!(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?._debuggingEnabled))) throw result.exception;
+      if (result.reason === 'exception' && (passOn || !(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?._debuggingEnabled))) throw result.exception;
       let complete;
       const promise = new Promise(resolve => { complete = resolve; });
       // The debugger holds the computation until it completes or the debugger abandons it.
@@ -46,12 +52,13 @@ export function installModuleDebugger (System, { open } = {}) {
         .catch(error => { settle(undefined); console.error('Could not open Lively debugger', error); });
       return promise;
     },
-    capture (error) {
+    /** The result for the caller of a computation that unwound with `error` (see deliver). */
+    capture (error, passOn = false) {
       const unwind = error && (error.isUnwindException ? error : error.unwindException);
       if (!unwind) throw error;
       const continuation = Continuation.fromUnwindException(unwind);
       return ['await', 'bindings'].includes(continuation.reason)
-        ? continuation.resume().then(result => runtime.deliver(result)) : runtime.deliver(continuation);
+        ? continuation.resume().then(result => runtime.deliver(result, passOn)) : runtime.deliver(continuation, passOn);
     },
     wrapFunction (func, module) {
       if (func[Symbol.for('lively-debug-interception')]) return func;
@@ -93,10 +100,18 @@ export function installModuleDebugger (System, { open } = {}) {
       const call = (receiver, args, newTarget) => {
         if (preparing || !module.debuggingEnabled) return runWithoutDebugger(receiver, args, newTarget, isAsync(func));
         // A conversion and a call by native iteration or parameter initialization cannot wait for the debugger.
-        if (isImplicitConversion(proxy) || nativeCallerCannotWait()) return runWithoutDebugger(receiver, args, newTarget, false);
+        const {direct, conversion} = callOf(proxy), outer = forwarded?.func === proxy ? forwarded : null;
+        forwarded = null;
+        if (conversion || nativeCallerCannotWait()) return runWithoutDebugger(receiver, args, newTarget, false);
+        // The exceptions of a computation that the call starts reach a caller in debugged code as they are: a native
+        // caller that debugged code called, such as a natively running function or a built-in, and debugged code that
+        // calls the function directly, as an async function (see deliver). The call of the compiled function of another
+        // module function continues that call.
+        const passOn = outer ? outer.passOn : !!nativeCaller() || direct;
         const compiled = prepare();
         if (native) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => {
+          forwarded = {func: compiled, passOn};
           try {
             const result = newTarget ? Reflect.construct(compiled, args, newTarget) : Reflect.apply(compiled, receiver, args);
             if (result?.isManagedGenerator) result.debuggerRuntime = runtime;
@@ -108,7 +123,7 @@ export function installModuleDebugger (System, { open } = {}) {
               if (info) info.newTarget = newTarget;
             }
             throw error;
-          }
+          } finally { forwarded = null; }
         });
         const async = isAsync(compiled);
         // A call from instrumented code continues the captured computation.
@@ -126,12 +141,12 @@ export function installModuleDebugger (System, { open } = {}) {
             enableDebugSupport();
             try { resolve(invoke()); }
             catch (error) {
-              try { resolve(runtime.capture(error)); } catch (error) { reject(error); }
+              try { resolve(runtime.capture(error, passOn)); } catch (error) { reject(error); }
             } finally { disableDebugSupport(); }
           });
           enableDebugSupport();
           try { return invoke(); }
-          catch (error) { return runtime.capture(error); }
+          catch (error) { return runtime.capture(error, passOn); }
           finally { disableDebugSupport(); }
         }));
       };

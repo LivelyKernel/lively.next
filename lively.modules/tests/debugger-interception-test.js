@@ -521,6 +521,18 @@ describe('module debugger interception', function () {
           expect(await pending).equals(undefined);
         }
       }],
+    ['passes the exceptions of a module with the module toggle to callers in debugged code: an awaiting caller, a promise handler and a natively running loop',
+      'export class Loader { async load(x) { await null; if (x === "bad") throw new Error("bad " + x); return "ok " + x; }' +
+      ' async loadOne(x) { try { return await this.load(x); } catch (e) { return "caught " + e.message; } }' +
+      ' loadOrDefault(x) { return this.load(x).catch(e => "default " + e.message); }' +
+      ' check(x) { if (x === "bad") throw new Error("sync " + x); return x; }' +
+      ' checkEach(xs) { const out = []; for (const x of xs) { try { out.push(this.check(x)); } catch (e) { out.push("caught " + e.message); } } return out; } }',
+      async () => {
+        await module(S, id).setDebuggingEnabled(true);
+        const loader = new (S.get(id).Loader)();
+        expect([await loader.loadOne('bad'), await loader.loadOrDefault('bad'), loader.checkEach(['a', 'bad']), stops.length])
+          .deep.equals(['caught bad bad', 'default bad bad', ['a', 'caught sync bad'], 0]);
+      }],
     ['preserves the installed debugger when the loader adopts source modules', pause, async ({task}) => {
       const runtime = S.get('@lively-env').moduleDebugger;
       expect(task(false)).equals(3);

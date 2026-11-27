@@ -32,6 +32,9 @@ const SYMBOL_KEYS = readme('Limits / Saving', 'save and restore drop the symbol-
 const BIGINT_SAVE = readme('Limits / Saving', 'a stopped function containing a BigInt literal cannot be resumed after a save');
 const ACCESSOR_READS = readme('Limits / Saving', 'saving a debugger reads the accessors of plain objects its frames hold: a getter with a stop opens a debugger ' +
   'during the save, and the saved value is left out');
+const CAUGHT_OUTSIDE = readme('Interception', 'with the module toggle, an exception that leaves a computation to code outside debugged code, such as a ' +
+  'closure that the module created before the toggle or a natively running async function after its first await, opens the debugger also where ' +
+  'that code catches it');
 
 export const known = {
   'flow/stopInGenerator,stopInDelegatedGenerator stops': NATIVE_ITERATION,
@@ -77,5 +80,6 @@ export const known = {
   'natives@run/promiseCallback,timerCallback stops': RUN_CALLBACKS,
   'modules,modules@interpreted/exportUpdates *': COMPOUND_EXPORT,
   'modules,modules@interpreted/plainCallReceiver *': PLAIN_CALL_THIS,
-  'modules*/importedFunction,builtinFunction,callbackParameter,boundParameter roundtrip rtStepInto': UNHELD_FUNCTIONS
+  'modules*/importedFunction,builtinFunction,callbackParameter,boundParameter roundtrip rtStepInto': UNHELD_FUNCTIONS,
+  'classes@toggled/caughtAfterAwaitInNativeLoop noStop': CAUGHT_OUTSIDE
 };

@@ -66,6 +66,15 @@ class Panel {
   argumentsLater () { for (const x of []); return () => [arguments.length, arguments[0]]; }
 }
 class Clicker { count = 0; onClick = () => ++this.count; owner = () => this.constructor.name; }
+// Exceptions that a caller catches: an awaiting caller, a promise handler and a natively running loop.
+class Loader {
+  async load (x) { await null; if (x === 'bad') throw new Error('bad ' + x); return 'ok ' + x; }
+  async loadEach (xs) { const out = []; for (const x of xs) { try { out.push(await this.load(x)); } catch (e) { out.push('caught ' + e.message); } } return out; }
+  async loadOne (x) { try { return await this.load(x); } catch (e) { return 'caught ' + e.message; } }
+  loadOrDefault (x) { return this.load(x).catch(e => 'default ' + e.message); }
+  check (x) { if (x === 'bad') throw new Error('sync ' + x); return x; }
+  checkEach (xs) { const out = []; for (const x of xs) { try { out.push(this.check(x)); } catch (e) { out.push('caught ' + e.message); } } return out; }
+}
 
 export const scenarios = {
   // constructors
@@ -120,5 +129,10 @@ export const scenarios = {
   nativeMapCallbackWithThis: log => new Panel().scaled([1, 2]),
   asyncNativeMapCallbackWithThis: async log => new Panel().scaledLater([1, 2]),
   nativeClosureArguments: log => new Panel().argumentsLater('P', 'Q')(),
-  fieldArrows: log => { const c = new Clicker(), click = c.onClick, owner = c.owner; return [click(), click(), c.count, owner()]; }
+  fieldArrows: log => { const c = new Clicker(), click = c.onClick, owner = c.owner; return [click(), click(), c.count, owner()]; },
+  // caught exceptions
+  caughtAfterAwaitInNativeLoop: async log => new Loader().loadEach(['a', 'bad', 'c']),
+  caughtAfterAwait: async log => new Loader().loadOne('bad'),
+  caughtByPromiseHandler: log => new Loader().loadOrDefault('bad'),
+  caughtByNativeLoop: log => new Loader().checkEach(['a', 'bad'])
 };
