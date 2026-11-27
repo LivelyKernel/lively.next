@@ -30,11 +30,13 @@ the original module source and a workspace, while the world keeps running.
 - The System Browser's module menu entry **Toggle module debugger interception**, or
   `await module('my-project/file.js').setDebuggingEnabled(true)` (`module` from
   `lively.modules`), enables interception explicitly, also for a module without a `debugger;`
-  statement. It wraps the current definitions without rerunning the module; the debugger
-  reaches the module's variables and also opens on uncaught exceptions while the module is on
-  the captured stack. When interception is turned off, the module's functions run natively
-  again; closures created while it was on skip their stops, or run past them with a one-time
-  warning while a captured computation runs, and their exceptions reach their callers unchanged.
+  statement. It wraps the current definitions without rerunning the module, except a class whose
+  methods use variables of a block or a function around it, which runs natively and warns until
+  the module is reloaded; the debugger reaches the module's variables and also opens on uncaught
+  exceptions while the module is on the captured stack. When interception is turned off, the
+  module's functions run natively again; closures created while it was on skip their stops, or
+  run past them with a one-time warning while a captured computation runs, and their exceptions
+  reach their callers unchanged.
 - An intercepted module runs its functions rewritten, not only those with a `debugger;`
   statement. Generators and functions with a `for…of` loop run natively: a module function
   unless it contains a `debugger;` statement of its own, a nested one unless a `debugger` or
@@ -42,7 +44,11 @@ the original module source and a workspace, while the world keeps running.
   native one that Step Into enters. A nested native one reads and assigns the variables of the
   frames around it. A function that runs natively is a native caller of the functions it calls
   (see Native callers); an exception that its own code throws does not open the debugger.
-  Closures in parameter default values share the parameters with the body and the debugger.
+  Closures in parameter default values share the parameters with the body and the debugger, but
+  do not see the var, function, let and const declarations of the body; a var of the body named
+  like a parameter is a variable of the body that starts with the parameter's value. A saved
+  frame restores these closures and the closures of its variables, also in a frame that the
+  interpreter runs from its start, with the var and parameter bindings they share.
 - The rewritten code records its scopes and expression results, which costs time in
   proportion to the work a function does: a computation-heavy function runs two to three orders
   of magnitude slower than natively. Remove `debugger;` statements after debugging; Lively's
@@ -52,15 +58,22 @@ the original module source and a workspace, while the world keeps running.
   native functions taken before interception was enabled stay native. A function that
   contains syntax the debugger does not run runs natively and warns once: class syntax (also
   fields and private names), `super`, `import()`, `import.meta`, a direct `eval`, or, in a
-  sloppy function with simple parameters, a use of the elements of `arguments` together with
-  an assignment to a parameter or an element of `arguments`. `run` and
-  `runWithCapturedBindings` throw `The Lively debugger cannot run … syntax` for such a
-  function, and Step Into calls it natively. The methods of a class whose source neither
-  lively.ast nor the module's transpiler parses, class methods with computed keys, such as
-  `[Symbol.iterator]() {}`, and methods whose property cannot be redefined, such as those of a
-  frozen prototype, also run natively and warn. Babel compiles intercepted modules; a module
-  with a `debugger;` statement that Babel cannot compile for debugging is compiled by SWC,
-  runs without interception and warns.
+  function with simple parameters and no `'use strict'` directive of its own, a use of the
+  elements of `arguments` together with an assignment to a parameter or an element of
+  `arguments`. A function whose module source lively.ast does not parse, such as JSX, is
+  compiled from its compiled source; it runs natively and warns too when that contains the
+  compiler's output for such syntax (a lowered class, `import()` or `import.meta`, or a module
+  binding that the recorder reads by a computed key). `run` and `runWithCapturedBindings` throw
+  `The Lively debugger cannot run … syntax` for such a function, and Step Into calls it
+  natively. Class and object methods with such syntax run natively and warn too, except for
+  `super` and private names in class methods, which the class system lowers, and so do the
+  methods of a class whose source neither lively.ast nor the module's transpiler parses, class
+  methods with computed keys, such as `[Symbol.iterator]() {}`, and methods whose property cannot
+  be redefined, such as those of a frozen prototype. An object method with `super` runs natively
+  without a warning. Class declarations and expressions are intercepted where they are defined,
+  a class in a function, an arrow function or a method on each call, with the variables of that
+  call. Babel compiles intercepted modules; a module with a `debugger;` statement that Babel
+  cannot compile for debugging is compiled by SWC, runs without interception and warns.
 
 ### Native callers
 
@@ -101,18 +114,20 @@ of debugged code or an interpreted `for…of` loop requests its next value: a sp
 
 Intercepted modules record their function literals with their original source locations and
 with live cells of the variables around them that they read or assign; module variables stay in
-the module's recorder. Debugger assignments update the native binding and every sibling
-closure, `const` and declaration timing keep JavaScript semantics, and the source pane shows a
-closure inside its factory. A function literal gets no cells when it uses a `let`, `const`,
-`class` or function declaration of a `switch` case, the name of a class expression, or, inside a
-loop head or a parameter list, a variable that this head or list declares: a closure that
-native code creates from it runs natively without stopping, and snapshots leave it out. Saving
-those closures in world snapshots is opt-in per module: set
-`module(id).retainRuntimeClosures = true` before loading or reloading it. The module then also
-records cells without interception. This costs compilation time (a module with a function
-inside a function, a block, a loop or a catch clause compiles with Babel instead of SWC),
-closure creation time and memory, and every snapshot contains the captured values; enable it
-only for modules whose captured state should be saved. Enabling it affects closures created
+the module's recorder, and debugged code, rewritten, interpreted or in a restored frame, assigns
+them through the module, as compiled module code does: importers of an exported variable see the
+new value. Debugger assignments update the native binding and every sibling closure, `const` and
+declaration timing keep JavaScript semantics, and the source pane shows a closure inside its
+factory. A function literal gets no cells when it uses a `let`, `const`, `class` or function
+declaration of a `switch` case, the name of a class expression, or, inside a loop head or a
+parameter list, a variable that this head or list declares: a closure that native code creates
+from it runs natively without stopping, and snapshots leave it out; a class whose methods use
+such a variable runs natively and warns. Saving those closures in world snapshots is opt-in per
+module: set `module(id).retainRuntimeClosures = true` before loading or reloading it. The module
+then also records cells without interception. This costs compilation time (a module with a
+function inside a function, a block, a loop or a catch clause compiles with Babel instead of
+SWC), closure creation time and memory, and every snapshot contains the captured values; enable
+it only for modules whose captured state should be saved. Enabling it affects closures created
 after the reload.
 
 ### Desktop scope reader
@@ -154,16 +169,19 @@ Node: it reads the scopes of any function they pass, Node functions included.
 - The interpreter calls the accessors of debugged code itself, so a Proxy's `get` and `set`
   traps do not run for them, while its descriptor and prototype traps do; other accessors run
   natively, through the traps.
-- Rewritten code keeps the `'use strict'` directive of a function: the function and the
-  functions nested in it are strict. The interpreter treats a function as strict only with a
-  directive of its own, which keeps its receiver as it is, makes an undeclared assignment throw
-  a ReferenceError and a failing write or delete a TypeError, and keeps `arguments` apart from
-  the parameters. It runs other functions sloppy, also one nested in a strict function that a
-  resumed frame creates, and converts their primitive receivers to objects. Rewritten and
-  interpreted code bind the block function declarations of a function without a directive of
-  its own, even inside a strict function, as variables of that function too (Annex B), but not
-  one named like the simple parameter of a catch clause around it. Arrow functions in resumed or
-  restored frames read `new.target` as `undefined`.
+- Rewritten code keeps the `'use strict'` directive of a function as written (a directive with
+  escapes, such as `'use\x20strict'`, is none): the function and the functions nested in it are
+  strict. The interpreter treats a function as strict with a directive of its own or of a
+  function around it that the debugger rewrote with it, which keeps its receiver as it is, makes
+  an undeclared assignment throw a ReferenceError and a failing write or delete a TypeError, and
+  keeps `arguments` apart from the parameters. A function that the debugger compiles from its
+  own source, such as the function that `run` receives, one created outside debugged code that
+  Step Into enters, or a closure that a natively running function of an intercepted module
+  creates, is strict only with a directive of its own, and so are the functions nested in one
+  that Step Into enters. Rewritten and interpreted code bind the block function declarations of
+  sloppy functions as variables of that function too (Annex B), but not one named like the
+  simple parameter of a catch clause around it. Arrow functions in resumed or restored frames
+  read `new.target` as `undefined`.
 - In rewritten code, the array pattern of a parameter iterates its argument as part of the
   computation: a stop in what that iteration calls, such as in the body of a native generator,
   ends that generator; after resuming, the body of the function does not run and its caller
@@ -171,6 +189,10 @@ Node: it reads the scopes of any function they pass, Node functions included.
   destructured catch parameter, as in `catch ({a, b = d()})`, throws a ReferenceError.
 - A world saved while an `await` is pending restores it as a checkpoint without its operation:
   Proceed asks for the awaited result.
+- In a restored rewritten frame, a closure that a parameter default creates other than directly,
+  as in `g = wrap(() => a)`, is `undefined`, and the closures of parameter defaults read a var of
+  the body named like their parameter. A frame variable named `_rev` is not saved: after a
+  restore, reading it throws a ReferenceError.
 - Timers, sockets and OS handles are not saved. Array and string iteration can be saved
   mid-loop; saving an active native iterator without a serializable cursor fails. Arrays and
   template objects are saved by value, so each reference restores as a copy of its own;
