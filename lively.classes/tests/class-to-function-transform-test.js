@@ -3,11 +3,12 @@
 import { expect } from 'mocha-es6';
 
 import { string } from 'lively.lang';
-import { classToFunctionTransform } from '../class-to-function-transform.js';
+import { classToFunctionTransform, lowerClassMethod } from '../class-to-function-transform.js';
 import { initializeClass } from '../runtime.js';
 import { member } from 'lively.ast/lib/nodes.js';
 import { parse } from 'lively.ast/lib/parser.js';
 import stringify from 'lively.ast/lib/stringify.js';
+import { withMozillaAstDo } from 'lively.ast/lib/mozilla-ast-visitor-interface.js';
 
 function classTemplate (className, superClassName, methodString, classMethodString, classHolder, moduleMeta, useClassHolder = true, start, end, evalId) {
   if (methodString.includes('\n')) methodString = string.indent(methodString, ' ', 4).replace(/^\s+/, '');
@@ -231,5 +232,28 @@ ${classTemplateDecl('Foo', `{
 ${string.indent(classTemplateDecl('Foo', 'Bar', 'undefined', 'undefined', '{}', 'foo.bar', 27, 51), '  ', 1)}
 }
 ;`);
+  });
+});
+
+describe('class method lowering', () => {
+  const source = 'class A extends B { constructor(v) { super(v); this.#x = v; } m(k) { super.y = super[k] + super.z(this.#x); }' +
+    ' static s() { return super.s(); } #x; }';
+
+  it('lowers each method of a class as the class transform does', () => {
+    const transformed = {};
+    withMozillaAstDo(classToFunctionTransform(source, opts), null, (next, node) => {
+      if (node.type === 'FunctionExpression' && node.id) transformed[node.id.name] = stringify(node.body);
+      next();
+    });
+    const methods = parse(source).body[0].body.body.filter(member => member.type === 'MethodDefinition');
+    expect(Object.fromEntries(methods.map(method => [method.key.name, stringify(lowerClassMethod(method, opts).body)])))
+      .deep.equals({ constructor: transformed.A_initialize_, m: transformed.A_m_, s: transformed.A_s_ });
+  });
+
+  it('keeps the position of the method and of each node that a lowered node replaces', () => {
+    const [constructor] = parse(source).body[0].body.body, { start, end } = constructor.value;
+    const lowered = lowerClassMethod(constructor, opts), superCall = lowered.body.body[1].expression;
+    expect([lowered.start, lowered.end, superCall.type, source.slice(superCall.start, superCall.end)])
+      .deep.equals([start, end, 'AssignmentExpression', 'super(v)']);
   });
 });

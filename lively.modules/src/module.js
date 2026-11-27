@@ -1,5 +1,5 @@
 import { arr, obj, graph, string } from 'lively.lang';
-import { parse, parseFunction, escodegen, fuzzyParse, query } from 'lively.ast';
+import { parse, parseFunction, parseMethod, escodegen, fuzzyParse, query } from 'lively.ast';
 import { computeRequireMap } from './dependencies.js';
 import { moduleSourceChange } from './change.js';
 import { scheduleModuleExportsChange, runScheduledExportChanges } from './import-export.js';
@@ -875,16 +875,17 @@ class ModuleInterface {
 
   /**
    * The class that `meta` locates in its module source, read once per location of a module source: its node (see
-   * classNodeOfSource), its name, and for each method its node, its property and the construct of its source
-   * that the debugger cannot run, if any.
+   * classNodeOfSource), its name, and for each method its node, its property, the construct of its source that the
+   * debugger cannot run, if any, and the private names of the class other than its own, which its source can use.
    */
   debugClassPlan (meta) {
     const { moduleSource, start } = meta;
     if (this._debugClassPlans?.moduleSource !== moduleSource) this._debugClassPlans = {moduleSource, plans: new Map()};
     const { plans } = this._debugClassPlans, key = start + ':' + meta.end;
     if (plans.has(key)) return plans.get(key);
-    const classNode = this.classNodeOfSource(meta), offset = start - 1;
-    const methods = (classNode?.body.body || []).filter(method => ['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type));
+    const classNode = this.classNodeOfSource(meta), offset = start - 1, members = classNode?.body.body || [];
+    const methods = members.filter(method => ['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type));
+    const privateNames = new Set(members.flatMap(member => member.key?.type === 'PrivateIdentifier' ? [member.key.name] : []));
     const plan = {
       classNode,
       name: classNode?.id?.name,
@@ -894,7 +895,8 @@ class ModuleInterface {
         key: method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : !method.computed && methodKey(method.key),
         kind: method.kind === 'get' || method.kind === 'set' ? method.kind : 'value',
         // A method that only the transpiler reads, such as one with JSX, is compiled from its compiled source.
-        unsupported: method.type === 'MethodDefinition' ? unsupportedMethodSyntax(method.value) : undefined
+        unsupported: method.type === 'MethodDefinition' ? unsupportedMethodSyntax(method.value) : undefined,
+        privateNames: [...privateNames].filter(name => method.key.type !== 'PrivateIdentifier' || name !== method.key.name)
       }))
     };
     plans.set(key, plan);
@@ -931,8 +933,8 @@ class ModuleInterface {
    * class whose source cannot be read. So do a method with a computed key, a method with syntax
    * that the debugger cannot run, and a method whose property cannot be redefined, such as the
    * methods of a frozen prototype. A recorded method, and a definition of a class that the module
-   * recorded with its bindings, keep their recording. The definitions of a class by one evaluation
-   * of its module warn once.
+   * recorded with its bindings, keep their recording; a function that other code installed in place
+   * of a method runs as it is. The definitions of a class by one evaluation of its module warn once.
    */
   debugClassChanges (klass, meta, bindings) {
     if (!meta?.moduleSource) return [];
@@ -952,7 +954,7 @@ class ModuleInterface {
     const classCells = {...bindings, __lively_class__: declaringClassCell(klass)};
     // Methods refer to their class by its name, as the methods of a native class do.
     if (plan.name && !Object.hasOwn(classCells, plan.name) && this.recorder[plan.name] !== klass) classCells[plan.name] = declaringClassCell(klass);
-    for (const { method, computed: computedKey, key, kind, unsupported } of warnings.length ? [] : plan.methods) {
+    for (const { method, computed: computedKey, key, kind, unsupported, privateNames } of warnings.length ? [] : plan.methods) {
       // The source does not name the property of a computed key.
       if (computedKey) { computed.push(computedKey); continue; }
       const holder = method.static ? klass : klass.prototype;
@@ -960,30 +962,22 @@ class ModuleInterface {
       if (!descriptor) continue;
       if (!descriptor.configurable) { fixed.add(String(key)); continue; }
       const func = descriptor[kind];
-      if (typeof func !== 'function' || func[Symbol.for('lively-debug-interception')]) continue;
+      if (typeof func !== 'function' || func[Symbol.for('lively-debug-interception')] || func[Symbol.for('lively-class-member')] !== klass) continue;
       if (unsupported) {
         warnings.push([`Could not enable Lively debugger for ${String(key)} in ${this.id}; running natively`,
           new Error(`The Lively debugger cannot run ${unsupported} syntax`)]);
         continue;
       }
-      let functionSource = compilerReferencesResolved(func.toString(), this);
-      const cells = {...classCells};
-      // The class system already lowers super to a declaring-class parameter.
-      // Keep that implementation, supplying the class through its binding map.
-      if (func.originalFunction || /\(\s*_declaring_class_\b/.test(functionSource)) {
-        const ast = parseFunction(functionSource);
-        if (ast.params[0]?.name === '_declaring_class_') {
-          const parameter = ast.params.shift();
-          cells[parameter.name] = declaringClassCell(klass);
-          functionSource = escodegen.generate(ast);
-        }
-      }
+      // The debugger runs a method from its source as written, which it lowers as the class system does (see
+      // lively-object-meta), and one that only the transpiler reads from its compiled source.
+      const [property, value] = method.type === 'MethodDefinition' ? ['lively-debug-private-names', privateNames]
+        : ['lively-debug-function-source', compilerReferencesResolved(func.toString(), this)];
       changes.push(() => {
         if (method.kind === 'constructor') Object.defineProperty(func, Symbol.for('lively-debug-constructor'), {value: klass, configurable: true});
-        Object.defineProperty(func, Symbol.for('lively-debug-function-source'), {value: functionSource, configurable: true});
+        Object.defineProperty(func, Symbol.for(property), {value, configurable: true});
         // The getter and the setter of a property change it one after the other.
         const current = Object.getOwnPropertyDescriptor(holder, key);
-        current[kind] = this.recordDebugClosure(func, cells, offset + method.start, offset + method.end, source, String(key));
+        current[kind] = this.recordDebugClosure(func, classCells, offset + method.start, offset + method.end, source, String(key));
         Object.defineProperty(holder, key, current);
       });
     }
@@ -1031,10 +1025,22 @@ class ModuleInterface {
     return object;
   }
 
-  recordDebugMethod(...args) {
-    const source = compilerReferencesResolved(args[0].toString(), this);
-    Object.defineProperty(args[0], Symbol.for('lively-debug-function-source'), {value: source, configurable: true});
-    return this.recordDebugClosure(...args);
+  /**
+   * Records the object method `func` like recordDebugClosure. The debugger runs it from its source as written (see
+   * lively-object-meta), and from its compiled source when lively.ast cannot read the written one as a method.
+   */
+  recordDebugMethod(func, cells, start, end, moduleSource, ...args) {
+    const key = Symbol.for('lively-debug-function-source'), mod = this;
+    Object.defineProperty(func, key, {configurable: true, get () {
+      let source;
+      try { parseMethod(moduleSource.slice(start, end)); } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        source = compilerReferencesResolved(func.toString(), mod);
+      }
+      Object.defineProperty(func, key, {value: source, configurable: true});
+      return source;
+    }});
+    return this.recordDebugClosure(func, cells, start, end, moduleSource, ...args);
   }
 
   recordDebugClosure(func, cells, start, end, moduleSource, name, lexicalThis, lexicalArguments, declaringClass, moduleBinding = false, lexicalFlags = 0) {

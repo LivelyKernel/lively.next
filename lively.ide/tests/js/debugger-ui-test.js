@@ -376,6 +376,45 @@ describe('lively debugger', function () {
       expect(counter.count).equals(6);
     }));
 
+  // The module is debugged: the debugger runs its class methods from their written source.
+  it('shows the current line of class methods with super calls and closures and runs them to the cursor', () => withModule('pad.js',
+    'import { Morph } from "lively.morphic";\nexport class Pad extends Morph {\n  remove() {\n    debugger;\n    this.removedOnce = true;\n' +
+    '    return super.remove();\n  }\n}\nexport class K {\n  s1(xs) {\n    const fs = xs.map(x => () => x);\n    debugger;\n    return fs.length;\n  }\n}\n',
+    async ({ Pad, K }) => {
+      const pad = $world.addMorph(new Pad()), k = new K();
+      const model = await debuggerFor(run(pad.remove, null, [], { this: pad })), pane = model.ui.sourcePane;
+      const line = () => pane.getLine(lineRangeForFrame(model.continuation.currentFrame, pane.textString).start.row).trim();
+      expect(line()).equals('debugger;');
+      await model.stepOver();
+      await model.selectFrame(model.continuation.currentFrame);
+      expect(line()).equals('this.removedOnce = true;');
+      const targetRow = pane.textString.split('\n').findIndex(line => line.trim() === 'return super.remove();');
+      pane.selection.range = { start: { row: targetRow, column: 4 }, end: { row: targetRow, column: 4 } };
+      await model.selectFrame((await model.runToCursor()).currentFrame);
+      expect([pane.selection.range.start.row, pad.removedOnce]).deep.equals([targetRow, true]);
+      expect([await model.proceed(), pad.owner]).deep.equals([pad, null]);
+      const closures = await debuggerFor(run(k.s1, null, [[1]], { this: k }));
+      expect(closures.ui.sourcePane.getLine(lineRangeForFrame(closures.continuation.currentFrame, closures.ui.sourcePane.textString).start.row).trim())
+        .equals('debugger;');
+      expect(await closures.proceed()).equals(1);
+    }, mod => mod.setDebuggingEnabled(true)));
+
+  it('opens a stop in a closure that a class method created in its editable module', () => withModule('closures.js',
+    'export class K {\n  mThen() {\n    return Promise.resolve(1).then(v => {\n      debugger;\n      return v + 1;\n    });\n  }\n}\n',
+    async ({ K }, { mod }) => {
+      const runtime = installModuleDebugger(System), open = runtime.open;
+      let model;
+      runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
+      try {
+        const pending = new K().mThen();
+        await promise.waitFor(5000, () => model);
+        const frame = model.continuation.currentFrame, pane = model.ui.sourcePane;
+        expect([moduleUrlForFrame(frame), pane.readOnly, model.view.getWindow().title.endsWith('closures.js')]).deep.equals([mod.id, false, true]);
+        expect(pane.getLine(lineRangeForFrame(frame, pane.textString).start.row).trim()).equals('debugger;');
+        expect([await model.proceed(), await pending]).deep.equals([2, 2]);
+      } finally { runtime.open = open; }
+    }, mod => mod.setDebuggingEnabled(true)));
+
   it('keeps the current line visible after a save moves the code', () => withModule('moved.js',
     'export class Counter {\n task() {\n  let value = 2;\n  debugger;\n  return value;\n }\n}',
     async ({ Counter }, { file }) => {

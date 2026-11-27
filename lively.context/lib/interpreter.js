@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
-import { walk, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure } from "./exception.js";
+import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction } from './stackReification.js';
 
@@ -412,7 +412,7 @@ export class Interpreter {
     if (typeof func !== 'function' || !/\bdebugger\s*;/.test(func.toString())) return false;
     let ast;
     // A function whose source lively.ast cannot read runs natively.
-    try { ast = parseFunction(runtimeFunctionSource(func)); }
+    try { ast = runtimeFunctionAst(func); }
     catch (error) { if (error instanceof SyntaxError) return false; throw error; }
     return containsSyntax(removeRuntimeClosureAnnotations(ast), ['DebuggerStatement']);
   }
@@ -492,15 +492,16 @@ export class Interpreter {
   }
 
   fetchInterpretedFunction(func) {
-    // ES class syntax is not interpreted; such constructors run natively like built-ins.
-    if (typeof func !== 'function' || this.isNative(func) || /^class\b/.test(func.toString())) return null;
+    // ES class syntax is not interpreted; such constructors run natively like built-ins, and so do the helpers that
+    // lowered code calls, such as the `_get` of lowered `super` (see lively-debug-native).
+    if (typeof func !== 'function' || this.isNative(func) || func[Symbol.for('lively-debug-native')] || /^class\b/.test(func.toString())) return null;
     if (func.isInterpretableFunction !== undefined) return func;
     const closure = nativeFrameClosure(func);
     if (closure) return new Function(closure.ast, Scope.recreateFromFrameState(closure.frameState), func).asFunction();
     if (!func.livelyDebuggingEnabled) {
       let ast;
       recordModuleFunction(func);
-      try { ast = removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true})); }
+      try { ast = removeRuntimeClosureAnnotations(runtimeFunctionAst(func, {locations: true, addSource: true, addAstIndex: true})); }
       catch (error) { if (error instanceof SyntaxError) return null; throw error; }
       // A function whose syntax the debugger cannot run, or cannot parse, runs natively.
       if (unsupportedSyntax(ast)) return null;
@@ -1884,7 +1885,8 @@ export class Function {
   }
 
   name() {
-    return this.node.id ? this.node.id.name : this.node.inferredName;
+    // The rewriter gives an anonymous function that it compiles an empty name.
+    return this.node.id?.name || this.node.inferredName;
   }
 
   getAst() {

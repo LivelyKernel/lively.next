@@ -2,7 +2,7 @@
 import { Path, arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
-import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, removeRuntimeClosureAnnotations } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 import { runsNatively, inferFunctionNames } from "./rewriter.js";
 
@@ -24,7 +24,7 @@ function cacheCode(cache, key, value) {
 /** Parse runtime source once without retaining the function or its captures. */
 function runtimeAst(func) {
     const source = runtimeFunctionSource(func);
-    const ast = parsedSources.get(source) || parseFunction(source, {locations: true, addSource: true});
+    const ast = parsedSources.get(source) || runtimeFunctionAst(func, {locations: true, addSource: true}, source);
     cacheCode(parsedSources, source, ast);
     return ast;
 }
@@ -420,7 +420,7 @@ export function run(func, astRegistry, args, optMapping) {
 
 export async function runWithCapturedBindings(func, astRegistry, args, mapping = {}) {
     if (func.livelyDebuggingEnabled) return run(func, astRegistry, args, mapping);
-    const ast = removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func)));
+    const ast = removeRuntimeClosureAnnotations(runtimeFunctionAst(func));
     const missing = freeVariableNames(ast).filter(name => !Object.prototype.hasOwnProperty.call(mapping, name) && !(name in Global));
     if (!missing.length) return run(func, astRegistry, args, mapping);
     const liveBindings = func[Symbol.for('lively-debug-bindings')];
@@ -491,7 +491,7 @@ export function recordModuleFunction(func) {
 export async function prepareCapturedFunction(func, names) {
     const liveBindings = func[Symbol.for('lively-debug-bindings')];
     const capture = Global.livelyDesktop?.debugger?.captureFunctionBindings;
-    const ast = inferFunctionNames(removeRuntimeClosureAnnotations(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true})));
+    const ast = inferFunctionNames(removeRuntimeClosureAnnotations(runtimeFunctionAst(func, {locations: true, addSource: true, addAstIndex: true})));
     if (liveBindings) addRecorderBindings(liveBindings, ast);
     const available = liveBindings && names.every(name => Object.prototype.hasOwnProperty.call(liveBindings, name));
     if (!capture && !available) throw new Error('Missing closure bindings: ' + names.join(', ') + '. Retained bindings are read by the lively.next desktop app unless LIVELY_APP_FUNCTION_SCOPES=0.');

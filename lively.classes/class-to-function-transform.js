@@ -611,6 +611,30 @@ class ClassReplaceVisitor extends Visitor {
   }
 }
 
+/** Lowers like ClassReplaceVisitor, keeping classes; a node that replaces another keeps its position. */
+class MethodReplaceVisitor extends ClassReplaceVisitor {
+  accept (node, state, path) {
+    if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') return node;
+    const replaced = super.accept(node, state, path);
+    if (replaced !== node && !('start' in replaced)) Object.assign(replaced, { start: node.start, end: node.end }, node.loc && { loc: node.loc });
+    return replaced;
+  }
+}
+
+/**
+ * The function of the class method `method` (a MethodDefinition) as the class transform lowers it: `super`, private
+ * names and the result of a constructor that calls `super(…)`. `options.functionNode` is the class system of the
+ * transform. The function of `method` changes.
+ */
+export function lowerClassMethod (method, options) {
+  options = { nodes: acornNodes, ...options };
+  const func = method.value, { key } = method;
+  func[methodKindSymbol] = method.static ? 'static' : 'proto';
+  if (method.static && method.kind === 'get' && !method.computed && (key.name || key.value) === 'properties') func[propertiesGetterSymbol] = true;
+  if (method.kind === 'constructor') func.body = insertThisReturn(func.body, options);
+  return MethodReplaceVisitor.run(func, options);
+}
+
 export function classToFunctionTransformBabel (path, state, options) {
   function getPropPath (path) {
     const propPath = [path.name];

@@ -232,7 +232,9 @@ describe('classes in modules compiled by SWC and by Babel', function () {
         const meta = A[Symbol.for('lively-object-meta')];
         expect([meta.moduleSource.slice(meta.start, meta.end), fun.extractBody(f)]).deep.equals(['class A { m() { return 1; } }', 'return a + 1;']);
         await mod.setDebuggingEnabled(true);
-        expect([new A().m(), typeof A.prototype.m[Symbol.for('lively-debug-function-source')]]).deep.equals([1, 'string']);
+        const { m } = A.prototype, written = m[Symbol.for('lively-object-meta')];
+        expect([new A().m(), !!m[Symbol.for('lively-debug-interception')], written.moduleSource.slice(written.start, written.end)])
+          .deep.equals([1, true, 'm() { return 1; }']);
       }));
   }
 });

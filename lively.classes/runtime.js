@@ -182,6 +182,13 @@ function installMethods (klass, instanceMethods, classMethods, removesUndeclared
       : installGetterSetterDescriptor(klass.prototype, ea);
   });
 
+  // The debugger records the methods of a class that the class installed (see debugClassChanges of lively.modules).
+  for (const ea of [...classMethods, ...instanceMethods]) {
+    for (const func of [ea.value, ea.get, ea.set]) {
+      if (func) Object.defineProperty(func, Symbol.for('lively-class-member'), { value: klass, configurable: true });
+    }
+  }
+
   // 4. define initializer method, in our class system the constructor is
   // generic and re-directs to the initializer method. This way we can change
   // the constructor without loosing the identity of the class
@@ -383,3 +390,8 @@ initializeClass._set = function _set (object, property, value, receiver) {
   }
   return value;
 };
+
+// The debugger runs the helpers that lowered code calls natively: Step Into steps over them.
+for (const helper of [initializeClass._get, initializeClass._set, initializeClass._hasPrivateBrand, initializeClass._propertyKey]) {
+  Object.defineProperty(helper, Symbol.for('lively-debug-native'), { value: true });
+}

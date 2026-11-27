@@ -211,6 +211,75 @@ describe('module debugger interception', function () {
     expect([new A().get(), S.get(id).A === A, warnings.length]).deep.equals([10, true, 0]);
   });
 
+  /** The module source that the current node of `frame` and, with `whole`, the function of `frame` span. */
+  const writtenAt = (frame, whole) => {
+    const {moduleSource, start, end} = frame.func.runtimeObjectMeta, pc = frame.getPC();
+    return whole ? moduleSource.slice(start, end) : moduleSource.slice(start + pc.start, start + pc.end);
+  };
+  // Each module has a class or object method that stops; `call` runs it and completes with `value`.
+  for (const [shape, source, call, value] of [
+    ['an arrow returning a closure', 'export class K { s1(xs) { const fs = xs.map(x => () => x); debugger; return fs.map(f => f()); } }',
+      ({K}) => new K().s1([1, 2]), [1, 2]],
+    ['super calls and getters', 'class Base { greet(x) { return "b" + x; } get prop() { return 2; } }' +
+      ' export class Sub extends Base { greet(x) { debugger; const r = super.greet(x); return r + "!" + super.prop; } }', ({Sub}) => new Sub().greet(1), 'b1!2'],
+    ['a static super call', 'class Base { static s() { return 1; } } export class Sub extends Base { static s() { debugger; return super.s() + 1; } }',
+      ({Sub}) => Sub.s(), 2],
+    ['super after an await', 'class Base { v() { return 3; } } export class Sub extends Base { async v() { await Promise.resolve(); debugger;' +
+      ' return super.v() * 2; } }', ({Sub}) => new Sub().v(), 6],
+    ['private names', 'export class A { #x = 4; #m() { debugger; return this.#x; } m() { return this.#m() + 1; } }', ({A}) => new A().m(), 5],
+    ['an object method', 'export const o = {m(a) { const f = () => a; debugger; return f() + 1; }};', ({o}) => o.m(2), 3],
+    ['a constructor calling super', 'class Base { constructor(v) { this.v = v; } } export class Sub extends Base { constructor(v) { super(v); debugger;' +
+      ' this.w = v * 2; } } export function make(v) { const sub = new Sub(v); return [sub.v, sub.w, sub instanceof Sub]; }', ({make}) => make(3), [3, 6, true]]
+  ]) {
+    it(`stops at the written debugger statement of a method with ${shape} and completes as natively`, async () => {
+      const pending = call(await load(source));
+      await ticks(() => stops.length);
+      expect(writtenAt(stops[0].continuation.currentFrame)).equals('debugger;');
+      await expectStop(pending, value);
+    });
+  }
+
+  it('locates the closures that class methods create in their written source', async () => {
+    const {K} = await load('export class K { mThen() { return Promise.resolve(1).then(v => { debugger; return v + 1; }); }' +
+      ' mTimer(out) { setTimeout(() => { debugger; out.done = true; }, 0); return out; }' +
+      ' mThenCapture() { const base = 10; return Promise.resolve(1).then(v => { debugger; return v + base; }); } }');
+    const k = new K(), out = k.mTimer({});
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(writtenAt(stops[0].continuation.currentFrame, true)).equals('() => { debugger; out.done = true; }');
+    await expectStop(undefined, undefined);
+    expect(out.done).equals(true);
+    for (const [name, closure, result] of [['mThen', 'v => { debugger; return v + 1; }', 2], ['mThenCapture', 'v => { debugger; return v + base; }', 11]]) {
+      const pending = k[name]();
+      await ticks(() => stops.length);
+      expect(writtenAt(stops[0].continuation.currentFrame, true)).equals(closure);
+      await expectStop(pending, result);
+    }
+  });
+
+  it('steps through class methods that assign module variables and into the methods that super calls', async () => {
+    const exports = await load('export let total = 0; let hidden = 0;' +
+      ' export class C { m(a) { debugger; this.v = a; total += a; hidden = a; return total + hidden; } }' +
+      ' class Base { greet(x) { return "b" + x; } } export class Sub extends Base { greet(x) { debugger; return super.greet(x) + "!"; } }');
+    const pending = new exports.C().m(3), {continuation, callbacks} = stops.shift(), names = new Set();
+    let result = continuation;
+    for (let i = 0; i < 20 && result?.isContinuation; i++) { names.add(result.frames().map(frame => frame.func.name()).join('<')); result = await result.stepInto(); }
+    callbacks.onComplete(result);
+    expect([[...names], result, await pending, exports.total]).deep.equals([['m'], 6, 6, 3]);
+    const greeting = new exports.Sub().greet(1), stopped = stops.shift(), written = [];
+    result = stopped.continuation;
+    for (let i = 0; i < 2; i++) { result = await result.stepInto(); written.push(writtenAt(result.currentFrame)); }
+    expect([written, result.frames().length]).deep.equals([['return super.greet(x) + "!";', 'return "b" + x;'], 2]);
+    stopped.callbacks.onComplete(await result.resume());
+    expect(await greeting).equals('b1!');
+  });
+
+  it('runs a function that replaced a class method before the module toggle as it is', async () => {
+    const {A} = await load('export class A { m() { return 1; } }');
+    A.prototype.m = function () { return 2; };
+    await module(S, id).setDebuggingEnabled(true);
+    expect([new A().m(), !!A.prototype.m[Symbol.for('lively-debug-interception')], warnings.length]).deep.equals([2, false, 0]);
+  });
+
   // task.js is debugged by its toggle, stop.js by its debugger statement; plain.js and build.js are not debugged.
   it('completes constructions after the module toggle that stop in a function a constructor calls, also with classes of other modules', async () => {
     await load('export function stopHere(pause) { if (pause) debugger; return 1; }', {name: dir + 'stop.js'});

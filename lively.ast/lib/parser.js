@@ -13,6 +13,7 @@ export {
   walk,
   parse,
   parseFunction,
+  parseMethod,
   fuzzyParse,
   addSource
 };
@@ -35,24 +36,34 @@ function nodesAt (pos, ast) {
   return findNodesIncluding(ast, pos);
 }
 
-function parseFunction (source, options = {}) {
-  const src = '(' + source + ')';
-  const offset = -1;
-  const parsed = parse(src, options);
-
+/** `source` parsed after `prefix` and before `suffix`, with positions in `source`. */
+function parseEnclosed (source, prefix, suffix, options) {
+  const parsed = parse(prefix + source + suffix, options);
   AllNodesVisitor.run(parsed, (node, state, path) => {
     if (node._positionFixed) return;
     node._positionFixed = true;
     if (node.start || node.start === 0) {
-      node.start += offset;
-      node.end += offset;
+      node.start -= prefix.length;
+      node.end -= prefix.length;
     }
     if (options.addSource && !Object.hasOwn(node, 'source')) {
       node.source = source.slice(node.start, node.end);
     }
   });
+  return parsed;
+}
 
-  return parsed.body[0].expression;
+function parseFunction (source, options = {}) {
+  return parseEnclosed(source, '(', ')', options).body[0].expression;
+}
+
+/**
+ * The class method `source`, such as `static get x() {}` or `constructor(v) { super(v); }`, parsed as a member of a
+ * class with a superclass that declares the private names `privateNames` (`x` for `#x`).
+ */
+function parseMethod (source, options = {}, privateNames = []) {
+  const prefix = '(class extends Object {' + privateNames.map(name => '#' + name + ';').join('') + ' ';
+  return parseEnclosed(source, prefix, '\n})', options).body[0].expression.body.body.at(-1);
 }
 
 function fuzzyParse (source, options) {

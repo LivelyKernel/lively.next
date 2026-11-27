@@ -3,6 +3,7 @@ import { parse, query, escodegen, withMozillaAstDo } from 'lively.ast';
 import { RuntimeSourceDescriptor } from 'lively.classes/source-descriptors.js';
 import { withSuperclasses, objMetaSymbol } from 'lively.classes/util.js';
 import { module } from 'lively.modules';
+import { lowerWrittenMethod } from 'lively.context/lib/exception.js';
 
 export const CURRENT_LINE_MARKER_ID = 'lively-debugger-current-line';
 
@@ -32,17 +33,22 @@ function receiverMember (frame, original) {
   }
 }
 
-/** The module source and function AST of a runtime object with Lively source metadata, or of a member of its class. */
+/**
+ * The module source and function AST of a runtime object with Lively source metadata, or of a member of its class. A
+ * function in a class method is lowered as the debugger runs it (see lowerWrittenMethod of lively.context).
+ */
 function moduleContext (owner, member) {
   const descriptor = RuntimeSourceDescriptor.for(owner);
-  const source = descriptor.moduleSource, { start } = descriptor.sourceLocation;
-  let ast = query.nodesAtIndex(parse(source, { locations: true }), start)
+  const source = descriptor.moduleSource, { start } = descriptor.sourceLocation, parsed = parse(source, { locations: true });
+  let ast = query.nodesAtIndex(parsed, start)
     .find(node => node.start === start && /^(Class|Function|ArrowFunction|MethodDefinition|Property)/.test(node.type));
   if (ast?.type === 'MethodDefinition' || ast?.type === 'Property') ast = ast.value;
   if (ast && member) {
     ast = ast.body.body.find(node => (node.key.name || node.key.value) === member.name && !!node.static === member.isStatic &&
       (member.kind === 'value' ? node.kind === 'method' : node.kind === member.kind))?.value;
   }
+  const method = ast && query.nodesAtIndex(parsed, ast.start).findLast(node => node.type === 'MethodDefinition' && node.end >= ast.end);
+  if (method) lowerWrittenMethod(method);
   return ast?.body && { source, ast, moduleName: descriptor.module.shortName(), name: member && owner.name + '.' + member.name };
 }
 
@@ -74,8 +80,9 @@ function sourceContextForFrame (frame) {
     // Compiler transformations can change the body; never guess a source position.
     if (comparableBody(recorded.body) === comparableBody(ast.body)) {
       withMozillaAstDo(recorded, null, (next, node, state, path) => {
+        // The nodes that lowering adds have no source position.
         const sourceNode = Number.isFinite(node.astIndex) && Path(path).get(ast);
-        if (sourceNode) context.nodes.set(node.astIndex, sourceNode);
+        if (sourceNode?.loc) context.nodes.set(node.astIndex, sourceNode);
         next();
       });
     }

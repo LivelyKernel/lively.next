@@ -1,10 +1,11 @@
 /*global global, module*/
 import { Scope, Frame, Function as AcornFunction, serializeManagedFunction } from "./interpreter.js";
 import { getCurrentASTRegistry, inferFunctionNames } from "lively.context";
-import { custom, query, escodegen, parseFunction, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
+import { custom, query, escodegen, parseFunction, parseMethod, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
 import { addRecorderBindings, callAtNativeBoundary, isRecorderName } from './stackReification.js';
 import { freeIdentifiers } from './lexical-captures.js';
 import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/src/runtime-closure.js';
+import { lowerClassMethod } from '../../lively.classes/class-to-function-transform.js';
 
 let Global = typeof window !== "undefined" ? window : globalThis;
 const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
@@ -72,13 +73,34 @@ export function runtimeFunctionSource(func) {
   if (!func[Symbol.for('lively-debug-bindings')] || !meta) return func.toString();
   const source = meta.moduleSource.slice(meta.start, meta.end);
   if (!readableSources.has(meta)) {
-    try { parseFunction(source); readableSources.set(meta, true); }
+    try { runtimeFunctionAst(func, {}, source); readableSources.set(meta, true); }
     catch (error) { if (!(error instanceof SyntaxError)) throw error; readableSources.set(meta, compilerOutput(func.toString()) || false); }
   }
   const readable = readableSources.get(meta);
   if (readable === true) return source;
   if (readable) throw new SyntaxError('The Lively debugger cannot run ' + readable + ' syntax');
   return func.toString();
+}
+
+// Module code reaches the class system of lively.classes through its recorder (see addRecorderBindings).
+const classSystem = {type: 'Identifier', name: 'initializeES6ClassForLively'};
+/** The function of the class or object method `method` of module code, lowered as the class system lowers it. */
+export function lowerWrittenMethod(method) { return lowerClassMethod(method, {functionNode: classSystem}); }
+
+/**
+ * The function of `func` that the debugger compiles, parsed by lively.ast with `options` from `source` (see
+ * runtimeFunctionSource), with positions in `source`. A class or object method as written in its module, which starts
+ * at its key, parses as a member of a class that declares the private names `lively-debug-private-names` of `func`,
+ * and is lowered by lowerWrittenMethod.
+ */
+export function runtimeFunctionAst(func, options = {}, source = runtimeFunctionSource(func)) {
+  try { return parseFunction(source, options); } catch (error) {
+    if (!(error instanceof SyntaxError) || !func[Symbol.for('lively-object-meta')]) throw error;
+    const method = parseMethod(source, {...options, addAstIndex: false}, func[Symbol.for('lively-debug-private-names')]);
+    const {key, kind} = method, name = (key.type === 'PrivateIdentifier' ? '#' : '') + (key.name ?? String(key.value));
+    const ast = Object.assign(lowerWrittenMethod(method), {methodSource: source, inferredName: kind === 'get' || kind === 'set' ? kind + ' ' + name : name});
+    return options.addAstIndex ? custom.addAstIndex(ast) : ast;
+  }
 }
 
 export function removeRuntimeClosureAnnotations(ast) {
@@ -110,7 +132,7 @@ export function removeRuntimeClosureAnnotations(ast) {
 }
 
 Global.__serializeDebugClosure = (func, pool, snapshots, path) => {
-  const ast = inferFunctionNames(parseFunction(runtimeFunctionSource(func), {locations: true, addSource: true, addAstIndex: true}));
+  const ast = inferFunctionNames(runtimeFunctionAst(func, {locations: true, addSource: true, addAstIndex: true}));
   const bindings = func[Symbol.for('lively-debug-bindings')];
   addRecorderBindings(bindings, ast);
   const interpreted = new AcornFunction(ast, new Scope(bindings, new Scope(Global)), func);
