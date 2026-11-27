@@ -626,10 +626,24 @@ export async function prepareCapturedFunction(func, names) {
     return interpreted;
 }
 
+/**
+ * The name of the function expression `ast` of `func` when `func` is a top-level function of the module whose recorder
+ * `bindings` hold and that holds `func` under this name (see recordDebugClosure): in the module, that name is a
+ * variable of the module, which holds what callers of the function hold.
+ */
+function moduleOwnName(func, ast, bindings) {
+    const name = ast.type === 'FunctionExpression' && ast.id?.name, recorder = bindings.__lvVarRecorder;
+    if (name && recorder && !func[Symbol.for('lively-local-closure')] && Object.prototype.hasOwnProperty.call(recorder, name)) return name;
+}
+
 export function asRewrittenClosure(func, varMapping, astRegistry) {
     const bindings = func[Symbol.for('lively-debug-bindings')];
+    let ownName;
     if (bindings) {
-        addRecorderBindings(bindings, runtimeAst(func));
+        const ast = runtimeAst(func);
+        addRecorderBindings(bindings, ast);
+        ownName = moduleOwnName(func, ast, bindings);
+        if (ownName && !Object.prototype.hasOwnProperty.call(bindings, ownName)) defineRecorderBindings(bindings, bindings.__lvVarRecorder, [ownName]);
         const supplied = varMapping || {};
         varMapping = Object.defineProperties({}, Object.getOwnPropertyDescriptors(bindings));
         Object.defineProperties(varMapping, Object.getOwnPropertyDescriptors(supplied));
@@ -643,6 +657,7 @@ export function asRewrittenClosure(func, varMapping, astRegistry) {
         }
     }
     var closure = new RewrittenClosure(func, varMapping);
+    closure.moduleOwnName = ownName;
     closure.rewrite(astRegistry);
     return closure;
 }
@@ -700,7 +715,7 @@ export class RewrittenClosure extends Closure {
   rewrite(astRegistry) {
       astRegistry ||= getCurrentASTRegistry();
       const source = this.originalFunc ? runtimeFunctionSource(this.originalFunc) : this.getFuncSource();
-      const key = JSON.stringify([source, Object.keys(this.varMapping).sort()]);
+      const key = JSON.stringify([source, Object.keys(this.varMapping).sort(), this.moduleOwnName]);
       let cache = compiledSources.get(astRegistry);
       if (!cache) compiledSources.set(astRegistry, cache = new Map());
       let code = cache.get(key)?.deref();
@@ -709,6 +724,9 @@ export class RewrittenClosure extends Closure {
       if (!code) {
           const parsed = this.originalFunc ? runtimeAst(this.originalFunc) : parseFunction(source, {locations: true, addSource: true});
           const ast = removeToplevelRecorderRefs(structuredClone(parsed));
+          // The own name of a top-level function is a variable of its module (see moduleOwnName), which the function
+          // reads like the other module variables; the function keeps the name as its inferred name.
+          if (this.moduleOwnName) Object.assign(ast, {id: null, inferredName: this.moduleOwnName});
           // Preserve Acorn's Node.__serialize__ protocol on cached syntax copies.
           withMozillaAstDo(ast, null, (next, node) => { Object.setPrototypeOf(node, Object.getPrototypeOf(parsed)); next(); });
           const rewritten = rewriteFunction(ast, astRegistry, '[runtime]', '__livelyClosureFrameState', Object.keys(this.frameState[1]));

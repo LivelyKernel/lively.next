@@ -14,6 +14,13 @@ function layout ({ position = util.twice(LIMIT), size = [config.scale] } = {}) {
 function topLevelThis () { debugger; return this === undefined ? 'undefined' : this === globalThis ? 'global' : typeof this; }
 class K { constructor (n) { this.n = n; } static make (n) { debugger; return new this(n); } }
 class Tally { add (a) { debugger; this.v = a; total = total + a; calls = a; return [total, calls]; } }
+// Top-level functions that refer to themselves by their name, a variable of the module.
+const pingTarget = new EventTarget();
+let pings = 0;
+function onPing () { pings++; pingTarget.removeEventListener('ping', onPing); }
+function counted () { counted.calls = (counted.calls || 0) + 1; return counted.calls; }
+function selfReference () { return selfReference; }
+function countdown (n) { if (n === 0) { if (countdown.stopOnce) { countdown.stopOnce = false; debugger; } return 0; } return 1 + countdown(n - 1); }
 
 export const scenarios = {
   // exports and imports
@@ -44,5 +51,16 @@ export const scenarios = {
   boundParameter: log => apply(util.twice.bind(null), 3),
   ownClosureInFrame: log => { const f = v => { debugger; return v; }; return f(1) + f(2); },
   objectMethodInFrame: log => { const o = { k: 3, m (x) { debugger; return this.k * x; } }; return o.m(3) + o.m(4); },
-  loopClosuresInFrame: log => { const fs = []; for (let i = 0; i < 2; i++) fs.push(() => i); debugger; return fs.map(f => f()); }
+  loopClosuresInFrame: log => { const fs = []; for (let i = 0; i < 2; i++) fs.push(() => i); debugger; return fs.map(f => f()); },
+  // the own names of top-level functions
+  selfRemovingListener: log => {
+    pings = 0;
+    pingTarget.addEventListener('ping', onPing);
+    pingTarget.dispatchEvent(new Event('ping'));
+    pingTarget.dispatchEvent(new Event('ping'));
+    return pings;
+  },
+  functionOwnState: log => { counted.calls = 0; counted(); counted(); return [counted.calls, counted()]; },
+  ownNameIdentity: log => selfReference() === selfReference,
+  stateOnRecursiveFunction: log => { countdown.stopOnce = true; return [countdown(3), countdown.stopOnce]; }
 };
