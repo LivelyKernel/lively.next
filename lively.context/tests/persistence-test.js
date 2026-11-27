@@ -276,6 +276,36 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restores the closures that intercepted code created when a stop of a module without retained runtime closures is saved', async () => {
+    const file = resource('local://closure-persistence/intercepted.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    try {
+      await file.write('export function local() { const f = v => { debugger; return v; }; return f(1) + f(2); }\n' +
+        'export function inObject() { const o = {m(k) { debugger; return k; }}; return o.m(3) + o.m(4); }\n' +
+        'export function loop() { const reads = []; for (let i = 0; i < 3; i++) { reads.push(() => i); if (i === 1) debugger; }' +
+        ' return reads.map(read => read()); }\n' +
+        'export class K { constructor() { this.v = 1; } m() { const f = v => { debugger; return v + this.v; }; return f(1) + f(2); } }\n' +
+        'export function method() { return new K().m(); }');
+      const exports = await System.import(file.url), results = [];
+      for (const name of ['local', 'inObject', 'loop', 'method']) {
+        const pending = exports[name](), {continuation, callbacks} = stops.shift();
+        let result = continuation;
+        for (let saves = 0; result?.isContinuation && !result.exception && saves < 5; saves++) result = await roundTrip(result).resume();
+        callbacks.onComplete(result?.isContinuation ? undefined : result);
+        results.push([name, result?.isContinuation ? String(result.exception) : result, await pending]);
+      }
+      expect([mod.retainRuntimeClosures, results], JSON.stringify(results)).deep.equals([false, [['local', 3, 3], ['inObject', 7, 7], ['loop', [0, 1, 2], [0, 1, 2]],
+        ['method', 5, 5]]]);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await file.remove();
+    }
+  });
+
   it('saves a pending await as a checkpoint and accepts its result without issuing the operation twice', () => {
     const receiver = {calls: 0, later () { this.calls++; return new Promise(() => {}); }};
     const stopped = run(fn('async function task() { debugger; let value = await this.later(); return value + this.calls; }'), null, [],

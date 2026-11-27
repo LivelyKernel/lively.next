@@ -741,13 +741,17 @@ describe('module debugger interception', function () {
         await collectGarbage();
         expect([state.callback(), state.receiver.deref(), state.argument.deref()]).deep.equals([3, undefined, undefined]);
       }, {retain: true}],
-    ['requires explicit runtime-closure retention even with automatic interception',
-      'export function make(token) { return () => token; }' + stop,
-      ({make}) => {
-        const mod = module(S, id), callback = make({token: 'private-token'});
+    // A function with a for…of loop and without a debugger statement of its own runs natively in an intercepted module.
+    ['saves the closures that debugged code creates and requires runtime-closure retention for those of native code',
+      'export function make(token) { return () => token; } export function makeNatively(token) { for (const _ of []); return () => token; }' + stop,
+      ({make, makeNatively}) => {
+        const mod = module(S, id), saves = callback => typeof callback[Symbol.for('lively-serialize-closure')];
         delete mod._retainRuntimeClosures;
-        expect([mod.debuggingEnabled, mod.retainRuntimeClosures, callback[Symbol.for('lively-serialize-closure')], callback().token],
-          'a debugger statement enables no persistent captures').deep.equals([true, false, undefined, 'private-token']);
+        const debugged = make({token: 'debugged'}), native = makeNatively({token: 'native'});
+        expect([mod.debuggingEnabled, mod.retainRuntimeClosures, saves(debugged), saves(native), debugged().token, native().token])
+          .deep.equals([true, false, 'function', 'undefined', 'debugged', 'native']);
+        const restored = deserialize(serialize({debugged, native}));
+        expect([restored.debugged().token, restored.native]).deep.equals(['debugged', undefined]);
       }],
     ...[['string', '"plain failure"'], ['number', '23'], ['null', 'null'], ['undefined', 'undefined'],
       ['object', '{reason: "ordinary", message: "plain failure"}'],

@@ -140,6 +140,28 @@ describe('lively debugger', function () {
     } finally { restored.sourceBuffers.clear(); await restored.closeDebugger(); }
   });
 
+  it('restores the closures of a lesson with its saved debugger, which the workspace calls and Proceed completes', async () => {
+    const counter = openLiveCounter($world), results = [];
+    try {
+      for (const [lesson, expression, summary] of [['scopeLesson', 'read()', ({ outer, inner }) => [outer, inner]],
+        ['loopLesson', 'reads[0]()', result => result]]) {
+        const model = await debuggerFor(run(counter[lesson], null, [], { this: counter }));
+        const restoredWindow = await loadMorphFromSnapshot(serializeMorph(model.view.getWindow()), { moduleManager: modules });
+        $world.addMorph(restoredWindow);
+        const restored = restoredWindow.targetMorph.viewModel;
+        try {
+          await restored.selectFrame(restored.continuation.currentFrame);
+          const evaluated = await restored.evaluateWorkspaceSource(expression), result = await restored.proceed();
+          results.push([lesson, evaluated.isError ? String(evaluated.value) : evaluated.value, result?.isContinuation ? String(result.exception) : summary(result)]);
+        } finally {
+          restored.sourceBuffers.clear();
+          if (restoredWindow.owner) await restored.closeDebugger();
+        }
+      }
+    } finally { await counter.getWindow().close(); }
+    expect(results, JSON.stringify(results)).deep.equals([['scopeLesson', 2, [1, 2]], ['loopLesson', 0, [0, 1, 2]]]);
+  });
+
   it('keeps original module positions when stepping into a method or nested closure', async () => {
     const counter = new LiveCounter(), moduleSource = RuntimeSourceDescriptor.for(LiveCounter).moduleSource;
     for (const [method, statement, callerStatement] of [

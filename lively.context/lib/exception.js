@@ -590,13 +590,14 @@ export function adoptConstructor(func, wrapper) {
 
 /**
  * Record on the closure `f` of the function `ast` of the registry `namespace`, which rewritten code created in
- * `parentFrameState`, its lexical captures, its source location in its module and how it is saved. Returns the
+ * `parentFrameState`, its lexical captures, its source location in its module and how it is saved: as an
+ * interpreted closure of its frame state, in every module, as the frames that hold it are saved. Returns the
  * module of an intercepted frame.
  */
 function registerFrameClosure(f, namespace, ast, parentFrameState, lexical) {
   if (lexical) defineLexicalCaptures(f, {this: 'this' in lexical, arguments: 'arguments' in lexical}, lexical.this, lexical.arguments);
   const module = findInFrameStates(parentFrameState, state => state[1]?.[Symbol.for('lively-debug-module')]) || debuggerState.executingDebugModule;
-  if (!module || module.retainRuntimeClosures) Object.defineProperty(f, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
+  Object.defineProperty(f, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
     return serializeManagedFunction(this, new AcornFunction(ast, Scope.recreateFromFrameState(parentFrameState), f), pool, snapshots, path);
   }});
   if (!module) return;
