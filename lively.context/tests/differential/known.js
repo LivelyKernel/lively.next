@@ -95,6 +95,7 @@ export const known = {
   'modules,modules@interpreted/exportUpdates *': COMPOUND_EXPORT,
   'modules,modules@interpreted/plainCallReceiver *': PLAIN_CALL_THIS,
   'modules*/importedFunction,builtinFunction,callbackParameter,boundParameter roundtrip rtStepInto': UNHELD_FUNCTIONS,
+  'modules/ownNameOfExpression rtStepInto': UNHELD_FUNCTIONS,
   'closures*/closureFromSortedComparator *': SORT_COMPARATOR,
   'closures*/classInstanceAcrossStop stops': UNSUPPORTED,
   'closures@run/classInstanceAcrossStop *': UNSUPPORTED,

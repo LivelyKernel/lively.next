@@ -21,6 +21,12 @@ function onPing () { pings++; pingTarget.removeEventListener('ping', onPing); }
 function counted () { counted.calls = (counted.calls || 0) + 1; return counted.calls; }
 function selfReference () { return selfReference; }
 function countdown (n) { if (n === 0) { if (countdown.stopOnce) { countdown.stopOnce = false; debugger; } return 0; } return 1 + countdown(n - 1); }
+// Function expressions whose own name names them, also where a module variable has that name or holds another value.
+let label = 'module label';
+const describeLabel = function label () { return typeof label; };
+var renamedLater = function renamedLater (n) { return n ? renamedLater(n - 1) : 'base'; };
+const firstRenamedLater = renamedLater;
+renamedLater = () => 'replacement';
 
 export const scenarios = {
   // exports and imports
@@ -62,5 +68,6 @@ export const scenarios = {
   },
   functionOwnState: log => { counted.calls = 0; counted(); counted(); return [counted.calls, counted()]; },
   ownNameIdentity: log => selfReference() === selfReference,
-  stateOnRecursiveFunction: log => { countdown.stopOnce = true; return [countdown(3), countdown.stopOnce]; }
+  stateOnRecursiveFunction: log => { countdown.stopOnce = true; return [countdown(3), countdown.stopOnce]; },
+  ownNameOfExpression: log => { debugger; return [describeLabel(), firstRenamedLater(2), label]; }
 };

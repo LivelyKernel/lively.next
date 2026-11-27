@@ -630,14 +630,25 @@ export async function prepareCapturedFunction(func, names) {
     return interpreted;
 }
 
+const declaredFunctionIds = new Map();
+/** Whether the function at the lively-object-meta `meta` is the top-level function declaration `name` of its module source. */
+function declaresFunction(meta, name) {
+    if (typeof meta?.moduleSource !== 'string') return false;
+    let ids = declaredFunctionIds.get(meta.moduleSource);
+    if (!ids) try { ids = query.topLevelDeclsAndRefs(parse(meta.moduleSource)).scope.funcDecls.map(node => node.id); } catch (error) { ids = []; }
+    return cacheCode(declaredFunctionIds, meta.moduleSource, ids).some(id => id?.name === name && meta.start <= id.start && id.end <= meta.end);
+}
+
 /**
- * The name of the function expression `ast` of `func` when `func` is a top-level function of the module whose recorder
- * `bindings` hold and that holds `func` under this name (see recordDebugClosure): in the module, that name is a
- * variable of the module, which holds what callers of the function hold.
+ * The name of the function expression `ast` of `func` when `func` is a top-level function declaration of the module
+ * whose recorder `bindings` hold (see recordDebugClosure): in the module, that name is a variable of the module, which
+ * holds what callers of the function hold. A function that its module writes as a function expression keeps its own
+ * name, which names the function.
  */
 function moduleOwnName(func, ast, bindings) {
     const name = ast.type === 'FunctionExpression' && ast.id?.name, recorder = bindings.__lvVarRecorder;
-    if (name && recorder && !func[Symbol.for('lively-local-closure')] && Object.prototype.hasOwnProperty.call(recorder, name)) return name;
+    if (name && recorder && !func[Symbol.for('lively-local-closure')] && Object.prototype.hasOwnProperty.call(recorder, name) &&
+        declaresFunction(func[Symbol.for('lively-object-meta')], name)) return name;
 }
 
 export function asRewrittenClosure(func, varMapping, astRegistry) {
