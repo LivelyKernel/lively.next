@@ -82,7 +82,9 @@ computation. Calls that debugged code makes through `call`, `apply`, `Reflect.ap
 `Reflect.construct` or a function that it bound with `.bind` to a debugged function, the
 getters and setters of debugged code, and the callbacks of the Array methods `sort`, `filter`,
 `forEach`, `some`, `every`, `map`, `reduce` and `reduceRight`, which have rewritten versions
-while a captured computation runs, stay in the computation. Other built-ins and functions
+while a captured computation runs, stay in the computation. So does the constructor of a class
+whose instance debugged code creates with `new`; the field initializers of the class run
+natively before it. Other built-ins and functions
 bound by other code or through `Function.prototype.bind.call` are native callers. An async
 function owns its suspension: debugged code that calls it receives its promise and continues at
 the function's first `await`, as natively, and the function's stops are stops below a native

@@ -211,6 +211,28 @@ describe('module debugger interception', function () {
     expect([new A().get(), S.get(id).A === A, warnings.length]).deep.equals([10, true, 0]);
   });
 
+  // task.js is debugged by its toggle, stop.js by its debugger statement; plain.js and build.js are not debugged.
+  it('completes constructions after the module toggle that stop in a function a constructor calls, also with classes of other modules', async () => {
+    await load('export function stopHere(pause) { if (pause) debugger; return 1; }', {name: dir + 'stop.js'});
+    await load('export class Plain { constructor(value) { this.value = value; } m() { return this.value; } }', {name: dir + 'plain.js'});
+    await load('import { stopHere } from "./stop.js"; import { Plain } from "./plain.js";' +
+      ' export class Task { constructor(value, pause) { this.value = value + stopHere(pause); } m() { return this.value; } }' +
+      ' export function make(pause) { const task = new Task(3, pause); return task.m() + 1; }' +
+      ' export function makePlain(pause) { const plain = new Plain(3); stopHere(pause); return [plain.m(), plain instanceof Plain].join(); }');
+    const {build} = await load('import { Task } from "./task.js"; export function build(value, pause) { return new Task(value, pause); }', {name: dir + 'build.js'});
+    await module(S, id).setDebuggingEnabled(true);
+    const {make, makePlain} = S.get(id);
+    expect([make(false), makePlain(false), stops.length]).deep.equals([5, '3,true', 0]);
+    await expectStop(make(true), 5);
+    await expectStop(makePlain(true), '3,true');
+    expect(['plain.js', 'build.js'].map(name => module(S, dir + name).debuggingEnabled)).deep.equals([false, false]);
+    // A native caller continues with the promise of the instance.
+    const pending = build(4, true), instance = stops[0].continuation.frames().at(-1).getThis();
+    expect(pending).instanceOf(Promise);
+    await expectStop(pending, instance);
+    expect(instance.m()).equals(5);
+  });
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';
@@ -340,6 +362,18 @@ describe('module debugger interception', function () {
       await expectStop(new Toggled().render(true), {tag: 'div', children: ['x']});
     });
   });
+
+  // Classes whose constructors stop with `pause`, functions that construct them, and the results of these functions.
+  const constructions = 'export class Task { constructor(value, pause) { if (pause) debugger; this.value = value; } m() { return this.value; } }' +
+    ' export class Sub extends Task { constructor(value, pause) { super(value, pause); this.sub = true; } }' +
+    ' export class Inherits extends Task { n() { return "n" + this.value; } }' +
+    ' export class Computes { constructor(value, pause) { this.value = this.twice(value, pause); } twice(value, pause) { if (pause) debugger; return value * 2; } }' +
+    ' export function make(pause) { const task = new Task(3, pause); return task.m() + 1; }' +
+    ' export function makeSub(pause) { const task = new Sub(4, pause); return [task.value, task.sub, task instanceof Sub].join(); }' +
+    ' export function makeInherited(pause) { return new Inherits(5, pause).n(); }' +
+    ' export function makeComputed(pause) { const computed = new Computes(6, pause); return [computed.value, computed instanceof Computes].join(); }' +
+    ' export function makeAfterStop(pause) { if (pause) debugger; const task = new Task(3, pause); return task.m() + 1; }';
+  const constructed = {make: 4, makeSub: '4,true,true', makeInherited: 'n5', makeComputed: '12,true'};
 
   // Each case loads `source` (with `options`) and runs `script` with the module exports.
   for (const [title, source, script, options] of [
@@ -473,6 +507,29 @@ describe('module debugger interception', function () {
       const caller = make();
       expect([stops.length, (await proceed()).isContinuation, stops[0].continuation.frames().length]).deep.equals([1, true, 2]);
       expect([await proceed(), await caller]).deep.equals([4, 4]);
+    }],
+    ['completes the constructions of intercepted code that stop in a constructor, a superclass constructor or a method a constructor calls',
+      constructions, async exports => {
+        for (const [name, value] of Object.entries(constructed)) {
+          expect(exports[name](false), name).equals(value);
+          await expectStop(exports[name](true), value);
+        }
+        // The resumed frame of the caller constructs the instance.
+        const pending = exports.makeAfterStop(true);
+        expect([(await proceed()).isContinuation, stops.length]).deep.equals([true, 1]);
+        await expectStop(pending, 4);
+      }],
+    // makeAfterStop stops before it constructs the instance in the stepped frame.
+    ['steps over and out of a stopped constructor to the results of the native constructions', constructions, async exports => {
+      for (const action of ['stepOver', 'stepOut']) {
+        for (const [name, value] of [...Object.entries(constructed), ['makeAfterStop', 4]]) {
+          const pending = exports[name](true), {continuation, callbacks} = stops.shift();
+          let result = continuation;
+          for (let i = 0; i < 40 && result?.isContinuation; i++) result = result[action]();
+          callbacks.onComplete(result);
+          expect([result, await pending], `${action} in ${name}`).deep.equals([value, value]);
+        }
+      }
     }],
     ['restores callback aliases and shared cells from an intercepted module in the existing pool',
       'export function make() { let value = 2; return {read: () => value, increment: () => ++value}; }', async () => {

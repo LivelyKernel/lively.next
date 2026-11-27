@@ -2,6 +2,21 @@ import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disable
 import { getCurrentASTRegistry } from './rewriter.js';
 import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, isImplicitConversion, writtenToString, adoptConstructor } from './exception.js';
 
+const constructorKey = Symbol.for('lively-debug-constructor'), superclassKey = Symbol.for('lively-instance-superclass'),
+  initializerKey = Symbol.for('lively-instance-initialize');
+
+/**
+ * Whether `func` is the constructor method of the class that runs as native caller. The class system (lively.classes)
+ * constructs an instance with the constructor function of its class, which initializes the instance's fields and then
+ * calls the class's constructor method, the initializer of the class's prototype. When instrumented code constructs
+ * the instance, that constructor function is the native caller.
+ */
+function initializesNativeCaller(func) {
+  const caller = nativeCaller();
+  return !!func[constructorKey] && !!caller && Object.prototype.hasOwnProperty.call(caller, superclassKey) &&
+    caller.prototype?.[initializerKey] === func;
+}
+
 // A native caller is the boundary of a captured computation: outside a computation, or inside one
 // when the caller is an uninstrumented function that instrumented code called. If it suspends,
 // return a promise so awaiters receive the eventual result, not a continuation.
@@ -96,6 +111,13 @@ export function installModuleDebugger (System, { open } = {}) {
         const async = isAsync(compiled);
         // A call from instrumented code continues the captured computation.
         if (debugSupportEnabled() && !async && !nativeCaller()) return invoke();
+        // So does the call of a class's constructor method by the constructor function that instrumented code
+        // constructs (see initializesNativeCaller), with debug support, which frames that the debugger interprets
+        // run without.
+        if (initializesNativeCaller(proxy)) return withNativeCaller(null, () => {
+          enableDebugSupport();
+          try { return invoke(); } finally { disableDebugSupport(); }
+        });
         return withNativeCaller(null, () => {
           // An async call owns its suspension. Never unwind its synchronous caller.
           if (async) return new Promise((resolve, reject) => {
