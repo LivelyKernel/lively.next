@@ -17,7 +17,8 @@ const MICROTASKS = readme('Limits / Stepping and resuming', 'stepping and resumi
 const NEW_TARGET = readme('Limits / Strict and sloppy code', 'arrow functions in resumed or restored frames read new.target as undefined');
 const REFLECTION = readme('Limits / Reflection', 'a closure of debugged code returns its source as written, the same closure of a module without interception its compiled source');
 const PLAIN_CALL_THIS = readme('Limits / Module code', 'a plainly called top-level function receives globalThis as this, compiled module code passes the recorder');
-const NATIVE_ITERATOR_SAVE = readme('Limits / Saving', 'saving an active native iterator fails');
+const NATIVE_ITERATOR_SAVE = readme('Limits / Saved computations', 'a save leaves out an active native iterator with a warning, so a loop over it ' +
+  'fails after a restore');
 const LOCAL_CLASS_SAVE = readme('Limits / Saving', 'an instance of a class defined in a function restores as a plain Object');
 const ACCESSOR_SAVE = readme('Limits / Saving', 'accessor properties restore as data properties');
 const NO_MODULE_REFERENCE = readme('Limits / Classes without a module reference', 'a debugger with a frame in a method of a class defined in a function cannot be saved');
@@ -32,9 +33,21 @@ const SYMBOL_KEYS = readme('Limits / Saving', 'save and restore drop the symbol-
 const BIGINT_SAVE = readme('Limits / Saving', 'a stopped function containing a BigInt literal cannot be resumed after a save');
 const ACCESSOR_READS = readme('Limits / Saving', 'saving a debugger reads the accessors of plain objects its frames hold: a getter with a stop opens a debugger ' +
   'during the save, and the saved value is left out');
+const SUPER_ACCESSOR = readme('Native callers', 'the class system calls the getters and setters that debugged code reaches through super: a stop in them ' +
+  'gives the expression the promise of its result');
+const READ_BEFORE_CALL = readme('Limits / Stepping and resuming', 'an expression that reads a variable before a call, as in [n, f(), n] or n + f(), ' +
+  'reads it again after a stop in that call, which sees what the call assigned');
+const NATIVE_CALLBACK_CLOSURES = readme('Limits / Saved values', 'the closures that callbacks of native callers create, such as of Array.from, ' +
+  'flatMap, replace or Map#forEach, restore as null in arrays, without a warning');
+const SORT_COMPARATOR = readme('Native callers', 'the sort that debugged code calls compares other pairs of elements than the engine\'s sort');
+const COPIES = readme('Limits / Saved values', 'a restored frame holds copies of the objects that it held, while its module, its classes and the native ' +
+  'caller of a stop keep the originals');
+const ARRAY_COPIES = readme('Limits / Saved values', 'arrays are saved by value, so each reference restores as a copy of its own');
 const CAUGHT_OUTSIDE = readme('Interception', 'with the module toggle, an exception that leaves a computation to code outside debugged code, such as a ' +
   'closure that the module created before the toggle or a natively running async function after its first await, opens the debugger also where ' +
   'that code catches it');
+const TOP_LEVEL_ARROW = readme('Limits / Strict and sloppy code', 'a top-level arrow function of an intercepted module, which the debugger compiles ' +
+  'from its own source, reads an undefined this as globalThis');
 
 export const known = {
   'flow/stopInGenerator,stopInDelegatedGenerator stops': NATIVE_ITERATION,
@@ -57,6 +70,7 @@ export const known = {
   'forms,forms@run/bodyVarNamedLikeParameter stepInto roundtrip': PARAMETER_CLOSURES,
   'forms*/compoundReadsFirst stepInto': COMPOUND_STEP,
   'forms*/iteratorCloseOnEarlyExit roundtrip': SYMBOL_KEYS,
+  'forms*/readBeforeCallInArray,readBeforeCallAfterStop,readBeforeCallInSum,readBeforeCallInArgs,readBeforeCallInTemplate stops': READ_BEFORE_CALL,
   'forms*/numbersAndSpreads roundtrip': BIGINT_SAVE,
   'classes*/superOptionalCall *': SUPER_OPTIONAL,
   'classes*/reflectConstruct stops': REFLECT_CONSTRUCT,
@@ -81,5 +95,26 @@ export const known = {
   'modules,modules@interpreted/exportUpdates *': COMPOUND_EXPORT,
   'modules,modules@interpreted/plainCallReceiver *': PLAIN_CALL_THIS,
   'modules*/importedFunction,builtinFunction,callbackParameter,boundParameter roundtrip rtStepInto': UNHELD_FUNCTIONS,
-  'classes@toggled/caughtAfterAwaitInNativeLoop noStop': CAUGHT_OUTSIDE
+  'closures*/closureFromSortedComparator *': SORT_COMPARATOR,
+  'closures*/classInstanceAcrossStop stops': UNSUPPORTED,
+  'closures@run/classInstanceAcrossStop *': UNSUPPORTED,
+  'closures/stopInCallbackInLoopInTry stops': NATIVE_CALLER,
+  'closures*/closureBeforeStopUsedAfter stepInto': READ_BEFORE_CALL,
+  'closures*/closuresFromArrayFrom,closuresFromFlatMap,closuresFromReplace,closureFromMapForEach roundtrip rtStepOver rtTwice roundtripSave': NATIVE_CALLBACK_CLOSURES,
+  'closures*/closureFromPromiseExecutor roundtrip rtStepOver rtTwice roundtripSave': UNHELD_FUNCTIONS,
+  'closures,closures@run/generatorHeldAcrossStop roundtrip rtStepOver rtTwice roundtripSave': NATIVE_ITERATOR_SAVE,
+  'closures*/objectWithMethodsAcrossStop roundtrip rtStepOver rtTwice roundtripSave': ACCESSOR_SAVE,
+  'closures*/arrayIdentityAcrossStop roundtrip rtStepOver rtTwice roundtripSave': ARRAY_COPIES,
+  'morphs,morphs@interpreted/treeWalkStops,callbackInLoopInTry,setterViaAssign stops': NATIVE_CALLER,
+  'morphs/registryLoop,registryKeysLoop stops': NATIVE_CALLER,
+  'morphs*/setterThroughSuper stops': SUPER_ACCESSOR,
+  'morphs*/buttonClick,handlerStopsViaSignal roundtrip rtStepInto roundtripSave': NATIVE_CALLBACK_CLOSURES,
+  'morphs*/listSelectSwitch,generatorConsumer roundtrip rtStepInto roundtripSave': NATIVE_ITERATOR_SAVE,
+  'morphs@interpreted/registryLoop roundtrip': NATIVE_ITERATOR_SAVE,
+  'morphs*/timerMethod roundtrip rtStepInto roundtripSave': UNHELD_FUNCTIONS,
+  'morphs*/privateCounter roundtrip rtStepInto roundtripSave': COPIES,
+  'morphs@toggled/errorInHandlerCaught noStop': CAUGHT_OUTSIDE,
+  'classes@toggled/caughtAfterAwaitInNativeLoop noStop': CAUGHT_OUTSIDE,
+  'binds/boundArrow noStop': TOP_LEVEL_ARROW,
+  'binds/boundStopping,boundStoppingAfterStop,boundStoppingInMap roundtrip rtStepInto': UNHELD_FUNCTIONS
 };

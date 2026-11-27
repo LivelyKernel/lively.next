@@ -41,6 +41,11 @@ export const scenarios = {
     return log.length;
   },
   compoundReadsFirst: log => { let x = 1; const f = () => { x = 10; return 2; }; debugger; x += f(); return x; },
+  readBeforeCallInArray: log => { let n = 1; const bump = () => { debugger; return ++n; }; return [n, bump(), n]; },
+  readBeforeCallAfterStop: log => { let n = 1; const bump = () => { debugger; return ++n; }; debugger; return [n, bump(), n]; },
+  readBeforeCallInSum: log => { let n = 1; const bump = () => { debugger; return n += 10; }; debugger; return n + bump(); },
+  readBeforeCallInArgs: log => { let n = 1; const bump = () => { debugger; return ++n; }; const pair = (a, b) => [a, b]; debugger; return pair(n, bump()); },
+  readBeforeCallInTemplate: log => { let s = 'x'; const grow = () => { debugger; s += 'y'; return s; }; debugger; return `${s}|${grow()}`; },
   memberUpdates: log => { const o = { n: 5 }; debugger; const a = o.n--, b = --o.n, c = o.n++; return [a, b, c, o.n]; },
   logicalAssignments: log => { const o = { a: 0, b: 1, c: null }; let x = 2; debugger; o.a ||= 5; o.b &&= 7; o.c ??= 3; x **= 3; return [o, x]; },
   conditionals: log => { let x = 1; debugger; const y = x > 0 ? 'p' : 'n'; const z = x && (x = 5); return [y, z, x, (x++, x)]; },

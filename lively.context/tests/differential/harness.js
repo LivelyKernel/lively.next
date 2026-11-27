@@ -22,7 +22,7 @@ const entries = {
   interpreted: ['noStop', 'proceed', 'roundtrip'],
   run: ['noStop', 'proceed', 'stepOver', 'stepInto', 'stepOut', 'roundtrip']
 };
-// The toggle wraps the module's functions and classes, which the scenarios of flow and forms do not use.
+// The toggle wraps the module's functions and classes, which the scenarios of flow, forms and closures do not use.
 const toggled = { ...entries, toggled: ['noStop'] };
 /** `paths` whose module entry also runs `actions`, which save and restore more often and cost more time. */
 const saving = (paths, ...actions) => ({ ...paths, module: [...paths.module, ...actions] });
@@ -32,7 +32,10 @@ const fixtures = {
   classes: toggled,
   natives: saving(toggled, 'rtStepInto'),
   modules: saving(toggled, 'rtStepInto'),
-  saving: { module: ['save'] }
+  saving: { module: ['save'] },
+  closures: saving(entries, 'rtStepOver', 'rtTwice', 'roundtripSave'),
+  morphs: saving({ module: entries.module, interpreted: entries.interpreted, toggled: ['noStop'] }, 'rtStepInto', 'roundtripSave'),
+  binds: saving({ module: entries.module, toggled: ['noStop'] }, 'rtStepInto')
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));
