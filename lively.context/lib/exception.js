@@ -123,9 +123,13 @@ export function bindingCells(mapping) {
 
 export { declaringClassCell } from '../../lively.modules/src/runtime-closure.js';
 
-/** Define the binding `cells` of a restored scope on its `mapping`; the serializer's revision of the cells is no binding. */
+/**
+ * Define the binding `cells` of a restored scope on its `mapping` that it does not define yet; the serializer's
+ * revision of the cells is no binding.
+ */
 export function restoreBindingCells(mapping, cells) {
-  for (const [name, cell] of Object.entries(cells)) if (cell && typeof cell === 'object') defineBindingCell(mapping, name, cell);
+  for (const [name, cell] of Object.entries(cells))
+    if (cell && typeof cell === 'object' && !Object.prototype.hasOwnProperty.call(mapping, name)) defineBindingCell(mapping, name, cell);
   lexicalBindings.set(mapping, cells);
   return mapping;
 }

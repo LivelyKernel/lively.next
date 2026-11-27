@@ -32,6 +32,24 @@ function savedArguments(pool, args) {
   return wrapper;
 }
 
+const serializedExtraBindings = new WeakMap();
+/**
+ * The saved form of the `entries` of the scope mapping `mapping` that are no binding cells, such as its var and
+ * parameter bindings: one object for `mapping`, which restores one mapping for the scopes that share `mapping`, as
+ * the scope of a frame and the lexical scope of a closure created in it do. Its revision changes with its entries.
+ */
+function savedExtraBindings(mapping, entries) {
+  let saved = serializedExtraBindings.get(mapping);
+  if (!saved) serializedExtraBindings.set(mapping, saved = {});
+  const names = Object.keys(saved).filter(name => name !== '_rev');
+  if (names.length !== entries.length || entries.some(([name, value]) => !Object.prototype.hasOwnProperty.call(saved, name) || saved[name] !== value)) {
+    for (const name of names) delete saved[name];
+    Object.assign(saved, Object.fromEntries(entries));
+    saved._rev = (saved._rev || 0) + 1;
+  }
+  return saved;
+}
+
 /** Whether the nodes `nodes`, such as the parameters of a function, contain a function or class expression. */
 function createsClosures(nodes) {
   let found = false;
@@ -2358,7 +2376,7 @@ export class Scope {
           __expr__: name, bindings: {[moduleId]: [name]}
         }));
       }
-      addFn('serializedExtraBindings', Object.fromEntries(Object.keys(this.mapping)
+      addFn('serializedExtraBindings', savedExtraBindings(this.mapping, Object.keys(this.mapping)
         .filter(name => !Object.prototype.hasOwnProperty.call(cells, name) && !moduleNames.includes(name)).map(name => [name, this.mapping[name]])));
     }
     else addFn('mapping', this.mapping);
@@ -2369,12 +2387,13 @@ export class Scope {
 
   __after_deserialize__() {
     if (this.serializedBindingCells) {
+      // The scopes of one mapping restore the same mapping (see savedExtraBindings), each with the cells restored so far.
       this.mapping = restoreBindingCells(this.serializedExtraBindings || {}, this.serializedBindingCells);
       delete this.serializedBindingCells;
       delete this.serializedExtraBindings;
       if (this.serializedModuleId) {
         const recorder = Global.System.get('@lively-env').moduleEnv(Global.System.decanonicalize(this.serializedModuleId)).recorder;
-        defineRecorderBindings(this.mapping, recorder, this.serializedModuleNames);
+        if (!this.mapping[Symbol.for('lively-debug-module-bindings')]) defineRecorderBindings(this.mapping, recorder, this.serializedModuleNames);
         for (const name of this.serializedModuleNames) delete this['serializedModuleBinding_' + name];
         Object.defineProperty(this.mapping, '__lvVarRecorder', {value: recorder});
         delete this.serializedModuleId;

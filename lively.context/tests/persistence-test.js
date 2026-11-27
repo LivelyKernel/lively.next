@@ -96,6 +96,16 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restores the var and parameter bindings that a frame with let or const declarations shares with its closures', () => {
+    for (const [source, args] of [['function task() { var a = 1; const g = () => a; debugger; a = 2; return g(); }', []],
+      ['function task(a) { let b = 0; const g = () => a + b; debugger; a = 2; b = 1; return g(); }', [1]],
+      ['function task(a = 1, g = () => a) { debugger; a = 2; const r = [a, g()]; debugger; a = 3; return [...r, g()]; }', []]]) {
+      let result = run(fn(source), null, args, {});
+      for (let stops = 0; result?.isContinuation && stops < 5; stops++) result = generations(result, () => {}).resume();
+      expect(result, source).deep.equals(fn(source)(...args));
+    }
+  });
+
   it('keeps the cooked and raw strings of template objects frozen when a continuation is saved', () => {
     const source = 'function task() { const seen = [], tag = (s, ...v) => { seen.push(s); debugger; return s.raw.join("|") + v.join(","); };' +
       ' const f = x => tag`a${x}\\nb`; return [f(1), f(2), Object.isFrozen(seen[0]), Object.isFrozen(seen[0].raw), seen[0][1]]; }';
