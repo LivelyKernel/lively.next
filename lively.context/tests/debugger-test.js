@@ -527,6 +527,26 @@ describe('suspended computations', function () {
     expect(c).deep.equals(['a', 'b', 'a', 'b']);
   });
 
+  it('steps over and into switch statements to the case that matches, also inside loops', () => {
+    // The loops come last: a step that misses the case of its pc resumes them without end, synchronously.
+    for (const source of [
+      'let r; debugger; switch (2) { case 1: r = 1; break; case 2: r = 2; } return r;',
+      'let r = 0; debugger; switch (3) { case 1: r = 1; break; case 2: r = 2; break; default: r = 9; } return r;',
+      'const r = []; debugger; switch (7) { default: r.push("d"); case 1: r.push(1); break; case 2: r.push(2); } return r;',
+      'const r = []; const two = () => { r.push("t"); return 2; }; debugger; switch (2) { case 1: r.push(1); break; case two(): r.push(2); } return r;',
+      'const r = []; debugger; switch ("b") { case "a": { let x = 1; r.push(x); break; } case "b": { let x = 2; r.push(x); } case "c": r.push(3); } return r;',
+      'let r = 0; for (const k of ["x", "y"]) { debugger; switch (k) { case "x": r += 1; break; case "y": r += 10; } } return r;',
+      'const r = []; for (let i = 0; i < 2; i++) { debugger; switch (i) { case 0: r.push("a"); break; default: r.push("b"); } } return r;',
+      'let n = 0; debugger; while (n < 3) { switch (n) { case 0: n += 1; break; default: n += 1; } } return n;'
+    ]) {
+      for (const action of ['stepOver', 'stepInto']) {
+        let c = run(fn(source));
+        for (let steps = 0; c?.isContinuation && !c.exception && steps < 80; steps++) c = c[action]();
+        expect(c?.isContinuation ? 'stopped: ' + c.exception : c, action + ' ' + source).deep.equals(fn(source)());
+      }
+    }
+  });
+
   it('steps over a for-of loop over a generator without stopping in the generator', () => {
     let c = run(fn('function* values() { yield 1; yield 2; } debugger; const out = []; for (const v of values()) out.push(v); return out;'));
     const stops = [];

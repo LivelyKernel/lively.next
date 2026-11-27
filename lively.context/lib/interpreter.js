@@ -693,50 +693,28 @@ export class Interpreter {
     frame.setScope(switchScope.getParentScope());
   }
 
-  /** Run the cases of the switch statement `node` that match the value `leftVal` of its discriminant. */
+  /**
+   * Run the cases of the switch statement `node` that match the value `leftVal` of its discriminant, from the
+   * first matching case or else from the default case on. A resumed frame continues in the case that holds its pc
+   * (the case itself or a node in it): the cases before it did not match, and a pc in its test evaluates that test.
+   */
   runSwitchCases(node, leftVal, state) {
-    var frame = state.currentFrame,
-        result = state.result,
-        rightVal, caseMatched = false, defaultCaseId;
-    for (var i = 0; i < node.cases.length; i++) {
-      if (node.cases[i].test === null) {
-        // default
-        defaultCaseId = i;
-        if (!caseMatched)
-          continue;
-      } else {
-        this.accept(node.cases[i].test, state);
-        rightVal = state.result;
-        state.result = result;
-      }
-      if (frame.isResuming() && this.wantsInterpretation(node.cases[i], frame)) {
-        caseMatched = true; // resuming node is inside this case
-      }
-      if (leftVal === rightVal || caseMatched) {
-        this.accept(node.cases[i], state);
-        caseMatched = true;
-
-        if (frame.breakTriggered) {
-          frame.stopBreak(); // only non-labled break
-          return;
-        }
-        if (frame.continueTriggered || frame.returnTriggered)
-          return;
-      }
+    const frame = state.currentFrame, result = state.result, pc = frame.getPC(), cases = node.cases;
+    const holds = (outer, inner) => !!outer && outer.start <= inner.start && inner.end <= outer.end;
+    const resumed = pc ? cases.findIndex(switchCase => holds(switchCase, pc)) : -1;
+    let entry = resumed >= 0 && !holds(cases[resumed].test, pc) ? resumed : -1;
+    for (let i = Math.max(resumed, 0); entry < 0 && i < cases.length; i++) {
+      if (!cases[i].test) continue;
+      this.accept(cases[i].test, state);
+      if (leftVal === state.result) entry = i;
+      state.result = result;
     }
-    if (!caseMatched && (defaultCaseId !== undefined)) {
-      caseMatched = true;
-      for (i = defaultCaseId; i < node.cases.length; i++) {
-        this.accept(node.cases[i], state);
-        caseMatched = true;
-
-        if (frame.breakTriggered) {
-          frame.stopBreak(); // only non-labled break
-          return;
-        }
-        if (frame.continueTriggered || frame.returnTriggered)
-          return;
-      }
+    if (entry < 0) entry = cases.findIndex(switchCase => !switchCase.test);
+    for (let i = entry; entry >= 0 && i < cases.length; i++) {
+      this.accept(cases[i], state);
+      // A break, a continue and a return end the switch; only an unlabeled break stops there.
+      if (frame.breakTriggered) { frame.stopBreak(); return; }
+      if (frame.continueTriggered || frame.returnTriggered) return;
     }
   }
 
