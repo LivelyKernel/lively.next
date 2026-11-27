@@ -116,10 +116,14 @@ const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
 /**
  * The variables of the Array replacements below. A saved frame of a replacement refers to them by an expression,
  * which restores the helpers of the debugger that loads the frame.
+ * The top-level definitions of this module also apply to values that exist already: a fast-loaded world in which the
+ * source of this module differs from its bundle revives the module from source and runs the bundle chunk again over
+ * a frozen copy of the module recorder, which holds the values of the revived module (see recorderFor of the freezer
+ * runtime).
  */
 export const arrayHelpers = {arrayObject, arrayLength, arrayCallback, arraySpeciesCreate, arrayDefine, arraySet, arrayDelete, arraySortString,
   nativeArrayMethods, debuggerState};
-Object.defineProperty(arrayHelpers, Symbol.for('lively-serialize-closure'), {value(pool) {
+Object.defineProperty(arrayHelpers, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool) {
   return pool.expressionSerializer.exprStringEncode({__expr__: '__lvArrayHelpers',
     bindings: {'lively.context/lib/stackReification.js': [{exported: 'arrayHelpers', local: '__lvArrayHelpers'}]}});
 }});
@@ -1259,11 +1263,15 @@ function settleOnCompletion(computation, result) {
   return result;
 }
 
-// The actions of a continuation run in its computation, which settles when an action completes it.
+// The actions of a continuation run in its computation, which settles when an action completes it. An evaluation
+// over the Continuation class of a revived module (see arrayHelpers) keeps its actions.
+const computationActions = debuggerState.computationActions ||= new WeakSet();
 for (const action of ['resume', 'stepOver', 'stepInto', 'stepOut', 'runToLine', 'returnFrom', 'restartFrame', 'applySavedMethod']) {
   const perform = Continuation.prototype[action];
+  if (computationActions.has(perform)) continue;
   Continuation.prototype[action] = function (...args) {
       const {computation} = this;
       return settleOnCompletion(computation, withComputation(computation, () => perform.apply(this, args)));
   };
+  computationActions.add(Continuation.prototype[action]);
 }
