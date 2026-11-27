@@ -838,19 +838,22 @@ function step(continuation, action, frame) {
 
 /**
  * The saved method that implements the frame's function on its receiver, or undefined when the receiver has
- * none besides the frame's own function. A frame without a receiver, or with the global object as receiver,
- * runs a function rather than a method. Rewritten, interpreted and restored functions are code that the
+ * none besides the frame's own function or a function of the same definition (the same lively-object-meta), such as
+ * the wrapper that intercepts the method of a debugged module. A frame without a receiver, or with the global object
+ * as receiver, runs a function rather than a method. Rewritten, interpreted and restored functions are code that the
  * debugger runs, not saved source.
  */
 function savedMethodForFrame(frame) {
   const original = frame.func.originalFunction || frame.func.asFunction();
   const name = original && (original.methodName || original.displayName || original.name);
+  const meta = original?.[Symbol.for('lively-object-meta')];
   let owner = frame.thisObj === Global ? undefined : frame.thisObj;
   while (owner && name) {
       const descriptor = Object.getOwnPropertyDescriptor(owner, name);
       if (descriptor) {
           const method = descriptor.value;
-          return typeof method === 'function' && method !== original && !isDebuggerCode(method) ? method : undefined;
+          const unchanged = method === original || !!meta && method?.[Symbol.for('lively-object-meta')] === meta;
+          return typeof method === 'function' && !unchanged && !isDebuggerCode(method) ? method : undefined;
       }
       owner = Object.getPrototypeOf(owner);
   }

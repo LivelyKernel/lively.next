@@ -501,6 +501,39 @@ describe('lively debugger', function () {
       } finally { runtime.open = open; }
     }));
 
+  it('reports whether Apply Saved Method and Restart Frame run the saved source of a class method, also with an unsaved draft', () => withModule('method.js',
+    'export class Tally { add (amount) { var a = amount; debugger; let r = a; this.total = r; return r; } }\n',
+    async ({ Tally }, { mod }) => {
+      const source = await mod.source(), runtime = installModuleDebugger(System), open = runtime.open, models = [], reports = [];
+      runtime.open = async (continuation, callbacks) => {
+        const model = await debuggerFor(continuation, callbacks);
+        model.view.setStatusMessage = message => reports.push(message);
+        model.view.showError = message => reports.push(message);
+        models.push(model);
+      };
+      try {
+        const results = [];
+        // A fresh stop without an edit, a fresh stop with an unsaved draft in the source pane, and a saved edit.
+        for (const [actions, edit] of [[['applySavedMethod', 'restartFrame'], null], [['applySavedMethod'], 'draft'], [['applySavedMethod'], 'save']]) {
+          await mod.changeSource(source, { doSave: false });
+          const tally = new Tally(), pending = tally.add(2);
+          await promise.waitFor(5000, () => models.length);
+          const model = models.shift(), pane = model.ui.sourcePane;
+          if (edit === 'draft') pane.textString = pane.textString.replace('let r = a;', 'let r = a * 3;');
+          if (edit === 'save') await mod.changeSource(source.replace('let r = a;', 'let r = a * 3;'), { doSave: false });
+          for (const action of actions) await model[action]();
+          if (edit === 'draft') expect(model.hasUnsavedChanges(), 'the draft stays unsaved').equals(true);
+          model.sourceBuffers.clear();
+          let result = await model.proceed();
+          while (result?.isContinuation) result = await model.proceed();
+          results.push(result, await pending, tally.total);
+        }
+        expect(reports, JSON.stringify(reports)).deep.equals(['Apply Saved Method: the frame already runs the saved source.', 'Restart Frame: the frame restarts.',
+          'Apply Saved Method: the frame already runs the saved source.', 'Apply Saved Method: the frame continues in the saved source.']);
+        expect(results, JSON.stringify(results)).deep.equals([2, 2, 2, 2, 2, 2, 6, 6, 6]);
+      } finally { runtime.open = open; }
+    }));
+
   it('lists the scopes of a restarted frame while a let binding of the frame is in its temporal dead zone', () => withModule('tdz.js',
     'export function top (amount) { var a = amount; debugger; let r = a; return r; }\n', async ({ top }) => {
       const runtime = installModuleDebugger(System), open = runtime.open, models = [];
