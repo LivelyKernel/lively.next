@@ -172,15 +172,18 @@ export class ObjectPool {
   }
 
   /**
-   * Remove `obj` from the pool and its snapshot from `serializedObjMap`, as for an object whose snapshot failed: an
-   * object that refers to it restores the reference as undefined.
+   * Remove the objects that the pool added after its first `count` objects, and their snapshots from
+   * `serializedObjMap`, as for a snapshot that failed: the snapshots that refer to them are removed with them, and a
+   * snapshot written before keeps every object that it refers to.
    */
-  forget (obj, serializedObjMap) {
-    const ref = this.ref(obj);
-    if (!ref) return;
-    this._obj_ref_map.delete(obj);
-    delete this._id_ref_map[ref.id];
-    delete serializedObjMap[ref.id];
+  forgetObjectsAfter (count, serializedObjMap) {
+    let index = 0;
+    for (const [obj, ref] of this._obj_ref_map) {
+      if (index++ < count) continue;
+      this._obj_ref_map.delete(obj);
+      delete this._id_ref_map[ref.id];
+      delete serializedObjMap[ref.id];
+    }
   }
 
   /** Warn, once for each reason in a save, that the value at `path` is not saved. */
@@ -407,11 +410,6 @@ export class ObjectRef {
 
     debugSerialization && console.log(`[serialize] ${path.join('.')}`);
 
-    if (path.length > 100) {
-      throw new Error(
-      `Stopping serializer, encountered a possibly infinit loop: ${path.join('.')}`);
-    }
-
     let { id, realObj, snapshots } = this;
     let rev; let ref;
 
@@ -428,6 +426,13 @@ export class ObjectRef {
     if (snapshots[rev]) {
       if (!serializedObjMap[id]) { serializedObjMap[id] = snapshots[rev]; }
       return ref;
+    }
+
+    // A path this long to an object without snapshot refuses the save, also inside an object marked
+    // lively-serialize-leniently.
+    if (path.length > 100) {
+      throw Object.assign(new Error(
+        `Stopping serializer, encountered a possibly infinit loop: ${path.join('.')}`), { [refusalKey]: true });
     }
 
     let idType = typeof id;
@@ -487,7 +492,7 @@ export class ObjectRef {
 
     if (!pool.lenientDepth) return this.snapshotValue(sourceObjId, value, path, serializedObjMap, pool);
     // A function or class prototype that its module holds is saved as a reference to its module binding.
-    const { expressionSerializer } = pool;
+    const { expressionSerializer } = pool, objectCount = pool._obj_ref_map.size;
     let reason;
     try {
       const reference = typeof value === 'object' && expressionSerializer.prototypeReference(value);
@@ -499,7 +504,7 @@ export class ObjectRef {
       }
     } catch (error) {
       if (error?.[refusalKey]) throw error;
-      pool.forget(value, serializedObjMap);
+      pool.forgetObjectsAfter(objectCount, serializedObjMap);
       reason = 'its snapshot throws ' + error;
     }
     pool.warnNotSaved(path, reason);

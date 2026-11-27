@@ -2139,6 +2139,19 @@ export class Frame {
 
   get __dont_serialize__() { return ['alreadyComputed', 'pc', 'pcStatement', 'callSite', 'resumeCaller', 'arguments']; }
 
+  /**
+   * Before a save writes the frame as an ordinary object, it saves the frames of the stack below it that it has not
+   * saved yet, from the bottom of the stack up: a frame then refers to callers that are saved, so the path to each
+   * frame stays short, also in a deep stack such as a stop in a recursion. Answers nothing, so the save goes on with
+   * the frame itself (see CustomSerializePlugin in lively.serializer2), and so does an export of expressions.
+   */
+  __serialize__(pool, snapshots, path) {
+    if (typeof pool?.add !== 'function') return;
+    const callers = [];
+    for (let frame = this.parentFrame; frame && !pool.ref(frame); frame = frame.parentFrame) callers.unshift(frame);
+    callers.forEach((frame, i) => pool.add(frame).snapshotObject(snapshots, pool, path.concat('caller ' + (callers.length - i))));
+  }
+
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     const resumed = this.resumedComputations();
     const computed = Object.fromEntries(Object.entries(this.alreadyComputed)

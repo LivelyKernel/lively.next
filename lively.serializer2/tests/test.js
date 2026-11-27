@@ -2,7 +2,7 @@
 import { expect, chai } from 'mocha-es6';
 
 import { obj, arr } from 'lively.lang';
-import { ObjectPool, deserializeWithMigrations, requiredModulesOfSnapshot, ObjectRef, serialize } from '../index.js';
+import { ObjectPool, deserializeWithMigrations, requiredModulesOfSnapshot, ObjectRef, serialize, deserialize } from '../index.js';
 import { Plugin, plugins } from '../plugins.js';
 import { removeUnreachableObjects } from '../snapshot-navigation.js';
 
@@ -176,6 +176,7 @@ describe('marshalling', () => {
       expect(entries[1]).equals(objCopy);
       expect(entries[2]).equals(objCopy.obj2);
     });
+
   });
 
   describe('serialized expressions', () => {
@@ -397,6 +398,48 @@ describe('plugins', () => {
 
     expect(pool.resolveToObj('b')).deep.equals({ foo: 99, _rev: 0 });
     expect(pool.resolveToObj('a')).deep.equals({ verySpecial: true, bar: 24, _rev: 0 });
+  });
+});
+
+describe('objects marked lively-serialize-leniently', () => {
+  const lenient = Symbol.for('lively-serialize-leniently');
+  const roundTrip = value => deserialize(JSON.parse(JSON.stringify(serialize(value))));
+  const quietly = body => {
+    const { warn, error } = console, messages = [];
+    console.warn = console.error = (...args) => messages.push(args.join(' '));
+    try { return body(messages); } finally { Object.assign(console, { warn, error }); }
+  };
+  /** An ordinary object that the save writes first, and a lenient object whose chain reaches it `depth` properties deep. */
+  const chainTo = (shared, depth) => {
+    let chain = { end: shared };
+    for (let i = 0; i < depth; i++) chain = { next: chain };
+    return chain;
+  };
+
+  it('refers to an object that the save has written, also at the end of a path longer than the depth limit', () => {
+    quietly(messages => {
+      const shared = { tag: 'ordinary' };
+      const restored = roundTrip({ holder: { shared }, frame: { [lenient]: true, chain: chainTo(shared, 98) } });
+      let end = restored.frame.chain;
+      while (end.next) end = end.next;
+      expect([restored.holder.shared, end.end === restored.holder.shared, messages]).deep.equals([{ tag: 'ordinary' }, true, []]);
+    });
+  });
+
+  it('refuses a save whose path to an object without snapshot is longer than the depth limit', () => {
+    quietly(() => expect(() => serialize({ frame: { [lenient]: true, chain: chainTo({}, 105) } })).throws(/Stopping serializer/));
+  });
+
+  it('leaves out every object that the failing snapshot of a value added, so that no snapshot refers to a missing one', () => {
+    quietly(messages => {
+      let failing = true;
+      const value = { __additionally_serialize__ () { if (failing) { failing = false; throw new Error('the first snapshot fails'); } } };
+      const child = { back: value };
+      value.child = child;
+      const restored = roundTrip({ frame: { [lenient]: true, value }, holder: { child } });
+      expect([restored.frame.value, restored.holder.child.back.child === restored.holder.child]).deep.equals([undefined, true]);
+      expect(messages.filter(message => /missing snapshot/.test(message))).deep.equals([]);
+    });
   });
 });
 

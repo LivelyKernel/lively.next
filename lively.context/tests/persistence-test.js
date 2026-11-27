@@ -93,6 +93,16 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('saves a stop 150 frames deep in a recursion completely, next to an ordinary object that its frames refer to', () => {
+    const source = 'function task(shared) { const down = (n, acc) => { if (n === 0) { debugger; return acc + shared.tag; }' +
+      ' return down(n - 1, acc + 1); }; return down(150, 0); }';
+    const shared = {tag: 'shared'}, stopped = run(fn(source), null, [shared], {});
+    const restored = roundTrip({holder: {shared}, stopped});
+    expect([restored.stopped.frames().length, restored.holder.shared, restored.stopped.currentFrame.lookup('shared') === restored.holder.shared])
+      .deep.equals([152, {tag: 'shared'}, true]);
+    expect(restored.stopped.resume()).equals('150shared');
+  });
+
   it('restores the closures that the default values of parameters of rewritten frames create, with their names and receivers', () => {
     for (const [source, args] of [['function task(a, g = () => a) { debugger; a = 2; return [a, g()]; }', [1]],
       ['function task(a, inc = () => a++) { debugger; inc(); return a; }', [1]],
