@@ -1850,7 +1850,7 @@ for (const method of ['next', 'throw', 'return']) markInstrumented(ManagedGenera
 
 export class Function {
 
-  get __dont_serialize__() { return ['node', '_cachedFunction', 'originalFunction', 'capturedFrameState', '_restoredFunction', 'runtimeObjectMeta', 'lexicalArguments', 'lexicalThis', 'lexicalNewTarget']; }
+  get __dont_serialize__() { return ['node', '_cachedFunction', 'originalFunction', 'capturedFrameState', '_restoredFunction', '_restoredFrames', 'runtimeObjectMeta', 'lexicalArguments', 'lexicalThis', 'lexicalNewTarget']; }
 
   __after_deserialize__() {
     if (this.serializedNode) {
@@ -1869,6 +1869,10 @@ export class Function {
     if (this._restoredFunction) {
       this._restoredFunction.__after_deserialize__();
       delete this._restoredFunction;
+    }
+    if (this._restoredFrames) {
+      for (const frame of this._restoredFrames) frame.__after_deserialize__();
+      delete this._restoredFrames;
     }
   }
 
@@ -2147,7 +2151,13 @@ export class Frame {
       this.arguments = this.serializedArguments.values;
       delete this.serializedArguments;
     }
-    if (!this.func?.node) return;
+    if (!Object.prototype.hasOwnProperty.call(this, 'serializedPC')) return;
+    // A frame that the saved properties of its function reach, such as a caller in a recursion that the function's
+    // parent frame holds, restores before the node of the function: it restores its pc with the function.
+    if (!this.func?.node) {
+      if (this.func) (this.func._restoredFrames ||= []).push(this);
+      return;
+    }
     this.pc = this.serializedPC == null ? null : custom.findNodeByAstIndex(this.func.node, this.serializedPC);
     this.pcStatement = this.serializedPCStatement == null ? null : custom.findNodeByAstIndex(this.func.node, this.serializedPCStatement);
     delete this.serializedPC;

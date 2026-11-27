@@ -83,6 +83,16 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restores and resumes the frames of a recursion that the interpreter runs from its start, which share their functions', () => {
+    for (const [source, frames] of [['function task() { for (const x of []) {} const fact = n => { if (n === 1) { debugger; return 1; } return n * fact(n - 1); }; return fact(4); }', 5],
+      ['function task() { for (const x of []) {} const even = n => { if (n === 0) { debugger; return true; } return odd(n - 1); };' +
+        ' const odd = n => n === 0 ? false : even(n - 1); return even(4); }', 6]]) {
+      const stopped = run(fn(source), null, [], {});
+      expect(stopped.frames().length, source).equals(frames);
+      expect(roundTrip(stopped).resume(), source).deep.equals(fn(source)());
+    }
+  });
+
   it('restores the closures that the default values of parameters of rewritten frames create, with their names and receivers', () => {
     for (const [source, args] of [['function task(a, g = () => a) { debugger; a = 2; return [a, g()]; }', [1]],
       ['function task(a, inc = () => a++) { debugger; inc(); return a; }', [1]],
