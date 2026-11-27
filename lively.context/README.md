@@ -151,8 +151,13 @@ commands on the function's `[[Scopes]]` and returns an object of the page realm.
 identity; primitives are copies, so assigning them does not change the native binding. Step Into
 a top-level function of a module that lively.modules loaded without interception needs no
 reader: the debugger records it with its module and runs its written source with the module's
-variables. The class methods and closures of such a module run from their compiled source: Step
-Into one that uses module variables needs the reader, and such a method shows no current line.
+variables. So does Step Into a top-level function of a module of a freezer bundle, from which a
+fast-loaded world (the default; `fastLoad=false` loads the modules instead) runs Lively's own
+packages: the debugger reads the written source from the module's file and binds the variables in
+the bundle's recorder and the module's imports. The class methods and closures of such modules run
+from their compiled source: Step Into one that uses module variables needs the reader, and such a
+method shows no current line. A method of a bundled class shows its compiled source, read-only;
+the error of a step that lacks module variables names their module.
 
 `LIVELY_APP_FUNCTION_SCOPES=0` disables the reader. For each read the app's background page
 attaches NW.js's in-process `chrome.debugger` API to the calling page and detaches afterwards;

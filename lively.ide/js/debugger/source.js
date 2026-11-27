@@ -10,7 +10,8 @@ export const CURRENT_LINE_MARKER_ID = 'lively-debugger-current-line';
 // A frame keeps the source it was suspended in until Apply Saved Method or
 // Restart Frame installs a new interpreted function.
 const sourceContexts = new WeakMap();
-const hasMeta = object => Object.prototype.hasOwnProperty.call(object, objMetaSymbol);
+// The classes of freezer bundles carry the location of their source, but not the source of their module.
+const hasMeta = object => Object.prototype.hasOwnProperty.call(object, objMetaSymbol) && typeof object[objMetaSymbol]?.moduleSource === 'string';
 
 function comparableBody (body) {
   const ast = obj.deepCopy(body);
@@ -49,7 +50,9 @@ function moduleContext (owner, member) {
   }
   const method = ast && query.nodesAtIndex(parsed, ast.start).findLast(node => node.type === 'MethodDefinition' && node.end >= ast.end);
   if (method) lowerWrittenMethod(method);
-  return ast?.body && { source, ast, moduleName: descriptor.module.shortName(), name: member && owner.name + '.' + member.name };
+  // A bundler can rename a declared function, as `pt$2` for `pt`.
+  const name = member ? owner.name + '.' + member.name : ast?.type === 'FunctionDeclaration' ? ast.id.name : undefined;
+  return ast?.body && { source, ast, moduleName: descriptor.module.shortName(), name };
 }
 
 /**

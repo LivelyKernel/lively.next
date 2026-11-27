@@ -354,6 +354,46 @@ describe('intercepted module semantics', function () {
     }
   });
 
+  it('steps into the top-level functions of a bundled module with their written source, its variables and its imports, also after a save', async () => {
+    const depId = 'local://intercepted-bundle/dep.js', bundledId = 'local://intercepted-bundle/bundled.js', callerId = 'local://intercepted-bundle/caller.js';
+    const written = 'import { twice } from "./dep.js";\nexport let count = 0;\n' +
+      'export function bump(n = 1) { count += twice(n); return count; }\nexport function plain(x) { return x + 1; }\n';
+    await resource(depId).write('export function twice(n) { return 2 * n; }');
+    await resource(bundledId).write(written);
+    await resource(callerId).write('import { bump, plain } from "./bundled.js";\n' +
+      'export function callBundled() { debugger; const r = bump(2); const p = plain(r); return [r, p]; }');
+    // A freezer bundle runs a compilation of the written module: lively.modules lists the module with the bundle's
+    // recorder, which holds its variables, and the bundle's own scope binds the imports. The loader has the module.
+    const dep = await System.import(depId), recorder = {count: 0}, location = {package: {}, pathInPackage: bundledId};
+    recorder.bump = new Function('__varRecorder__$1Z', 'twice', 'return function (n = 1) { __varRecorder__$1Z.count += twice(n); ' +
+      'return __varRecorder__$1Z.count; }')(recorder, dep.twice);
+    recorder.plain = function (x) { return x + 1; };
+    for (const name of ['bump', 'plain']) recorder[name][Symbol.for('lively-module-meta')] = location;
+    Object.assign(moduleEnv(bundledId), {_recorder: recorder, _frozenModule: true});
+    System.set(System.decanonicalize(bundledId), System.newModule({...recorder}));
+    try {
+      const caller = await System.import(callerId), pending = caller.callBundled(), frames = new Set(), sources = {};
+      const {continuation, callbacks} = await nextStop();
+      let result = continuation, saved = false;
+      for (let steps = 0; result?.isContinuation && !result.exception && steps < 30; steps++) {
+        const [frame] = result.frames(), name = frame.func.name();
+        frames.add(result.frames().map(frame => frame.func.name()).join('<'));
+        if (name !== 'callBundled') sources[name] = frame.getOriginalAst().source;
+        // A saved debugger restores the stop inside the bundled function with its bindings.
+        if (name === 'bump' && !saved) { saved = true; result = deserialize(serialize(result)); }
+        result = await result.stepInto();
+      }
+      callbacks.onComplete(result?.isContinuation ? undefined : result);
+      expect([[...frames].filter(names => names !== 'callBundled'), sources, result, await pending, recorder.count]).deep.equals([
+        ['bump<callBundled', 'twice<bump<callBundled', 'plain<callBundled'],
+        {bump: 'function bump(n = 1) { count += twice(n); return count; }', twice: 'function twice(n) { return 2 * n; }',
+          plain: 'function plain(x) { return x + 1; }'},
+        [4, 5], [4, 5], 4]);
+    } finally {
+      for (const id of [callerId, bundledId, depId]) { await moduleEnv(id).unload(); await resource(id).remove(); }
+    }
+  });
+
   it('runs functions with a direct eval or with arguments that alias their parameters natively and warns once', () => {
     const warn = console.warn, warnings = [];
     console.warn = (...args) => warnings.push(String(args[0]));

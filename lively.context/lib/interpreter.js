@@ -2,7 +2,7 @@ import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
 import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
-import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction } from './stackReification.js';
+import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations, annexBFunctions, isStrictFunction } from './lexical-captures.js';
 import { unsavedClass } from '../../lively.modules/src/runtime-closure.js';
@@ -537,7 +537,8 @@ export class Interpreter {
       if (unsupportedSyntax(ast)) return null;
       inferFunctionNames(ast);
       const names = freeVariableNames(ast).filter(name => !(name in Global));
-      if (names.length) throw new UnwindException({reason: 'bindings', func, names, toString() { return 'Function bindings'; }}, true);
+      // The source of a function of a bundled module is read before it runs (see recordBundledFunction).
+      if (names.length || bundledModuleFunction(func)) throw new UnwindException({reason: 'bindings', func, names, toString() { return 'Function bindings'; }}, true);
       return new Function(ast, new Scope(Global), func).asFunction();
     }
     var topScope = Scope.recreateFromFrameState(func._cachedScopeObject);
@@ -2379,7 +2380,7 @@ export class Scope {
     if (cells) {
       addFn('serializedBindingCells', cells);
       const moduleNames = this.mapping[Symbol.for('lively-debug-module-bindings')] || [];
-      const moduleId = this.mapping.__lvVarRecorder?.__currentLivelyModule.shortName();
+      const recorder = this.mapping.__lvVarRecorder, moduleId = recorder && recorderModule(recorder)?.shortName();
       if (moduleId && moduleNames.length) {
         addFn('serializedModuleId', moduleId);
         addFn('serializedModuleNames', moduleNames);

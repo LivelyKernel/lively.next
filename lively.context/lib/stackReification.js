@@ -34,8 +34,8 @@ export function interceptionRunsNatively(func) { return runsNatively(runtimeAst(
 
 // Module code reaches its top-level bindings through a recorder: `__lvVarRecorder` in
 // lively.modules, `__varRecorder__` in freezer bundles, where Rollup names the recorders
-// of further modules in a chunk `__varRecorder__$1`, `__varRecorder__$2`, ...
-const recorderName = /^(__lvVarRecorder|__varRecorder__(\$\d+)?)$/;
+// of further modules in a chunk with a base-64 suffix: `__varRecorder__$1`, `__varRecorder__$1Z`, ...
+const recorderName = /^(__lvVarRecorder|__varRecorder__(\$[\w$]+)?)$/;
 
 /** Whether `name` is the name of a module recorder in compiled module code. */
 export function isRecorderName(name) { return recorderName.test(name); }
@@ -427,7 +427,7 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
     const capture = Global.livelyDesktop?.debugger?.captureFunctionBindings;
     if (liveBindings) addRecorderBindings(liveBindings, ast);
     const available = liveBindings && missing.every(name => Object.prototype.hasOwnProperty.call(liveBindings, name));
-    if (!capture && !available) throw new Error('Missing closure bindings: ' + missing.join(', ') + '. Retained bindings are read by the lively.next desktop app unless LIVELY_APP_FUNCTION_SCOPES=0.');
+    if (!capture && !available) throw missingBindingsError(func, missing);
     const bindings = available ? Object.defineProperties({}, Object.getOwnPropertyDescriptors(liveBindings)) : await capture(func, missing);
     addRecorderBindings(bindings, ast);
     if (!liveBindings) capturedBindingMappings.add(bindings);
@@ -474,6 +474,24 @@ export function defineRecorderBindings(bindings, recorder, names) {
     }
 }
 
+/** The id of the module that the lively-module-meta `location` of a function or a class names. */
+function moduleIdOfLocation({package: pkg, pathInPackage}) {
+    return pkg?.name ? string.joinPath(pkg.name, pathInPackage) : pathInPackage;
+}
+
+/** The module of lively.modules that the lively-module-meta `location` names, if it lists the module. */
+function moduleOfLocation(location, S = Global.System) {
+    if (!location || typeof S?.get !== 'function') return;
+    return S.get('@lively-env')?.loadedModules[S.decanonicalize(moduleIdOfLocation(location))];
+}
+
+/** The module of lively.modules whose variables `recorder` holds, a recorder of compiled module code or of a bundle. */
+export function recorderModule(recorder) {
+    if (recorder.__currentLivelyModule) return recorder.__currentLivelyModule;
+    return Object.values(Global.System?.get?.('@lively-env')?.loadedModules || {})
+        .find(module => module._frozenModule && module._recorder === recorder);
+}
+
 /**
  * Record the top-level function `func` of a module that lively.modules loaded without interception for debugging, as
  * an intercepted module records its functions (see recordDebugClosure): the module that the lively-module-meta of
@@ -481,20 +499,99 @@ export function defineRecorderBindings(bindings, recorder, names) {
  * variables are views of the recorder, without the desktop reader.
  */
 export function recordModuleFunction(func) {
-    const meta = func[Symbol.for('lively-object-meta')], location = func[Symbol.for('lively-module-meta')], S = Global.System;
-    if (func[Symbol.for('lively-debug-bindings')] || typeof meta?.moduleSource !== 'string' || !location || typeof S?.get !== 'function') return;
-    const {package: pkg, pathInPackage} = location;
-    const module = S.get('@lively-env')?.loadedModules[S.decanonicalize(pkg?.name ? string.joinPath(pkg.name, pathInPackage) : pathInPackage)];
+    const meta = func[Symbol.for('lively-object-meta')];
+    if (func[Symbol.for('lively-debug-bindings')] || typeof meta?.moduleSource !== 'string') return;
+    const module = moduleOfLocation(func[Symbol.for('lively-module-meta')]);
     if (module?.recorder[func.name] === func) module.recordDebugClosure(func, {}, meta.start, meta.end, meta.moduleSource, func.name, undefined, undefined, undefined, true);
 }
 
+/**
+ * The module of a freezer bundle that defines the top-level function `func`, and the name of `func` in that module,
+ * while the debugger has not recorded `func`. A fast-loaded world runs Lively's packages from bundles; lively.modules
+ * lists their modules with the recorders of the bundles, which hold the variables of a module under their names.
+ */
+export function bundledModuleFunction(func) {
+    if (func[Symbol.for('lively-debug-bindings')] || func[Symbol.for('lively-object-meta')]) return;
+    const module = moduleOfLocation(func[Symbol.for('lively-module-meta')]);
+    if (!module?._frozenModule) return;
+    const recorder = module.recorder, name = Object.keys(recorder).find(key => recorder[key] === func);
+    return name && {module, name};
+}
+
+/**
+ * A binding cell of an import: a view of the export `imported` (`'*'`: the namespace) of the module `moduleName`,
+ * which a snapshot saves by reference.
+ */
+export function importCell(moduleName, imported, S = Global.System) {
+    return {
+        kind: 'const', initialized: true,
+        get value() {
+            const exports = S.get(S.decanonicalize(moduleName));
+            return imported === '*' ? exports : exports?.[imported];
+        },
+        set value(value) { throw new TypeError('Assignment to constant variable.'); },
+        __serialize__() {
+            return {__expr__: 'importCell(' + JSON.stringify(moduleName) + ', ' + JSON.stringify(imported) + ')',
+                bindings: {'lively.context/lib/stackReification.js': ['importCell']}};
+        }
+    };
+}
+
+/**
+ * Record the top-level function `func` of a module of a freezer bundle (see bundledModuleFunction) like
+ * recordModuleFunction, with the source of the module's file, which the bundle does not contain: the debugger runs the
+ * source of `func` as written, whose module variables are views of the bundle's recorder and whose imports are views
+ * of the exports of the modules they name (see importCell). Answers whether it recorded `func`. A function stays as
+ * it is when the module's source cannot be read, does not declare it, or when it uses a variable that is neither in
+ * the recorder nor an import of a module that the loader has.
+ */
+export async function recordBundledFunction(func) {
+    const bundled = bundledModuleFunction(func);
+    if (!bundled) return false;
+    const {module, name} = bundled, S = module.System;
+    let source, scope, used;
+    try { source = await module.source(); scope = await module.scope(); } catch (error) { return false; }
+    const declaration = scope.funcDecls.find(node => node.id?.name === name);
+    if (!declaration || func[Symbol.for('lively-debug-bindings')]) return false;
+    const {start, end} = declaration;
+    try { used = freeVariableNames(parseFunction(source.slice(start, end))).filter(variable => !(variable in Global)); } catch (error) { return false; }
+    const cells = {};
+    for (const {local, imported, fromModule} of query.imports(scope)) {
+        const id = local && used.includes(local) && S.decanonicalize(fromModule, module.id);
+        if (id && S.get(id)) cells[local] = importCell(S.get('@lively-env').loadedModules[id]?.shortName() || id, imported, S);
+    }
+    if (used.some(variable => !(variable in cells) && !(variable in module.recorder))) return false;
+    module.recordDebugClosure(func, cells, start, end, source, name, undefined, undefined, undefined, true);
+    return true;
+}
+
+/**
+ * The error for the closure bindings `names` of `func` that neither its recording nor the desktop reader supplies. A
+ * recorder of compiled module code among them stands for the variables of the module of `func`.
+ */
+function missingBindingsError(func, names) {
+    const recorders = names.filter(isRecorderName);
+    const location = func[Symbol.for('lively-module-meta')] || func[Symbol.for('lively-class-member')]?.[Symbol.for('lively-module-meta')];
+    const variables = recorders.length ? ['the module variables of ' + (location ? moduleIdOfLocation(location) : 'its module') +
+        ' (' + recorders.join(', ') + ')'] : [];
+    return new Error('Missing closure bindings: ' + names.filter(name => !isRecorderName(name)).concat(variables).join(', ') +
+        '. Retained bindings are read by the lively.next desktop app unless LIVELY_APP_FUNCTION_SCOPES=0.');
+}
+
+/**
+ * The interpreted function of `func` with the closure bindings `names` that it uses, from its recording or from the
+ * desktop reader. A function of a bundled module is recorded first (see recordBundledFunction).
+ */
 export async function prepareCapturedFunction(func, names) {
+    const recorded = await recordBundledFunction(func);
     const liveBindings = func[Symbol.for('lively-debug-bindings')];
     const capture = Global.livelyDesktop?.debugger?.captureFunctionBindings;
     const ast = inferFunctionNames(removeRuntimeClosureAnnotations(runtimeFunctionAst(func, {locations: true, addSource: true, addAstIndex: true})));
+    if (recorded) names = freeVariableNames(ast).filter(name => !(name in Global));
+    if (!names.length && !liveBindings) return new AcornFunction(ast, new Scope(Global), func).asFunction();
     if (liveBindings) addRecorderBindings(liveBindings, ast);
     const available = liveBindings && names.every(name => Object.prototype.hasOwnProperty.call(liveBindings, name));
-    if (!capture && !available) throw new Error('Missing closure bindings: ' + names.join(', ') + '. Retained bindings are read by the lively.next desktop app unless LIVELY_APP_FUNCTION_SCOPES=0.');
+    if (!capture && !available) throw missingBindingsError(func, names);
     const bindings = available ? liveBindings : await capture(func, names);
     addRecorderBindings(bindings, ast);
     if (!liveBindings) capturedBindingMappings.add(bindings);

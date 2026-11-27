@@ -1,7 +1,7 @@
 /* global describe, it, afterEach, $world, System */
 import { expect } from 'mocha-es6';
 import { pt, Color } from 'lively.graphics';
-import { promise } from 'lively.lang';
+import { promise, string } from 'lively.lang';
 import { serialize, deserialize } from 'lively.serializer2';
 import * as modules from 'lively.modules';
 import { serializeMorph, loadMorphFromSnapshot } from 'lively.morphic/serialization.js';
@@ -178,6 +178,39 @@ describe('lively debugger', function () {
       }
     }
   });
+
+  // A fast-loaded world runs Lively's packages from freezer bundles; otherwise lively.modules loads their modules. A
+  // bundled class shows the compiled source of its method, a loaded module the method in its module.
+  it('steps into the functions and methods of Lively packages from debugged code', () => withModule('library.js',
+    'import { Morph } from "lively.morphic";\nimport { string } from "lively.lang";\nimport { pt } from "lively.graphics";\n' +
+    'export class Stepper extends Morph {\n  steps (delta) {\n    debugger;\n    const moved = this.moveBy(delta);\n' +
+    '    const text = string.format("%s!", "x");\n    const point = pt(2, 3);\n    return [moved === this, text, point.x + point.y];\n  }\n}\n',
+    async ({ Stepper }) => {
+      const stepper = new Stepper(), native = new Stepper(), errors = [], entered = [];
+      const bundled = !!modules.module('lively.morphic/morph.js')._frozenModule;
+      const model = await debuggerFor(run(stepper.steps, null, [pt(1, 1)], { this: stepper })), pane = model.ui.sourcePane;
+      model.view.showError = error => errors.push(String(error));
+      const select = () => model.selectFrame(model.continuation.currentFrame);
+      await model.stepOver();
+      for (let i = 0; i < 3; i++) {
+        await select();
+        await model.stepInto();
+        await select();
+        const range = lineRangeForFrame(model.continuation.currentFrame, pane.textString);
+        entered.push([model.ui.stackList.items.map(item => item.string), model.view.getWindow().title, range && pane.getLine(range.start.row).trim()]);
+        await model.stepOut();
+        await select();
+        await model.stepOver();
+      }
+      expect([entered, errors], JSON.stringify([entered, errors])).deep.equals([[
+        [[bundled ? '#0  moveBy' : '#0  Morph.moveBy', '#1  steps'], 'debugger - ' + (bundled ? '(no source url)' : '[lively.morphic] morph.js'),
+          'this.position = this.position.addPt(delta);'],
+        [['#0  format', '#1  steps'], 'debugger - [lively.lang] string.js', 'return formatFromArray(Array.prototype.slice.call(arguments));'],
+        [['#0  pt', '#1  steps'], 'debugger - [lively.graphics] geometry-2d.js', 'export function pt (x, y) { return new Point(x, y); }']
+      ], []]);
+      expect([await model.proceed(), String(stepper.position)]).deep.equals([
+        [native.moveBy(pt(1, 1)) === native, string.format('%s!', 'x'), pt(2, 3).x + pt(2, 3).y], String(native.position)]);
+    }));
 
   it('locates the current line of functions without module source', () => {
     const runtimeFrame = { func: { getSource: () => 'function increment() {\n  debugger;\n}' }, getOriginalAst: () => ({ sourceFile: '[runtime]' }), getPC: () => ({ loc: { start: { line: 2, column: 2 } } }) };
