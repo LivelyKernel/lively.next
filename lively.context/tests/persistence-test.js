@@ -72,6 +72,17 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restores the closures of the variables and parameters of frames that the interpreter runs from their start', () => {
+    for (const [source, args] of [['function task() { var g = () => 1; for (const x of [1]) {} debugger; return g(); }', []],
+      ['function task() { let n = 3; const g = () => n; for (const x of [1]) n += x; debugger; n++; return g(); }', []],
+      ['function task() { function inner() { const h = () => 5; for (const x of [1]) {} debugger; return h(); } return inner(); }', []],
+      ['function task(a, g = () => a) { for (const x of [1]) {} debugger; a = 2; return [a, g()]; }', [1]]]) {
+      let result = run(fn(source), null, args, {});
+      for (let stops = 0; result?.isContinuation && stops < 5; stops++) result = roundTrip(result).resume();
+      expect(result, source).deep.equals(fn(source)(...args));
+    }
+  });
+
   it('keeps the cooked and raw strings of template objects frozen when a continuation is saved', () => {
     const source = 'function task() { const seen = [], tag = (s, ...v) => { seen.push(s); debugger; return s.raw.join("|") + v.join(","); };' +
       ' const f = x => tag`a${x}\\nb`; return [f(1), f(2), Object.isFrozen(seen[0]), Object.isFrozen(seen[0].raw), seen[0][1]]; }';

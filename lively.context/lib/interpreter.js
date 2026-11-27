@@ -59,6 +59,9 @@ export function RestoredFunction() {
   }});
   fn.__after_deserialize__ = function() {
     if (!fn.interpretedFunction.node) { fn.interpretedFunction._restoredFunction = fn; return; }
+    // A closure restored inside a scope of its scope chain, such as a variable of that scope, completes with that scope.
+    for (let scope = fn.interpretedFunction.lexicalScope; scope; scope = scope.parentScope)
+      if (scope.restoredClosures) return scope.restoredClosures.push(fn);
     Object.assign(fn, fn.interpretedFunction.asFunction());
     Object.defineProperty(fn, 'name', {value: fn.interpretedFunction.name(), configurable: true});
   };
@@ -2361,6 +2364,9 @@ export class Scope {
     else addFn('mapping', this.mapping);
   }
 
+  /** While the scope is restored, the closures restored inside it wait for it (see RestoredFunction). */
+  __deserialize__() { this.restoredClosures = []; }
+
   __after_deserialize__() {
     if (this.serializedBindingCells) {
       this.mapping = restoreBindingCells(this.serializedExtraBindings || {}, this.serializedBindingCells);
@@ -2375,6 +2381,9 @@ export class Scope {
         delete this.serializedModuleNames;
       }
     }
+    const closures = this.restoredClosures;
+    delete this.restoredClosures;
+    closures?.forEach(fn => fn.__after_deserialize__());
   }
 
   constructor(mapping, parentScope) {
