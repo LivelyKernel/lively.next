@@ -34,6 +34,12 @@ class ScopeView {
 
   bindingNames () { return Object.keys(this.bindings); }
 
+  /**
+   * A scope view equals only itself. The scope list compares its items with lively.lang's `obj.equals`, which reads
+   * every property of an object without an `equals` method, also a binding in the temporal dead zone, which throws.
+   */
+  equals (other) { return this === other; }
+
   setBinding (key, value) {
     if (this.scope) this.scope.set(key, value);
     else this.bindings[key] = value;

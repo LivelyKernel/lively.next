@@ -501,6 +501,26 @@ describe('lively debugger', function () {
       } finally { runtime.open = open; }
     }));
 
+  it('lists the scopes of a restarted frame while a let binding of the frame is in its temporal dead zone', () => withModule('tdz.js',
+    'export function top (amount) { var a = amount; debugger; let r = a; return r; }\n', async ({ top }) => {
+      const runtime = installModuleDebugger(System), open = runtime.open, models = [];
+      runtime.open = async (continuation, callbacks) => { models.push(await debuggerFor(continuation, callbacks)); };
+      try {
+        const pending = top(2);
+        await promise.waitFor(5000, () => models.length);
+        const model = models.shift(), selectFrame = model.selectFrame, selections = [];
+        // The restarted frame is listed by a frame selection that the action starts and does not wait for.
+        model.selectFrame = frame => { const selection = selectFrame.call(model, frame); selections.push(selection); return selection; };
+        await model.restartFrame();
+        await Promise.all(selections);
+        const frameScope = model.ui.scopeList.items.map(item => item.value).find(scope => scope.bindingNames().includes('r'));
+        expect(frameScope?.bindingNames()).to.include.members(['a', 'r']);
+        let result = await model.proceed();
+        while (result?.isContinuation) result = await model.proceed();
+        expect([result, await pending]).deep.equals([2, 2]);
+      } finally { runtime.open = open; }
+    }));
+
   // The module is debugged: the debugger runs its class methods from their written source.
   it('shows the current line of class methods with super calls and closures and runs them to the cursor', () => withModule('pad.js',
     'import { Morph } from "lively.morphic";\nexport class Pad extends Morph {\n  remove() {\n    debugger;\n    this.removedOnce = true;\n' +
