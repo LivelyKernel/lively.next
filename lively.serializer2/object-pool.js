@@ -2,7 +2,7 @@ import { arr, Path, obj, string } from 'lively.lang';
 import { isPrimitive } from './util.js';
 import ClassHelper from './class-helper.js';
 import ExpressionSerializer from './plugins/expression-serializer.js';
-import { allPlugins } from './plugins.js';
+import { allPlugins, nativeValueClasses } from './plugins.js';
 
 /*
 
@@ -52,16 +52,15 @@ const debugDeserialization = false;
 const lenientKey = Symbol.for('lively-serialize-leniently');
 // An error with this key refuses the save also inside an object marked lively-serialize-leniently.
 const refusalKey = Symbol.for('lively-serialize-refusal');
-// The native classes whose instances a snapshot restores by constructing them without arguments.
-const restorableNativeClasses = new Set(['Object', 'Date', 'RegExp', 'Error', 'EvalError', 'RangeError', 'ReferenceError',
-  'SyntaxError', 'TypeError', 'URIError', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Number', 'String', 'Boolean', 'ArrayBuffer',
-  'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array',
-  'Float64Array', 'BigInt64Array', 'BigUint64Array'].map(name => globalThis[name]).filter(Boolean));
+// The native classes whose instances a snapshot restores: by constructing them without arguments and restoring their
+// properties and entries, or by value (see NativeValuePlugin).
+const restorableNativeClasses = new Set(['Object', 'Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError',
+  'TypeError', 'URIError', 'Map', 'Set'].map(name => globalThis[name]).concat(nativeValueClasses));
 
 /**
  * Why a snapshot cannot hold or restore `value`, or undefined: a BigInt, which JSON cannot hold, and an instance of a
  * global class without module, which a snapshot restores by constructing it without arguments, other than the native
- * classes that a snapshot restores so, such as a DOM node, an event, a Promise or a URL.
+ * classes that a snapshot restores, such as a DOM node, an event, a Promise, a URL, a WeakMap or a WeakSet.
  */
 function unrestorableValue (value) {
   if (typeof value === 'bigint') return 'a BigInt';

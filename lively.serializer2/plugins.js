@@ -77,6 +77,55 @@ class CustomSerializePlugin {
   }
 }
 
+/** The expression that evaluates to an ArrayBuffer with the `length` bytes of `buffer` from `offset` on. */
+function bytesExpression (buffer, offset = 0, length = buffer.byteLength) {
+  const bytes = new Uint8Array(buffer, offset, length);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return `Uint8Array.from(atob(${JSON.stringify(btoa(binary))}), c => c.charCodeAt(0)).buffer`;
+}
+
+const typedArrayNames = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array',
+  'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
+/**
+ * The expressions that recreate instances of native classes whose state lives in internal slots, which their
+ * properties do not show, keyed by the prototype of the class: a Date by its time, a RegExp by its source, flags and
+ * lastIndex, a primitive wrapper by its value, and an ArrayBuffer, a DataView or a typed array by its bytes.
+ */
+const nativeValueExpressions = new Map([
+  [Date, date => `new Date(${date.getTime()})`],
+  [RegExp, regExp => {
+    const created = `new RegExp(${JSON.stringify(regExp.source)}, ${JSON.stringify(regExp.flags)})`;
+    return typeof regExp.lastIndex === 'number' && regExp.lastIndex !== 0 ? `Object.assign(${created}, {lastIndex: ${regExp.lastIndex}})` : created;
+  }],
+  [Number, number => `new Number(${Object.is(number.valueOf(), -0) ? '-0' : String(number.valueOf())})`],
+  [String, string => `new String(${JSON.stringify(string.valueOf())})`],
+  [Boolean, boolean => `new Boolean(${boolean.valueOf()})`],
+  [ArrayBuffer, buffer => bytesExpression(buffer)],
+  [DataView, view => `new DataView(${bytesExpression(view.buffer, view.byteOffset, view.byteLength)})`],
+  ...typedArrayNames.filter(name => globalThis[name]).map(name =>
+    [globalThis[name], array => `new ${name}(${bytesExpression(array.buffer, array.byteOffset, array.byteLength)})`])
+].map(([klass, expression]) => [klass.prototype, expression]));
+
+/** The native classes whose instances NativeValuePlugin saves. */
+export const nativeValueClasses = [...nativeValueExpressions.keys()].map(prototype => prototype.constructor);
+
+/**
+ * Saves the instances of the native classes of nativeValueExpressions, but not of their subclasses, by an expression
+ * that recreates them, in one snapshot that every reference to an instance shares.
+ */
+class NativeValuePlugin {
+  serializeObject (realObj, isProperty, pool, serializedObjMap, path) {
+    let expression;
+    try { expression = nativeValueExpressions.get(Object.getPrototypeOf(realObj))?.(realObj); } catch (error) { return null; }
+    if (expression === undefined) return null;
+    const ref = pool.add(realObj), snapshot = ref.currentSnapshot;
+    snapshot.__expr__ = pool.expressionSerializer.exprStringEncode({ __expr__: expression });
+    serializedObjMap[ref.id] = snapshot;
+    return isProperty ? ref.asRefForSerializedObjMap(ref.currentRev) : snapshot;
+  }
+}
+
 class ClassPlugin {
   // record class meta info for re-instantiating
   additionallySerialize (pool, ref, snapshot, addFn) {
@@ -278,6 +327,7 @@ export var plugins = {
   additionallySerializePlugin: new AdditionallySerializePlugin(),
   classPlugin: new ClassPlugin(),
   customSerializePlugin: new CustomSerializePlugin(),
+  nativeValuePlugin: new NativeValuePlugin(),
   indicationPlugin: new SerializationIndicationPlugin(),
   serializableCheckPlugin: new SerializableCheckPlugin(),
   finishPlugin: new SerializationFinishPlugin()
@@ -286,6 +336,7 @@ export var plugins = {
 export var allPlugins = [
   plugins.indicationPlugin,
   plugins.customSerializePlugin,
+  plugins.nativeValuePlugin,
   plugins.classPlugin,
   plugins.additionallySerializePlugin,
   plugins.onlySerializePropsPlugin,

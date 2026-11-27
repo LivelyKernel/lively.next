@@ -105,5 +105,9 @@ export const scenarios = {
   },
   callbackErrorThroughForEach: log => {
     try { [1, 2].forEach(x => { if (x === 2) throw new RangeError('x' + x); }); } catch (e) { return [e instanceof RangeError, e.message]; }
-  }
+  },
+  // built-in values whose state lives in internal slots
+  dateAndRegExpAcrossStop: log => { const d = new Date(0), r = /a+/g; r.lastIndex = 1; debugger; return [d.getTime(), r.lastIndex, r.test('aaa'), r.lastIndex, String(r)]; },
+  typedArrayAcrossStop: log => { const a = new Uint8Array([1, 2, 3]), b = new Float64Array(a.buffer.slice(0, 0)); debugger; a[0] = 9; return [Array.from(a), b.length]; },
+  wrappersAcrossStop: log => { const n = new Number(5), s = new String('ab'), b = new Boolean(false); debugger; return [n + 1, s.length, s + '!', b.valueOf()]; }
 };

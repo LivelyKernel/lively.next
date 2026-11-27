@@ -177,6 +177,23 @@ describe('marshalling', () => {
       expect(entries[2]).equals(objCopy.obj2);
     });
 
+    it('Date, RegExp, primitive wrappers, ArrayBuffer, DataView and typed arrays by value, each instance once', () => {
+      const date = new Date(86400000), regExp = /ab+c/gi, bytes = new Uint8Array([7, 8, 9, 10]);
+      regExp.lastIndex = 2;
+      const subject = {
+        date, again: date, regExp, number: new Number(-0), string: new String('s'), boolean: new Boolean(false),
+        buffer: new Uint8Array([1, 2, 3]).buffer, view: new DataView(new Uint8Array([4, 5]).buffer),
+        bytes, slice: bytes.subarray(1, 3), floats: new Float64Array([NaN, -0, 1.5]), big: new BigInt64Array([-(2n ** 63n)])
+      };
+      const copy = deserialize(JSON.parse(JSON.stringify(serialize(subject))));
+      expect([copy.date.getTime(), copy.again === copy.date, String(copy.regExp), copy.regExp.lastIndex,
+        Object.is(copy.number.valueOf(), -0), copy.string.valueOf(), copy.boolean.valueOf(), [...new Uint8Array(copy.buffer)],
+        copy.view.getUint8(1), [...copy.bytes], [...copy.slice], [...copy.floats].map(String), Object.is(copy.floats[1], -0),
+        copy.big[0]]).deep.equals([86400000, true, '/ab+c/gi', 2, true, 's', false, [1, 2, 3], 5, [7, 8, 9, 10], [8, 9],
+        ['NaN', '0', '1.5'], true, -(2n ** 63n)]);
+      expect([copy.date, copy.regExp, copy.number, copy.string, copy.boolean, copy.buffer, copy.view, copy.bytes, copy.floats, copy.big]
+        .map(value => value.constructor)).deep.equals([Date, RegExp, Number, String, Boolean, ArrayBuffer, DataView, Uint8Array, Float64Array, BigInt64Array]);
+    });
   });
 
   describe('serialized expressions', () => {
@@ -423,6 +440,14 @@ describe('objects marked lively-serialize-leniently', () => {
       let end = restored.frame.chain;
       while (end.next) end = end.next;
       expect([restored.holder.shared, end.end === restored.holder.shared, messages]).deep.equals([{ tag: 'ordinary' }, true, []]);
+    });
+  });
+
+  it('restores a WeakMap and a WeakSet as undefined with a warning, and the values that a snapshot saves by value as they are', () => {
+    quietly(messages => {
+      const date = new Date(5), restored = roundTrip({ frame: { [lenient]: true, map: new WeakMap([[date, 1]]), set: new WeakSet(), date } });
+      expect([restored.frame.map, restored.frame.set, restored.frame.date.getTime()]).deep.equals([undefined, undefined, 5]);
+      expect(messages.filter(message => /an instance of Weak(Map|Set)/.test(message)).length).equals(2);
     });
   });
 
