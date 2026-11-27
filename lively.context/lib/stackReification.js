@@ -113,8 +113,16 @@ function arraySortString(value) {
 const nativeArrayMethods = {};
 const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
 
-const arrayHelpers = {arrayObject, arrayLength, arrayCallback, arraySpeciesCreate, arrayDefine, arraySet, arrayDelete, arraySortString,
+/**
+ * The variables of the Array replacements below. A saved frame of a replacement refers to them by an expression,
+ * which restores the helpers of the debugger that loads the frame.
+ */
+export const arrayHelpers = {arrayObject, arrayLength, arrayCallback, arraySpeciesCreate, arrayDefine, arraySet, arrayDelete, arraySortString,
   nativeArrayMethods, debuggerState};
+Object.defineProperty(arrayHelpers, Symbol.for('lively-serialize-closure'), {value(pool) {
+  return pool.expressionSerializer.exprStringEncode({__expr__: '__lvArrayHelpers',
+    bindings: {'lively.context/lib/stackReification.js': [{exported: 'arrayHelpers', local: '__lvArrayHelpers'}]}});
+}});
 
 let NativeArrayFunctions = {
   sort: function(compare) {

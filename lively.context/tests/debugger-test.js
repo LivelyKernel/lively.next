@@ -547,6 +547,18 @@ describe('suspended computations', function () {
     }
   });
 
+  it('saves and restores stops in Array callbacks, also again after each step and Proceed', () => {
+    for (const source of ['return [1, 2].map(x => { debugger; return x * 10; });',
+      'let t = 0; [1, 2].forEach(x => { debugger; t += x; }); return t;',
+      'return [1, 2, 3].filter(x => { debugger; return x > 1; });',
+      'return [1, 2, 3].reduce((sum, x) => { debugger; return sum + x; }, 0);',
+      'return [3, 1, 2].sort((a, b) => { debugger; return a - b; });']) {
+      let c = run(fn(source));
+      for (let actions = 0; c?.isContinuation && !c.exception && actions < 40; actions++) c = restore(c)[actions % 2 ? 'resume' : 'stepOver']();
+      expect(c?.isContinuation ? 'stopped: ' + c.exception : c, source).deep.equals(fn(source)());
+    }
+  });
+
   it('steps over a for-of loop over a generator without stopping in the generator', () => {
     let c = run(fn('function* values() { yield 1; yield 2; } debugger; const out = []; for (const v of values()) out.push(v); return out;'));
     const stops = [];
