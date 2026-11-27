@@ -15,7 +15,8 @@ const asyncScenarios = ['nestedAwaits', 'microtaskOrder', 'finallyAfterAwait', '
   'agenDelegate', 'awaitThenable', 'awaitThenableThrowing', 'asyncMethodThis', 'asyncArrowLexical', 'concurrentAll', 'recursion',
   'loopClosures', 'defaultsAndDestructuring', 'asyncInArrayCallback', 'syncThrowInAsyncNotSync', 'awaitTimeout', 'sequentialAwaitsInLoop',
   'whileAwait', 'awaitInCondition', 'awaitInTemplateAndCall', 'promiseIdentity', 'asyncFnMeta', 'nestedTryFinallyUnwind',
-  'syncFinallyCountWithAsyncCallee'];
+  'syncFinallyCountWithAsyncCallee', 'finallyAfterRejectedAwait', 'finallyAfterRejectedNonError', 'finallyAfterThrowAfterAwait',
+  'finallyOfAwaitingMethod', 'uncaughtThroughFinallyAfterAwait'];
 const exportedScenarios = ['sibA', 'sibB', 'sibE', 'sibF', 'sibG', 'sibSync', 'forOfThenReturn', 'forOfBeforeAwait', 'forAwaitCatchNoAwait',
   'forOfCatch', 'asyncMethodNoAwait', 'asyncMethodFromSync', 'getterAfterAwait', 'methodInClassAfterAwait', 'nativeValueOf', 'nativeGetter',
   'nativeLength', 'methodAfterAwait', 'delayedForAwaitSibling', 'compoundAwaitInLoop', 'iterationShapes', 'reflection', 'defaultValues',

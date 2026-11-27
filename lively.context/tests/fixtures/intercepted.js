@@ -109,7 +109,25 @@ export function runAsync (name, log) {
       const child = async () => { await null; return 1; };
       function caller () { try { return child(); } finally { log.push('sync finally'); } }
       const p = caller(); log.push('after caller'); return p;
-    }
+    },
+    finallyAfterRejectedAwait: async log => {
+      const f = async () => { try { await Promise.reject(new Error('rejected')); } finally { log.push('finally'); } };
+      try { await f(); } catch (e) { return 'caught ' + e.message; }
+    },
+    finallyAfterRejectedNonError: async log => {
+      const f = async () => { try { await Promise.reject('plain'); } finally { log.push('finally'); } };
+      try { await f(); } catch (e) { return 'caught ' + e; }
+    },
+    finallyAfterThrowAfterAwait: async log => {
+      const f = async () => { try { await tick(); throw new Error('after await'); } finally { log.push('finally'); } };
+      try { await f(); } catch (e) { return 'caught ' + e.message; }
+    },
+    finallyOfAwaitingMethod: async log => {
+      const view = { busy: false, async fetch () { await null; throw new Error('offline'); },
+        async refresh () { this.busy = true; try { await this.fetch(); } finally { this.busy = false; log.push('refreshed'); } } };
+      try { await view.refresh(); } catch (e) { return [e.message, view.busy]; }
+    },
+    uncaughtThroughFinallyAfterAwait: async log => { try { await null; null.boom(); } finally { log.push('finally'); } }
   };
   return name === '*names*' ? Object.keys(asyncScenarios) : asyncScenarios[name](log);
 }

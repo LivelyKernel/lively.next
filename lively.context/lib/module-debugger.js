@@ -135,7 +135,7 @@ export function installModuleDebugger (System, { open } = {}) {
           enableDebugSupport();
           try { return invoke(); } finally { disableDebugSupport(); }
         });
-        return withComputation(newComputation(), () => withNativeCaller(null, () => {
+        return withComputation(newComputation(passOn), () => withNativeCaller(null, () => {
           // An async call owns its suspension. Never unwind its synchronous caller.
           if (async) return new Promise((resolve, reject) => {
             enableDebugSupport();

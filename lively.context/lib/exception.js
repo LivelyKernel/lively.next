@@ -49,9 +49,11 @@ const suspendedComputations = debuggerState.suspendedComputations ||= new WeakSe
 /**
  * A new captured computation: a token that the continuations of one computation and the closures that its rewritten
  * and interpreted code creates share. The computation is suspended while a debugger holds one of its continuations
- * (see suspendComputation): only then do snapshots save the closures that it created.
+ * (see suspendComputation): only then do snapshots save the closures that it created. A computation that a call of the
+ * module debugger or of a function without module starts for its caller has `passOn`: whether its exceptions reach
+ * that caller as they are (see exceptionStops in interpreter.js).
  */
-export function newComputation() { return {}; }
+export function newComputation(passOn) { return passOn === undefined ? {} : {passOn}; }
 
 /** The computation that instrumented code runs in (see newComputation), or undefined. */
 export function currentComputation() { return debuggerState.computation; }

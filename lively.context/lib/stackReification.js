@@ -1,7 +1,7 @@
 /*global global, module,Global*/
 import { Path, arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
-import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
+import { Interpreter, Function as AcornFunction, Scope, exceptionStops } from "./interpreter.js";
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 import { runsNatively, inferFunctionNames } from "./rewriter.js";
@@ -380,7 +380,8 @@ export function callAtNativeBoundary(invoke, async = false, conversion = false, 
   if (instrumentedCodeRuns() && !conversion && !(async && direct)) return invoke();
   // A conversion and a call by native iteration or parameter initialization cannot wait for the debugger: they run past their stops.
   const runtime = conversion || nativeCallerCannotWait() ? null : undefined;
-  return withComputation(newComputation(), () => withNativeCaller(null, () => {
+  // Without a debugger for its stops, the exceptions of the computation reach the native caller as they are.
+  return withComputation(newComputation(runtime === null || !debuggerState.nativeBoundaryRuntime), () => withNativeCaller(null, () => {
     if (async) return new Promise((resolve, reject) => {
       try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error, runtime)); } catch (error) { reject(error); } }
     });
@@ -762,7 +763,8 @@ function continuationFromStepResult(result, previous) {
 
 /**
  * Supply the pending `await` result or captured closure bindings of a stopped
- * continuation and continue `action` on it. A rejected await stops as an exception.
+ * continuation and continue `action` on it. A rejected await stops as an exception that its frame does not catch and
+ * that stops the computation (see exceptionStops).
  */
 function settleAndContinue(result, action) {
   if (result?.reason === 'bindings') return result.settleBindings().then(action);
@@ -1015,7 +1017,7 @@ export class Continuation {
       if (!this.currentFrame.getPC())
           throw new Error('Cannot resume because frame has no pc!');
 
-      var interpreter = new Interpreter({captureErrors: true}), frames = this.frames();
+      var interpreter = new Interpreter({captureErrors: true}), frames = this.frames(), computation = this.computation;
 
       // Go through all frames on the stack, beginning with the top most, and resume each of them.
       // A resumed frame is disconnected from its caller, which its try statements still consult.
@@ -1023,8 +1025,11 @@ export class Continuation {
       try {
         var result = frames.reduce(function(result, frame) {
           if (result.error) {
+              // A frame continues with an exception that a catch clause of it or of a caller receives, or that does
+              // not stop the computation: its finally blocks run (see exceptionStops).
               const unwind = result.error, iteratorRequest = frame.pendingIterator || frame.pendingDelegate;
-              if (isControlSignal(unwind.error) || !iteratorRequest && !frame.catchesExceptionAt(frame.getPC())) {
+              if (isControlSignal(unwind.error) || !iteratorRequest && !frame.catchesExceptionAt(frame.getPC()) &&
+                  exceptionStops(unwind.error, unwind.top, computation)) {
                   unwind.shiftFrame(frame);
                   return result;
               }
@@ -1035,7 +1040,7 @@ export class Continuation {
                   delete frame.pendingIterator;
                   delete frame.pendingDelegate;
               } else {
-                  // A caller whose catch clause receives the exception throws it at its call.
+                  // The caller throws the exception at its call.
                   __closeIteratorsAfterCatch(unwind);
                   frame.pendingThrow = {error: unwind.release()};
               }
@@ -1217,7 +1222,7 @@ export class Continuation {
           this.reason = 'exception';
           this.error = this.exception = frame.exception = frame.awaitRejection = exception;
           delete frame.pendingAwait;
-          if (frame.canCatchAt(frame.getPC())) {
+          if (frame.canCatchAt(frame.getPC()) || !exceptionStops(exception, frame, this.computation)) {
               this.reason = 'debugger';
               this.exception = frame.exception = undefined;
           }

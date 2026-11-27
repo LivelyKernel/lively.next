@@ -264,6 +264,24 @@ function completesAbruptly(block) {
   return found;
 }
 
+/**
+ * Whether the exception `error`, which no catch clause of the frame `frame` or of its callers receives, stops the
+ * computation `computation` in the debugger before the finally blocks around it run. An Error stops a computation of
+ * run() and one that a debugger holds. A computation that a call of the module debugger or of a function without
+ * module starts (one with `passOn`, see newComputation) stops only for a caller outside debugged code (`passOn` false)
+ * and when one of the frames runs a function of a module whose interception is enabled explicitly, as the module
+ * debugger opens the debugger for it (see deliver in module-debugger.js). Other exceptions pass on as natively.
+ */
+export function exceptionStops(error, frame, computation = currentComputation()) {
+  if (!(error instanceof Error)) return false;
+  if (typeof computation?.passOn !== 'boolean' || isSuspendedComputation(computation)) return true;
+  if (computation.passOn) return false;
+  for (; frame; frame = frame.getParentFrame() || frame.resumeCaller) {
+    if (frame.getScope().debugModule()?._debuggingEnabled) return true;
+  }
+  return false;
+}
+
 /** The value that a logical assignment returns instead of assigning one. */
 const unassigned = Symbol('unassigned');
 
@@ -905,9 +923,11 @@ export class Interpreter {
         if (inHandler) this.accept(node.handler, state);
       } catch (error) {
         const unwind = error?.isUnwindException ? error : error?.unwindException;
-        // The finalizer runs before a catch clause of this frame or of a caller receives the exception, and when it
-        // can replace the exception (see completesAbruptly); other unwinds keep the frame at the stop or throw.
-        if (unwind && (isControlSignal(unwind.error) || !node.finalizer || !completesAbruptly(node.finalizer) && !frame.catchesExceptionAt(node))) throw error;
+        // The finalizer runs before a catch clause of this frame or of a caller receives the exception, when it can
+        // replace the exception (see completesAbruptly) and when the exception does not stop (see exceptionStops);
+        // other unwinds keep the frame at the stop or throw.
+        if (unwind && (isControlSignal(unwind.error) || !node.finalizer || !completesAbruptly(node.finalizer) &&
+            !frame.catchesExceptionAt(node) && exceptionStops(unwind.error, frame))) throw error;
         completion.error = unwind ? this.releaseCaughtUnwind(unwind, frame) : error;
         completion.hasError = true;
         frame.setScope(scope);
