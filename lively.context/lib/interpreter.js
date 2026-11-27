@@ -804,6 +804,7 @@ export class Interpreter {
     const frame = state.currentFrame, result = state.result;
     this.accept(node.discriminant, state);
     const discriminant = state.result;
+    if (node.discriminant.astIndex != null) frame.alreadyComputed[node.discriminant.astIndex] = discriminant;
     state.result = result;
     // The cases share one block scope for their let, const and function declarations.
     const statements = node.cases.flatMap(switchCase => switchCase.consequent);

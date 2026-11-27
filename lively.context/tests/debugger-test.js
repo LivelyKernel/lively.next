@@ -547,6 +547,21 @@ describe('suspended computations', function () {
     }
   });
 
+  it('matches the cases of a switch on a loop variable after stops and steps in its case tests', () => {
+    for (const source of [
+      'const r = [], stop = v => { debugger; return v; }; for (let x = 0; x < 3; x++) { switch (x) { case stop(0): r.push("zero"); break;' +
+        ' case stop(1): r.push("one"); break; default: r.push("other"); } } return r;',
+      'const r = [], o = {}, stop = v => { debugger; return v; }; for (let i = 0; i < 3; i++) { o.k = "abc"[i]; switch (o.k) {' +
+        ' case stop("a"): r.push(1); break; case stop("b"): r.push(2); break; default: r.push(3); } } return r;'
+    ]) {
+      for (const action of ['resume', 'stepOver', 'stepInto']) {
+        let c = run(fn(source));
+        for (let steps = 0; c?.isContinuation && !c.exception && steps < 200; steps++) c = c[action]();
+        expect(c?.isContinuation ? 'stopped: ' + c.exception : c, action + ' ' + source).deep.equals(fn(source)());
+      }
+    }
+  });
+
   it('saves and restores stops in Array callbacks, also again after each step and Proceed', () => {
     for (const source of ['return [1, 2].map(x => { debugger; return x * 10; });',
       'let t = 0; [1, 2].forEach(x => { debugger; t += x; }); return t;',
