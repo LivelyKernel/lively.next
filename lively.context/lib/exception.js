@@ -8,6 +8,16 @@ import { defineBindingCell, defineLexicalCaptures } from '../../lively.modules/s
 import { lowerClassMethod } from '../../lively.classes/class-to-function-transform.js';
 
 let Global = typeof window !== "undefined" ? window : globalThis;
+/**
+ * The state of the debugger: what the functions of its modules record and look up later, such as the registries of
+ * functions, closures, frames and saves, the keys of the properties that they define on such objects, and the native
+ * methods that debug support replaces. A debugger module can run more than once: when the source of a bundled module
+ * differs from its bundle, a fast-loaded world runs the module from source and runs its bundle chunk again, the module
+ * over a frozen copy of its recorder, which holds the exports of the source module beside the other variables of the
+ * bundled module (see recorderFor of the freezer runtime and revive of lively.modules), and the other modules of the
+ * chunk over their recorders. Every copy and every run shares this object: the module variables that hold such state
+ * are its properties, the other module variables hold code, constants and caches of the code that a copy compiles.
+ */
 const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
 const originalFunctionRefs = debuggerState.originalFunctionRefs ||= new WeakMap();
 export const originalFunctions = {
@@ -409,7 +419,7 @@ export function nativeCallerCannotWait() {
 /** The values of the iterable that a spread of rewritten code expands (see nativeIteration). */
 export function __lvSpread(iterable) { return withNativeIteration(() => [...iterable]); }
 
-const destructured = Symbol('destructured');
+const destructured = debuggerState.destructured ||= Symbol('destructured');
 
 /**
  * An iterable that iterates `iterable` for an array destructuring of rewritten code (see nativeIteration). The
@@ -586,7 +596,7 @@ export function writtenToString(target) {
   return toString;
 }
 
-const boundaryProxy = Symbol('native boundary');
+const boundaryProxy = debuggerState.boundaryProxy ||= Symbol('native boundary');
 /** Whether the function `ast` is async and no generator: a call returns a promise. */
 export function isAsyncFunction(ast) { return !!ast?.async && !ast.generator; }
 
@@ -690,7 +700,7 @@ function registerFrameClosure(f, namespace, ast, parentFrameState, lexical) {
   return module;
 }
 
-const parameterClosures = new WeakMap();
+const parameterClosures = debuggerState.parameterClosures ||= new WeakMap();
 /**
  * The closure `f` of the function at `idx` of the registry `namespace`, the default value of a parameter of
  * rewritten code (see parameterClosures in rewriter.js): it runs natively and keeps the name that the default value

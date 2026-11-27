@@ -109,17 +109,16 @@ function arraySortString(value) {
   return String(value);
 }
 
-// The Array methods that the replacements below stand in for while debug support is enabled.
-const nativeArrayMethods = {};
+// The state that every copy of the debugger modules shares (see debuggerState in exception.js).
 const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
+// The Array methods that the replacements below stand in for while debug support is enabled.
+const nativeArrayMethods = debuggerState.nativeArrayMethods ||= {};
 
 /**
  * The variables of the Array replacements below. A saved frame of a replacement refers to them by an expression,
  * which restores the helpers of the debugger that loads the frame.
- * The top-level definitions of this module also apply to values that exist already: a fast-loaded world in which the
- * source of this module differs from its bundle revives the module from source and runs the bundle chunk again over
- * a frozen copy of the module recorder, which holds the values of the revived module (see recorderFor of the freezer
- * runtime).
+ * The top-level definitions of this module also apply to values that exist already: the bundle chunk runs again over
+ * the exports of the module revived from source (see debuggerState in exception.js).
  */
 export const arrayHelpers = {arrayObject, arrayLength, arrayCallback, arraySpeciesCreate, arrayDefine, arraySet, arrayDelete, arraySortString,
   nativeArrayMethods, debuggerState};
@@ -281,7 +280,7 @@ export const debugReplacements = {
     }
 
 // The native Array methods that have replacements, by name.
-const replacedArrayMethods = new Map(Object.keys(debugReplacements.Array).map(name => [debugReplacements.Array[name].original || Array.prototype[name], name]));
+const replacedArrayMethods = new Map(Object.keys(debugReplacements.Array).map(name => [nativeArrayMethods[name] || Array.prototype[name], name]));
 const interpretedArrayMethods = {};
 
 /**
@@ -343,7 +342,7 @@ export function enableDebugSupport(astRegistry) {
       for (var method in replacements.Array) {
           if (!replacements.Array.hasOwnProperty(method)) continue;
           var spec = replacements.Array[method];
-          spec.original = nativeArrayMethods[method] = Array.prototype[method];
+          nativeArrayMethods[method] = Array.prototype[method];
           Array.prototype[method] = spec.rewritten;
       }
   } catch(e) {
@@ -355,12 +354,7 @@ export function enableDebugSupport(astRegistry) {
 export function disableDebugSupport() {
   if (!debuggerState.supportDepth || --debuggerState.supportDepth) return;
   Global.lively.Config.enableDebuggerStatements = debuggerState.configOption;
-  var replacements = debugReplacements;
-  for (var method in replacements.Array) {
-      var spec = replacements.Array[method],
-          original = spec.original || Array.prototype[method];
-      Array.prototype[method] = original;
-  }
+  for (var method in debugReplacements.Array) Array.prototype[method] = nativeArrayMethods[method] || Array.prototype[method];
 }
 
 /**

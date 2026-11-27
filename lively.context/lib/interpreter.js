@@ -9,11 +9,13 @@ import { unsavedClass } from '../../lively.modules/src/runtime-closure.js';
 import { unsupportedSyntax, inferFunctionNames, containsSyntax } from './rewriter.js';
 
 let Global = getGlobal();
+// The state that every copy of the debugger modules shares (see debuggerState in exception.js).
+const debuggerState = globalThis[Symbol.for('lively-debugger-state')] ||= {};
 
-const serializedModuleSources = new WeakMap();
-const serializedArgumentLists = new WeakMap();
-const serializedNodes = new WeakMap();
-const savedFrameStateScopes = new WeakMap();
+const serializedModuleSources = debuggerState.serializedModuleSources ||= new WeakMap();
+const serializedArgumentLists = debuggerState.serializedArgumentLists ||= new WeakMap();
+const serializedNodes = debuggerState.serializedNodes ||= new WeakMap();
+const savedFrameStateScopes = debuggerState.savedFrameStateScopes ||= new WeakMap();
 
 /** The value that `pool` keeps for `key` in the per-pool cache `cache`, which `make` makes once. */
 function savedOnce(cache, pool, key, make) {
@@ -59,7 +61,7 @@ function savedArguments(pool, args) {
   return wrapper;
 }
 
-const serializedExtraBindings = new WeakMap();
+const serializedExtraBindings = debuggerState.serializedExtraBindings ||= new WeakMap();
 /**
  * The saved form of the `entries` of the scope mapping `mapping` that are no binding cells, such as its var and
  * parameter bindings: one object for `mapping`, which restores one mapping for the scopes that share `mapping`, as
@@ -173,7 +175,7 @@ function functionSaved(fn, serializer) {
   return typeof fn[Symbol.for('lively-serialize-closure')] === 'function' || typeof fn.__serialize__ === 'function' || !!serializer.moduleReference(fn);
 }
 
-const unsavedFunctionWarnings = new WeakMap();
+const unsavedFunctionWarnings = debuggerState.unsavedFunctionWarnings ||= new WeakMap();
 /**
  * Warn once in the save of `pool` that the function `value` that `binding`, a variable, the receiver or an argument of a
  * saved frame, holds is not saved (see functionSaved), as a native function, a bound function or a callback that native code
@@ -189,7 +191,7 @@ function warnUnsavedFunction(pool, binding, value) {
     'which is not saved and restores as undefined: a save keeps the closures of the stopped computation and the functions that their module holds');
 }
 
-const unsavedClassWarnings = new Set();
+const unsavedClassWarnings = debuggerState.unsavedClassWarnings ||= new Set();
 /**
  * Save the function `fn` that runs the interpreted function `interpreted`. A function in a scope of a method of a
  * class that saved code cannot refer to, such as a class defined in a function (see unsavedClass), is not saved, as a
