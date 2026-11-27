@@ -124,6 +124,32 @@ describe('intercepted module semantics', function () {
     });
   }
 
+  /** Applies `action` to the continuation of `stop` until the result is no continuation, and completes its debugger with it. */
+  const completeWith = async ({continuation, callbacks}, action) => {
+    let result = continuation;
+    for (let actions = 0; result?.isContinuation && !result.exception && actions < 50; actions++) result = await result[action]();
+    expect(result?.isThrowCompletion, `${action}: the exception completes the computation instead of stopping`).equals(true);
+    callbacks.onComplete(result);
+  };
+
+  for (const action of ['resume', 'stepOver', 'stepInto']) {
+    it(`passes an exception after ${action} to the caller that awaits the stopped async function`, async () => {
+      const log = [], form = new fixture.Form(log), pending = form.submit({pause: true});
+      await completeWith(await nextStop(), action);
+      expect([await pending, form.saved, log]).deep.equals(['rejected: name missing', 0, ['validated']]);
+    });
+
+    it(`runs the finally blocks of an exception after ${action} and passes it to the native caller`, async () => {
+      for (const value of [undefined, 'plain']) {
+        const log = [], pending = fixture.throwAfterStop(log, value);
+        await completeWith(await nextStop(), action);
+        let caught;
+        try { await pending; } catch (error) { caught = error; }
+        expect([value ? caught : caught instanceof TypeError, caught?.unwindException, log]).deep.equals([value || true, undefined, ['read', 'finally']]);
+      }
+    });
+  }
+
   for (const method of Object.keys(nativeMethods)) {
     it(`preserves native ${method} semantics in an intercepted module`, () => {
       const scenarios = ['ordinary', 'inherited', 'empty', 'null', 'invalid', 'mutating', 'no-initial', 'species'];

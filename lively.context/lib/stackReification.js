@@ -411,6 +411,7 @@ const stopsRunPast = debuggerState.stopsRunPast ||= new WeakSet();
  */
 export function continuePastStops(continuation) {
   if (typeof continuation?.then === 'function') return continuation.then(continuePastStops);
+  if (continuation?.isThrowCompletion) throw continuation.error;
   if (!continuation?.isContinuation) return continuation;
   if (continuation.reason === 'exception') throw continuation.exception;
   const frames = continuation.frames(), entry = frames[frames.length - 1].func.node;
@@ -438,8 +439,10 @@ export function run(func, astRegistry, args, optMapping) {
       e = e.isUnwindException ? e : e.unwindException;
       const continuation = Continuation.fromUnwindException(e);
       if (continuation.reason !== 'await') return continuation.suspend();
-      return continuation.resume().then(result => result && result.isContinuation
-          ? result.suspend() : {isContinuation: false, returnValue: result});
+      return continuation.resume().then(result => {
+          if (result?.isThrowCompletion) throw result.error;
+          return result?.isContinuation ? result.suspend() : {isContinuation: false, returnValue: result};
+      });
   } finally {
       disableDebugSupport(astRegistry);
   }
@@ -742,6 +745,16 @@ export class RewrittenClosure extends Closure {
 
 };
 
+/**
+ * The completion of a computation that ends with an exception that does not stop it (see exceptionStops in
+ * interpreter.js): a debugger action answers it once the exception has left the frames of the computation, whose
+ * finally blocks ran, and the caller of the computation receives the exception (see deliver in module-debugger.js).
+ */
+export class ThrowCompletion {
+  constructor(error) { this.error = error; }
+  get isThrowCompletion() { return true; }
+}
+
 /** A debugger action that cannot be applied to the suspended computation. */
 export class DebuggerActionError extends Error {
   constructor(message) {
@@ -752,11 +765,14 @@ export class DebuggerActionError extends Error {
   }
 }
 
-/** Wrap an interpreter unwind as a continuation that keeps the suspension callback. */
+/**
+ * Wrap an interpreter unwind as a continuation that keeps the suspension callback; an exception that is no Error, which
+ * does not stop the computation, continues in the caller of its frame (see throwToCaller).
+ */
 function continuationFromStepResult(result, previous) {
   const unwind = result?.isUnwindException ? result : result?.unwindException;
   if (!unwind) return result;
-  const continuation = Continuation.fromUnwindException(unwind);
+  const continuation = Continuation.fromUnwindException(unwind, true);
   continuation.onSuspend = previous?.onSuspend;
   return continuation;
 }
@@ -790,11 +806,16 @@ function returnFromFrame(continuation, frame, value, iteratorResult = false) {
 
 /**
  * Continue an exception stop in the caller of the frame that threw when a catch clause of that caller,
- * or of one of its callers, receives the exception: the caller throws it at its call.
+ * or of one of its callers, receives the exception, or when the exception does not stop the computation (see
+ * exceptionStops): the caller throws it at its call. Such an exception of a frame without caller completes the
+ * computation (see ThrowCompletion).
  */
 function throwToCaller(stopped) {
   const [frame, caller] = stopped?.reason === 'exception' ? stopped.frames() : [];
-  if (!caller?.catchesExceptionAt(caller.getPC())) return stopped;
+  if (!frame) return stopped;
+  const stops = exceptionStops(stopped.exception, frame, stopped.computation);
+  if (!caller) return stops ? stopped : new ThrowCompletion(stopped.exception);
+  if (stops && !caller.catchesExceptionAt(caller.getPC())) return stopped;
   if (frame.generator) {
       frame.generator.state = 'done';
       frame.setParentFrame(null);
@@ -854,7 +875,8 @@ function step(continuation, action, frame) {
   const next = continuationFromStepResult(result, continuation);
   if (next?.reason === 'yield' && current.generator) return yieldToCaller(continuation, current, next);
   if (!next?.isContinuation) return returnFromFrame(continuation, current, next);
-  return throwToCaller(settleAndContinue(next, stopped => step(stopped, action)));
+  // The step continues after a settled await in the computation of the continuation.
+  return throwToCaller(settleAndContinue(next, stopped => stopped[action]()));
 }
 
 /**
@@ -1064,7 +1086,12 @@ export class Continuation {
       } finally { frames.forEach(frame => { delete frame.resumeCaller; }); }
 
       if (result.error) {
-          const continuation = Continuation.fromUnwindException(result.error);
+          const unwind = result.error.recreateFrames();
+          if (!isControlSignal(unwind.error) && !exceptionStops(unwind.error, unwind.top, computation)) {
+              __closeIteratorsAfterCatch(unwind);
+              return new ThrowCompletion(unwind.release());
+          }
+          const continuation = Continuation.fromUnwindException(unwind);
           continuation.onSuspend = this.onSuspend;
           return settleAndContinue(continuation, continuation => continuation.resume());
       }
@@ -1257,7 +1284,8 @@ export class Continuation {
       return this;
   }
 
-  static fromUnwindException(e) {
+  /** The continuation of the unwind `e`, which throws an exception that is no Error unless `anyException` is set. */
+  static fromUnwindException(e, anyException = false) {
       if (!e.isUnwindException) console.error("No unwind exception?");
       e.recreateFrames();
       var frame = Interpreter.stripInterpreterFrames(e.top),
@@ -1265,7 +1293,7 @@ export class Continuation {
       continuation.error = e.error;
       e.release();
       const control = isControlSignal(e.error);
-      if (!control && !(e.error instanceof Error)) throw e.error;
+      if (!control && !anyException && !(e.error instanceof Error)) throw e.error;
       continuation.reason = control ? e.error.reason || 'debugger' : 'exception';
       continuation.exception = control ? undefined : e.error;
       frame.exception = continuation.exception;

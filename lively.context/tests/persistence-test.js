@@ -460,8 +460,9 @@ describe('suspended continuation and closure persistence', function () {
       const {scenarios} = await System.import(dir + 'held.js'), results = {};
       for (const [name, scenario] of Object.entries(scenarios)) {
         const pending = scenario(), {continuation, callbacks} = stops.shift();
+        // The module has no explicitly enabled interception: an exception after Proceed passes to the caller.
         const result = roundTrip({continuation}).continuation.resume();
-        results[name] = result?.isContinuation ? result.exception.constructor.name : result;
+        results[name] = result?.isThrowCompletion ? result.error.constructor.name : result;
         callbacks.onComplete(await continuation.resume());
         await pending;
       }

@@ -267,14 +267,15 @@ function completesAbruptly(block) {
 /**
  * Whether the exception `error`, which no catch clause of the frame `frame` or of its callers receives, stops the
  * computation `computation` in the debugger before the finally blocks around it run. An Error stops a computation of
- * run() and one that a debugger holds. A computation that a call of the module debugger or of a function without
- * module starts (one with `passOn`, see newComputation) stops only for a caller outside debugged code (`passOn` false)
- * and when one of the frames runs a function of a module whose interception is enabled explicitly, as the module
- * debugger opens the debugger for it (see deliver in module-debugger.js). Other exceptions pass on as natively.
+ * run(). A computation that a call of the module debugger or of a function without module starts (one with `passOn`,
+ * see newComputation) stops only for a caller outside debugged code (`passOn` false) and when one of the frames runs a
+ * function of a module whose interception is enabled explicitly, as the module debugger opens the debugger for it (see
+ * deliver in module-debugger.js), also while a debugger holds the computation. Other exceptions pass on as natively,
+ * to the caller of the computation once they leave its frames (see ThrowCompletion in stackReification.js).
  */
 export function exceptionStops(error, frame, computation = currentComputation()) {
   if (!(error instanceof Error)) return false;
-  if (typeof computation?.passOn !== 'boolean' || isSuspendedComputation(computation)) return true;
+  if (typeof computation?.passOn !== 'boolean') return true;
   if (computation.passOn) return false;
   for (; frame; frame = frame.getParentFrame() || frame.resumeCaller) {
     if (frame.getScope().debugModule()?._debuggingEnabled) return true;

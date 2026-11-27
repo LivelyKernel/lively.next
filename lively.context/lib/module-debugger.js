@@ -39,15 +39,17 @@ export function installModuleDebugger (System, { open } = {}) {
      * The result of a captured computation for its caller: a completion as it is, or the promise of the result of the
      * debugger that a stop opens. A debugger statement stops automatically. An exception opens the debugger only for a
      * computation that runs through an explicitly enabled module and that a caller outside debugged code started;
-     * for a caller in debugged code (`passOn`), the exception reaches the caller as it is (see capture).
+     * for a caller in debugged code (`passOn`), the exception reaches the caller as it is (see capture). So does an
+     * exception that ends the computation after a debugger action (see ThrowCompletion): the promise rejects with it.
      */
     deliver (result, passOn = false) {
+      if (result?.isThrowCompletion) throw result.error;
       if (!result?.isContinuation) return result;
       if (result.reason === 'exception' && (passOn || !(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?._debuggingEnabled))) throw result.exception;
-      let complete;
-      const promise = new Promise(resolve => { complete = resolve; });
+      let complete, fail;
+      const promise = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
       // The debugger holds the computation until it completes or the debugger abandons it.
-      const settle = value => { result.settle(); complete(value); };
+      const settle = value => { result.settle(); if (value?.isThrowCompletion) fail(value.error); else complete(value); };
       Promise.resolve(runtime.open(result.suspend(), { onComplete: settle, onCancel: () => settle(undefined) }))
         .catch(error => { settle(undefined); console.error('Could not open Lively debugger', error); });
       return promise;

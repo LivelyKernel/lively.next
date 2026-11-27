@@ -195,6 +195,22 @@ export function asyncPause (kind, log) {
   return arrow();
 }
 
+/** A form whose validation stops after its first await when `data.pause` is set, and rejects data without a name. */
+export class Form {
+  constructor (log) { this.log = log; this.saved = 0; }
+  async validate (data) {
+    try { await null; if (data.pause) debugger; if (!data.name) throw new Error('name missing'); } finally { this.log.push('validated'); }
+  }
+  async submit (data) {
+    try { await this.validate(data); this.saved++; return 'saved'; } catch (e) { return 'rejected: ' + e.message; }
+  }
+}
+/** Stops, then throws through a finally block of its own and of the function that it calls (`value`: a value that is no Error). */
+export function throwAfterStop (log, value) {
+  const read = () => { try { if (value) throw value; return null.value; } finally { log.push('read'); } };
+  try { debugger; return read(); } finally { log.push('finally'); }
+}
+
 /** Applies an array method (the current one, or `nativeMethod`) and summarizes result, holes, callback calls and mutations. */
 export function exerciseArray (method, scenario, nativeMethod) {
   const implementation = nativeMethod || Array.prototype[method];
