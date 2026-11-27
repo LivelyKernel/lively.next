@@ -344,6 +344,32 @@ describe('intercepted module semantics', function () {
     } finally { await moduleEnv(arraysId).unload(); await resource(arraysId).remove(); }
   });
 
+  it('keeps the calls through bound functions and Reflect.construct that a resumed or stepped frame makes in the computation', async () => {
+    const forwardsId = 'local://intercepted-forwards/forwards.js';
+    await resource(forwardsId).write('function scale(k) { debugger; return this.v * k; }\n' +
+      'function Point(x, y) { debugger; this.sum = x + y; this.target = new.target; }\n' +
+      'function Other() {}\nOther.prototype = Point.prototype;\n' +
+      'export function bound() { debugger; const f = scale.bind({v: 4}); return [f(2), scale.bind({v: 3}, 5)(), f.bind(null)(3), f.call(null, 1),' +
+      ' [1, 2].map(f), Reflect.apply(f, null, [3])]; }\n' +
+      'export function constructed() { debugger; const p = new (Point.bind(null, 1))(2), q = Reflect.construct(Point, [3, 4]), r = Reflect.construct(Point, [5, 6], Other);' +
+      ' return [p.sum, p instanceof Point, p.target === Point, q.sum, q.target === Point, r.sum, r.target === Other, r instanceof Point]; }\n' +
+      'export function into() { debugger; return scale.bind({v: 2})(5); }\n');
+    try {
+      const exports = await System.import(forwardsId), results = [];
+      for (const name of ['bound', 'constructed']) {
+        const pending = exports[name](), pauses = await finish(await nextStop());
+        results.push([name, await pending, pauses, stops.length]);
+      }
+      expect(results, 'each computation stops at every debugger statement in one debugger and completes as natively').deep.equals([
+        ['bound', [8, 15, 12, 4, [4, 8], 12], 8, 0], ['constructed', [3, true, true, 7, true, 11, true, true], 4, 0]]);
+      const into = exports.into(), intoStop = await nextStop();
+      const entered = await (await intoStop.continuation.stepOver()).stepInto();
+      expect(entered.frames().map(frame => frame.func.name()), 'Step Into enters the target of the bound function').deep.equals(['scale', 'into']);
+      intoStop.callbacks.onComplete(await entered.resume());
+      expect([await into, stops.length]).deep.equals([10, 0]);
+    } finally { await moduleEnv(forwardsId).unload(); await resource(forwardsId).remove(); }
+  });
+
   it('applies a saved method and restarts its frame with an edit that uses module bindings the method did not use', async () => {
     const counterId = 'local://intercepted-edits/counter.js', counter = moduleEnv(counterId);
     const source = 'export let total = 0; function helper(x) { return x * 100; } const LIMIT = 7;\n' +

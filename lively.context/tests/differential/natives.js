@@ -39,6 +39,12 @@ export const scenarios = {
     return [f.call({ v: 2 }, 3), f.apply({ v: 3 }, [2]), f.bind({ v: 4 })(2), Reflect.apply(f, { v: 5 }, [1])];
   },
   boundPartial: log => { const f = (a, b) => { debugger; return a - b; }; const g = f.bind(null, 10); return [g(3), g.name, g.length]; },
+  forwardsAfterStop: log => {
+    function P (a, b) { debugger; return { s: a + b }; }
+    const f = function (a, b) { debugger; return this.v * a + b; };
+    debugger;
+    return [new (P.bind(null, 1))(2).s, Reflect.construct(P, [3, 4]).s, f.bind({ v: 2 }, 1).bind(null, 2)(), [1].map(f.bind({ v: 3 }, 2))];
+  },
   // accessors and conversions
   literalAccessors: log => {
     const o = { _v: 1, get v () { debugger; return this._v * 2; }, set v (x) { debugger; this._v = x; } };

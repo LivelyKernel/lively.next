@@ -482,11 +482,29 @@ export function nativeCallerFor(func, thisArg, args) {
   return instrumentedFunctions.has(forwardedTarget(func, thisArg, args)) ? null : func;
 }
 
-/** The function that a call of `func` with `thisArg` and `args` reaches through call, apply, Reflect.apply or Reflect.construct. */
+const boundFunctions = debuggerState.boundFunctions ||= new WeakMap();
+
+/**
+ * The call that a call of `func` with `thisArg` and `args`, or its construction with the new.target `newTarget`,
+ * forwards to through call, apply, Reflect.apply, Reflect.construct or a function that instrumented code bound to an
+ * instrumented target (see markBoundFunction): its `target`, `receiver` and `args`, the array-like that apply and the
+ * Reflect methods convert to the argument list, and for a construction `construct` and its `newTarget`. Undefined for
+ * another call.
+ */
+export function forwardedCall(func, thisArg, args, newTarget) {
+  const bound = boundFunctions.get(func);
+  if (bound) return {...bound, args: [...bound.args, ...args], construct: newTarget !== undefined, newTarget: newTarget === func ? bound.target : newTarget};
+  if (newTarget !== undefined) return undefined;
+  if (func === functionCall) return {target: thisArg, receiver: args[0], args: args.slice(1)};
+  if (func === functionApply) return {target: thisArg, receiver: args[0], args: args[1] ?? []};
+  if (func === Reflect.apply) return {target: args[0], receiver: args[1], args: args[2]};
+  if (func === Reflect.construct) return {target: args[0], args: args[1], construct: true, newTarget: args.length > 2 ? args[2] : args[0]};
+}
+
+/** The function that a call of `func` with `thisArg` and `args` reaches (see forwardedCall). */
 function forwardedTarget(func, thisArg, args) {
-  if (func === functionCall || func === functionApply) return thisArg;
-  if (func === Reflect.apply || func === Reflect.construct) return args[0];
-  return func;
+  const forwarded = forwardedCall(func, thisArg, args);
+  return forwarded ? forwarded.target : func;
 }
 
 /**
@@ -516,9 +534,15 @@ export function isDirectCall(func) {
   return true;
 }
 
-/** The result of calling `func` with `thisArg`: a function bound to an instrumented target forwards to instrumented code. */
-export function markBoundFunction(func, thisArg, result) {
-  if (func === functionBind && instrumentedFunctions.has(thisArg)) markInstrumented(result);
+/**
+ * The result of calling `func` with `thisArg` and `args`: a function that bind binds to an instrumented target
+ * forwards to instrumented code, with the receiver and the arguments it binds (see forwardedCall).
+ */
+export function markBoundFunction(func, thisArg, args, result) {
+  if (func === functionBind && instrumentedFunctions.has(thisArg)) {
+    markInstrumented(result);
+    boundFunctions.set(result, {target: thisArg, receiver: args[0], args: args.slice(1)});
+  }
   return result;
 }
 
@@ -526,14 +550,14 @@ export function markBoundFunction(func, thisArg, result) {
 export function __lvCall(thisArg, func, args, text) {
   if (typeof func !== 'function') throw new TypeError(text + ' is not a function');
   const previous = enterCall(func, thisArg, args);
-  try { return markBoundFunction(func, thisArg, Reflect.apply(func, thisArg, args)); } finally { leaveCall(previous); }
+  try { return markBoundFunction(func, thisArg, args, Reflect.apply(func, thisArg, args)); } finally { leaveCall(previous); }
 }
 
 /** The receiver and the method `key` of `object`, read before the arguments of a method call. */
 export function __lvMethod(object, key) { return [object, object[key]]; }
 
 /** Whether `func` can be called with new; String construction only reads the prototype of a new target. */
-function isConstructor(func) {
+export function isConstructor(func) {
   try { return typeof func === 'function' && !!Reflect.construct(String, [], func); } catch (error) { return false; }
 }
 

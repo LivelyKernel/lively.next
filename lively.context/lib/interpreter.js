@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule, interpretedArrayMethod } from './stackReification.js';
 
@@ -416,13 +416,17 @@ export class Interpreter {
     }, null, { visitors: custom.visitors.stopAtFunctions });
   }
 
-  invoke(recv, func, argValues, frame, isNew) {
+  /**
+   * Call `func` with `recv` and `argValues` from `frame`, or with `isNew` construct it, with `newTarget` as new.target
+   * when it is another constructor, as through Reflect.construct.
+   */
+  invoke(recv, func, argValues, frame, isNew, newTarget) {
     if (typeof func !== 'function') throw new TypeError(String(func) + ' is not a function');
     // The calls of parameter default values and computed parameter keys cannot wait for the debugger: the frame
     // whose parameters they initialize has not started and is no caller of their frames. They run past their stops.
     if (this.initializesParameters) return callAtNativeBoundary(() => {
       this.initializesParameters = false;
-      try { return this.invoke(recv, func, argValues, null, isNew); } finally { this.initializesParameters = true; }
+      try { return this.invoke(recv, func, argValues, null, isNew, newTarget); } finally { this.initializesParameters = true; }
     }, false, true);
     const generatorMethod = func === ManagedGenerator.prototype.next ? 'next' : func === ManagedGenerator.prototype.throw ? 'throw' : func === ManagedGenerator.prototype.return ? 'return' : null;
     if (recv instanceof ManagedGenerator && generatorMethod) {
@@ -432,20 +436,17 @@ export class Interpreter {
       this.breakAtStatement = true;
       return recv.advance(generatorMethod, argValues[0], frame, this);
     }
-    // if we send apply to a function (recv) we want to interpret it
-    // although apply is a native function
-    if (recv && obj.isFunction(recv) && (func === globalThis.Function.prototype.apply || func === globalThis.Function.prototype.call)) {
-      argValues = argValues.slice();
-      const isCall = func === globalThis.Function.prototype.call;
-      func = recv; // The function object is what we want to run
-      recv = argValues.shift(); // thisObj is first parameter
-      argValues = isCall ? argValues : argValues[0] || [];
-    }
-    if (!isNew && func === Reflect.apply) {
-      const [target, receiver, parameters] = argValues;
-      if (typeof target !== 'function') throw new TypeError('Reflect.apply target must be callable');
+    // Calls through call, apply, Reflect.apply or a function that debugged code bound, and constructions of a debugged
+    // function through Reflect.construct or such a bound function, are calls of this frame of the function they forward
+    // to (see forwardedCall): the frame interprets a debugged one. Reflect.construct of another function, such as a
+    // class, runs natively.
+    const forwarded = forwardedCall(func, recv, argValues, isNew ? newTarget || func : undefined);
+    if (forwarded && typeof forwarded.target === 'function' &&
+        (!forwarded.construct || isInstrumented(forwarded.target) && isConstructor(forwarded.newTarget))) {
       // Use the native argument-list conversion before interpreting callbacks.
-      return this.invoke(receiver, target, Reflect.apply(Array.of, undefined, parameters), frame, false);
+      const args = Array.isArray(forwarded.args) ? forwarded.args : Reflect.apply(Array.of, undefined, forwarded.args);
+      return this.invoke(forwarded.receiver, forwarded.target, args, frame, forwarded.construct,
+        forwarded.construct && forwarded.newTarget !== forwarded.target ? forwarded.newTarget : undefined);
     }
     const replacement = !isNew && interpretedArrayMethod(func);
     if (replacement && this.mayStop(argValues[0])) {
@@ -472,20 +473,20 @@ export class Interpreter {
       if (this.shouldHaltAtNextCall()) {
         this.breakAtCall = false;
         this.breakAtStatement = false;
-        func = func.startHalted(this, isNew ? origFunc : undefined);
+        func = func.startHalted(this, isNew ? newTarget || origFunc : undefined);
       } else {
-        func = func.forInterpretation(new Interpreter({captureErrors: this.captureErrors}), isNew ? origFunc : undefined);
+        func = func.forInterpretation(new Interpreter({captureErrors: this.captureErrors}), isNew ? newTarget || origFunc : undefined);
       }
     }
     // An uninstrumented callee is the native caller of the instrumented functions it calls.
     if (isNew) {
       // Constructors that run natively, such as ES classes, need construct semantics and their own new.target.
-      if (!interpreted) return this.callAsInstrumentedCode(func, undefined, argValues, () => Reflect.construct(func, argValues));
-      recv = this.newObject(origFunc);
+      if (!interpreted) return this.callAsInstrumentedCode(func, undefined, argValues, () => Reflect.construct(func, argValues, newTarget || func));
+      recv = this.newObject(newTarget || origFunc);
     }
 
     var result = interpreted ? withNativeCaller(null, () => func.apply(recv, argValues))
-      : this.callAsInstrumentedCode(func, recv, argValues, () => markBoundFunction(func, recv, func.apply(recv, argValues)));
+      : this.callAsInstrumentedCode(func, recv, argValues, () => markBoundFunction(func, recv, argValues, func.apply(recv, argValues)));
     if (isNew && !obj.isObject(result) && typeof result !== 'function')
       return recv;
     return result;
