@@ -312,6 +312,28 @@ describe('intercepted module semantics', function () {
     }
   });
 
+  it('applies a saved method and restarts its frame with an edit that uses module bindings the method did not use', async () => {
+    const counterId = 'local://intercepted-edits/counter.js', counter = moduleEnv(counterId);
+    const source = 'export let total = 0; function helper(x) { return x * 100; } const LIMIT = 7;\n' +
+      'export class Counter { constructor() { this.count = 0; } increment(amount) { debugger; this.count += amount; return this.count; } }\n' +
+      'export function go() { return new Counter().increment(2); }';
+    const edited = source.replace('this.count += amount;', 'this.count += helper(amount) + LIMIT; total = this.count;');
+    await resource(counterId).write(source);
+    try {
+      const exports = await System.import(counterId), results = [];
+      for (const action of ['applySavedMethod', 'restartFrame']) {
+        await counter.changeSource(source, {doSave: false});
+        const pending = exports.go(), {continuation, callbacks} = await nextStop();
+        await counter.changeSource(edited, {doSave: false});
+        let result = await continuation[action]();
+        while (result?.isContinuation && !result.exception) result = await result.resume();
+        callbacks.onComplete(result?.isContinuation ? undefined : result);
+        results.push([action, result?.isContinuation ? String(result.exception) : result, await pending, exports.total]);
+      }
+      expect(results).deep.equals([['applySavedMethod', 207, 207, 207], ['restartFrame', 207, 207, 207]]);
+    } finally { await counter.unload(); await resource(counterId).remove(); }
+  });
+
   it('runs functions with a direct eval or with arguments that alias their parameters natively and warns once', () => {
     const warn = console.warn, warnings = [];
     console.warn = (...args) => warnings.push(String(args[0]));

@@ -711,6 +711,18 @@ function savedMethodForFrame(frame) {
   }
 }
 
+/**
+ * The function of the saved method `method` with the syntax `ast` in the scope of the function of `frame`, where the
+ * module variables that `ast` uses are bound (see addRecorderBindings), also those that the replaced function did not use.
+ */
+function savedMethodFunction(frame, ast, method) {
+  const scope = frame.func.outerScope();
+  for (let outer = scope; outer; outer = outer.getParentScope()) {
+      if (outer.getMapping().__lvVarRecorder) { addRecorderBindings(outer.getMapping(), ast); break; }
+  }
+  return new AcornFunction(ast, scope, method);
+}
+
 /** Whether `func` is a rewritten, interpreted or restored function. */
 function isDebuggerCode(func) {
   return Object.prototype.hasOwnProperty.call(func, '_cachedAst') || func.isInterpretableFunction === true || 'interpretedFunction' in func;
@@ -889,10 +901,7 @@ export class Continuation {
   restartFrame({frame} = {}) {
       frame = frame || this.currentFrame;
       const current = savedMethodForFrame(frame);
-      if (current) {
-          const ast = asRewrittenClosure(current).originalAst;
-          frame.func = new AcornFunction(ast, frame.func.outerScope(), current);
-      }
+      if (current) frame.func = savedMethodFunction(frame, asRewrittenClosure(current).originalAst, current);
       frame.reset();
       return continuationFromStepResult(new Interpreter({captureErrors: true}).stepToNextStatement(frame));
   }
@@ -957,7 +966,7 @@ export class Continuation {
       let functionScope = frame.getFunctionScope();
       // The parameters of a function whose parameters create closures have a scope around the scope of its body.
       if (functionScope.isBodyScope) functionScope = functionScope.getParentScope();
-      frame.func = new AcornFunction(newAst, frame.func.outerScope(), current);
+      frame.func = savedMethodFunction(frame, newAst, current);
       functionScope.setParentScope(frame.func.lexicalScope);
       frame.alreadyComputed = computed;
       frame.setPC(pc);
