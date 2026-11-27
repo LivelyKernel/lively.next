@@ -90,12 +90,14 @@ with `new`, and the callbacks of the Array methods `sort`, `filter`, `forEach`, 
 `map`, `reduce` and `reduceRight`, which have rewritten versions while a captured computation
 runs and interpreted versions in resumed and stepped frames, stay in the computation; Step Into
 such an Array call enters its first callback, and Step Out of the callback stops in the frame of
-the method. A constructor that stops gives `Reflect.construct` and a `new` in native code the
-promise of the instance. The class system runs the field initializers natively before the
+the method. A class constructor that stops gives `Reflect.construct` and a `new` in native code
+the promise of the instance. The class system runs the field initializers natively before the
 constructor and calls the getters and setters that debugged code reaches through `super`, which
 Step Into steps over: a stop in what a field initializer calls, or in a `super` getter, gives
 the initializer or the expression the promise of its result. Other built-ins and functions bound
-by other code or through `Function.prototype.bind.call` are native callers. An async function
+by other code are native callers, and so are functions that rewritten code binds through
+`Function.prototype.bind.call`; a resumed or stepped frame that binds them that way keeps their
+calls in the computation. An async function
 owns its suspension: debugged code that calls it receives its promise and continues at the
 function's first `await`, as natively, and the function's stops are stops below a native caller:
 they open a debugger of their own, and Step Into steps over its call.
@@ -275,8 +277,7 @@ functions included.
   top-level function declarations or classes, and fail after any saved edit of the module
   otherwise. Restart Frame repeats the effects of the statements it runs again. After Restart
   Frame or Step Into a `super` call, the scope list shows the `let` and `const` bindings of the
-  frame as ReferenceErrors until they are initialized, and the console logs an unhandled
-  ReferenceError. The source pane shows no current-line marker while it holds an unsaved draft.
+  frame as ReferenceErrors until they are initialized. The source pane shows no current-line marker while it holds an unsaved draft.
 - **Workspaces.** The first doit of a JavaScript workspace imports the workspace module and so
   runs the whole workspace text (#1841); when that text contains `debugger;`, the module is
   intercepted and this run stops there, before the doit runs its code a second time. Doits stop
