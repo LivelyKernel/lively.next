@@ -5,6 +5,7 @@ import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations, annexBFunctions, isStrictFunction } from './lexical-captures.js';
+import { unsavedClass } from '../../lively.modules/src/runtime-closure.js';
 import { unsupportedSyntax, inferFunctionNames, containsSyntax } from './rewriter.js';
 
 let Global = getGlobal();
@@ -98,7 +99,36 @@ function restoreNodePrototypes(node) {
   Object.values(node).forEach(restoreNodePrototypes);
 }
 
-export function serializeManagedFunction(fn, interpreted, pool, snapshots, path) {
+/** The unsaved class (see unsavedClass) of a binding cell of the scopes of the interpreted function `interpreted`, or undefined. */
+function unsavedClassOf(interpreted, serializer) {
+  const scopes = [interpreted.lexicalScope, interpreted.capturedFrameState && Scope.recreateFromFrameState(interpreted.capturedFrameState)];
+  for (let scope of scopes) {
+    for (; scope; scope = scope.getParentScope()) {
+      for (const cell of Object.values(bindingCells(scope.getMapping()) || {})) {
+        const unsaved = unsavedClass(cell, serializer);
+        if (unsaved) return unsaved;
+      }
+    }
+  }
+}
+
+const unsavedClassWarnings = new Set();
+/**
+ * Save the function `fn` that runs the interpreted function `interpreted`. A function in a scope of a method of a
+ * class that saved code cannot refer to, such as a class defined in a function (see unsavedClass), is not saved, as a
+ * closure that native code creates, and the first one of each class warns; with `rejectsUnsavedClasses`, as for
+ * retained runtime closures, the save throws.
+ */
+export function serializeManagedFunction(fn, interpreted, pool, snapshots, path, rejectsUnsavedClasses = false) {
+  const unsaved = !rejectsUnsavedClasses && unsavedClassOf(interpreted, pool.expressionSerializer);
+  if (unsaved) {
+    const name = unsaved.cls?.name || '<anonymous>', key = unsaved.moduleId + ' ' + name;
+    if (!unsavedClassWarnings.has(key)) {
+      unsavedClassWarnings.add(key);
+      console.warn(`Lively debugger: closures of the class ${name} in ${unsaved.moduleId || 'an unknown module'} are not saved: the class has no stable module reference`);
+    }
+    return undefined;
+  }
   const ref = pool.add(fn);
   if (snapshots[ref.id]) return ref.asRefForSerializedObjMap(ref.currentRev);
   const snapshot = snapshots[ref.id] = {rev: ref.currentRev, props: {}};

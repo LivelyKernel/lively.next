@@ -273,6 +273,17 @@ describe('module debugger interception', function () {
     expect(await greeting).equals('b1!');
   });
 
+  // The module recorder does not hold the class P, which make defines on each call.
+  it('leaves closures of a class defined in a function out of snapshots and refuses to save a debugger stopped in it', async () => {
+    const {make} = await load('export function make(k, pause) { class P { m() { if (pause) debugger; return () => k; } } return new P(); }');
+    const restored = deserialize(serialize({closures: [make(1).m(), make(2).m()], value: 3}));
+    const unsaved = warnings.filter(([message]) => /closures of the class P in .* are not saved/.test(message));
+    expect([restored.closures, restored.value, unsaved.length]).deep.equals([[undefined, undefined], 3, 1]);
+    const pending = make(4, true).m(), stopped = stops[0].continuation;
+    expect(() => serialize({stopped})).throws(/declaring class P has no stable module reference/);
+    expect([(await proceed())(), (await pending)()]).deep.equals([4, 4]);
+  });
+
   it('runs a function that replaced a class method before the module toggle as it is', async () => {
     const {A} = await load('export class A { m() { return 1; } }');
     A.prototype.m = function () { return 2; };

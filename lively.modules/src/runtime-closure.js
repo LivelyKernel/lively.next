@@ -24,18 +24,37 @@ export function defineLexicalCaptures(func, captures, receiver, args) {
   if (captures.arguments) Object.defineProperty(func, '_lexicalArguments', {value: args, configurable: true, writable: true});
 }
 
-/** Keep a declaring class reference stable when an opted-in closure is saved. */
+/** The module id of the class `cls`, and whether the module recorder that `serializer` reads holds `cls` under its name. */
+function classReference(cls, serializer) {
+  const meta = cls?.[Symbol.for('lively-module-meta')];
+  const moduleId = meta?.package?.name ? string.joinPath(meta.package.name, meta.pathInPackage) : meta?.pathInPackage;
+  return {moduleId, stable: !!moduleId && !!cls.name && serializer.getModuleRecorder(moduleId)[cls.name] === cls};
+}
+
+function saveDeclaringClass(pool) {
+  const serializer = pool.expressionSerializer;
+  const cls = this.value, {moduleId, stable} = classReference(cls, serializer);
+  if (!stable) throw new Error('Cannot save super callback: declaring class ' + (cls?.name || '<anonymous>') + ' has no stable module reference (' + (moduleId || 'unknown module') + ')');
+  const expression = serializer.exprStringDecode(serializer.getExpressionForFunction(cls));
+  const helperModule = 'lively.context/lib/exception.js';
+  return {...expression, __expr__: '__restoreDeclaringClassCell(' + expression.__expr__ + ')',
+    bindings: {...expression.bindings, [helperModule]: [...(expression.bindings[helperModule] || []), {exported: 'declaringClassCell', local: '__restoreDeclaringClassCell'}]}};
+}
+
+/**
+ * Keep a declaring class reference stable when a closure or a frame is saved. A class that its module recorder does
+ * not hold under its name, such as a class defined in a function, has no such reference (see unsavedClass).
+ */
 export function declaringClassCell(declaringClass) {
-  return {kind: 'const', initialized: true, value: declaringClass, __serialize__(pool) {
-    const serializer = pool.expressionSerializer;
-    const cls = this.value;
-    const meta = cls?.[Symbol.for('lively-module-meta')];
-    const moduleId = meta?.package?.name ? string.joinPath(meta.package.name, meta.pathInPackage) : meta?.pathInPackage;
-    if (!moduleId || !cls.name || serializer.getModuleRecorder(moduleId)[cls.name] !== cls)
-      throw new Error('Cannot save super callback: declaring class ' + (cls?.name || '<anonymous>') + ' has no stable module reference (' + (moduleId || 'unknown module') + ')');
-    const expression = serializer.exprStringDecode(serializer.getExpressionForFunction(cls));
-    const helperModule = 'lively.context/lib/exception.js';
-    return {...expression, __expr__: '__restoreDeclaringClassCell(' + expression.__expr__ + ')',
-      bindings: {...expression.bindings, [helperModule]: [...(expression.bindings[helperModule] || []), {exported: 'declaringClassCell', local: '__restoreDeclaringClassCell'}]}};
-  }};
+  return {kind: 'const', initialized: true, value: declaringClass, __serialize__: saveDeclaringClass};
+}
+
+/**
+ * The class and the module id of the declaring-class cell `cell` (see declaringClassCell) when saved code cannot refer
+ * to that class through `serializer`, and undefined otherwise.
+ */
+export function unsavedClass(cell, serializer) {
+  if (cell?.__serialize__ !== saveDeclaringClass) return;
+  const {moduleId, stable} = classReference(cell.value, serializer);
+  return stable ? undefined : {cls: cell.value, moduleId};
 }

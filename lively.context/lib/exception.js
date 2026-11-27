@@ -136,7 +136,7 @@ Global.__serializeDebugClosure = (func, pool, snapshots, path) => {
   const bindings = func[Symbol.for('lively-debug-bindings')];
   addRecorderBindings(bindings, ast);
   const interpreted = new AcornFunction(ast, new Scope(bindings, new Scope(Global)), func);
-  return serializeManagedFunction(func, interpreted, pool, snapshots, path);
+  return serializeManagedFunction(func, interpreted, pool, snapshots, path, true);
 };
 
 export function bindingCells(mapping) {
