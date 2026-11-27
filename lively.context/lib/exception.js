@@ -1,5 +1,5 @@
 /*global global, module*/
-import { Scope, Frame, Function as AcornFunction, serializeManagedFunction } from "./interpreter.js";
+import { Scope, Frame, Function as AcornFunction, serializeManagedFunction, scopeOfFrameState } from "./interpreter.js";
 import { getCurrentASTRegistry, inferFunctionNames } from "lively.context";
 import { custom, query, escodegen, parseFunction, parseMethod, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
 import { addRecorderBindings, callAtNativeBoundary, isRecorderName } from './stackReification.js';
@@ -33,6 +33,35 @@ export function freeVariableNames(ast) {
 }
 const lexicalBindings = debuggerState.lexicalBindings ||= new WeakMap();
 const capturedScopes = debuggerState.capturedScopes ||= new WeakMap();
+
+const suspendedComputations = debuggerState.suspendedComputations ||= new WeakSet();
+
+/**
+ * A new captured computation: a token that the continuations of one computation and the closures that its rewritten
+ * and interpreted code creates share. The computation is suspended while a debugger holds one of its continuations
+ * (see suspendComputation): only then do snapshots save the closures that it created.
+ */
+export function newComputation() { return {}; }
+
+/** The computation that instrumented code runs in (see newComputation), or undefined. */
+export function currentComputation() { return debuggerState.computation; }
+
+/** Run `body` in `computation`. */
+export function withComputation(computation, body) {
+  const previous = debuggerState.computation;
+  debuggerState.computation = computation;
+  try { return body(); } finally { debuggerState.computation = previous; }
+}
+
+/** Mark `computation` suspended, as while a debugger holds one of its continuations, or (`suspended` false) settled. */
+export function suspendComputation(computation, suspended = true) {
+  if (!computation) return;
+  if (suspended) suspendedComputations.add(computation);
+  else suspendedComputations.delete(computation);
+}
+
+/** Whether a debugger holds a continuation of `computation` (see suspendComputation). */
+export function isSuspendedComputation(computation) { return !!computation && suspendedComputations.has(computation); }
 
 export function withDebugModule(module, invoke) {
   const previous = debuggerState.executingDebugModule;
@@ -613,14 +642,18 @@ export function adoptConstructor(func, wrapper) {
 /**
  * Record on the closure `f` of the function `ast` of the registry `namespace`, which rewritten code created in
  * `parentFrameState`, its lexical captures, its source location in its module and how it is saved: as an
- * interpreted closure of its frame state, in every module, as the frames that hold it are saved. Returns the
- * module of an intercepted frame.
+ * interpreted closure of its frame state while the computation that created it is suspended or when its module
+ * retains runtime closures (see savesClosure in interpreter.js). Returns the module of an intercepted frame.
  */
 function registerFrameClosure(f, namespace, ast, parentFrameState, lexical) {
   if (lexical) defineLexicalCaptures(f, {this: 'this' in lexical, arguments: 'arguments' in lexical}, lexical.this, lexical.arguments);
   const module = findInFrameStates(parentFrameState, state => state[1]?.[Symbol.for('lively-debug-module')]) || debuggerState.executingDebugModule;
+  const computation = currentComputation() || newComputation();
   Object.defineProperty(f, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
-    return serializeManagedFunction(this, new AcornFunction(ast, Scope.recreateFromFrameState(parentFrameState), f), pool, snapshots, path);
+    if (!isSuspendedComputation(computation) && !module?.retainRuntimeClosures) return undefined;
+    const interpreted = new AcornFunction(ast, scopeOfFrameState(parentFrameState, pool), f);
+    interpreted.computation = computation;
+    return serializeManagedFunction(this, interpreted, pool, snapshots, path);
   }});
   if (!module) return;
   const original = frameFunction(parentFrameState)?.func || originalFunctions.get(getCurrentASTRegistry()[namespace]?.[ast._parentEntry]);
@@ -790,6 +823,8 @@ export class UnwindException {
 
     constructor(error, control = false) {
       this.error = error;
+      // The computation whose stack unwinds (see newComputation).
+      this.computation = currentComputation();
       if (control) controlSignals.add(error);
       if (error && (typeof error === 'object' || typeof error === 'function') && Object.isExtensible(error))
         Object.defineProperty(error, 'unwindException', {value: this, configurable: true, writable: true});

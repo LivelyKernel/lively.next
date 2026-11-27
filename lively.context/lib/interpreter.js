@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule } from './stackReification.js';
 
@@ -12,6 +12,32 @@ let Global = getGlobal();
 
 const serializedModuleSources = new WeakMap();
 const serializedArgumentLists = new WeakMap();
+const serializedNodes = new WeakMap();
+const savedFrameStateScopes = new WeakMap();
+
+/** The value that `pool` keeps for `key` in the per-pool cache `cache`, which `make` makes once. */
+function savedOnce(cache, pool, key, make) {
+  let saved = cache.get(pool);
+  if (!saved) cache.set(pool, saved = new WeakMap());
+  if (!saved.has(key)) saved.set(key, make());
+  return saved.get(key);
+}
+
+/**
+ * The scope of the frame state `frameState` (see Scope.recreateFromFrameState), one for each frame state in the pool
+ * `pool` of a save, so that the closures of one frame save its scopes once.
+ */
+export function scopeOfFrameState(frameState, pool) {
+  if (!pool) return Scope.recreateFromFrameState(frameState);
+  return savedOnce(savedFrameStateScopes, pool, frameState, () => {
+    const scope = new Scope(frameState === Global ? Global : frameState[1]);
+    if (frameState === Global) return scope;
+    scope.computationState = frameState[0];
+    if (frameState[3] !== undefined) scope.lexicalNodeIndex = frameState[3];
+    if (frameState[2]) scope.setParentScope(scopeOfFrameState(frameState[2], pool));
+    return scope;
+  });
+}
 
 /**
  * The saved form of the arguments `args` of a frame or of the lexical arguments of an arrow: one wrapper of their
@@ -74,7 +100,7 @@ const strictForwarder = globalThis.Function('call', "'use strict'; return functi
 export function RestoredFunction() {
   const fn = markInstrumented(strictForwarder((receiver, args) => Reflect.apply(fn.interpretedFunction.asFunction(), receiver, args)));
   Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
-    return serializeManagedFunction(this, this.interpretedFunction, pool, snapshots, path);
+    return savesClosure(this.interpretedFunction) ? serializeManagedFunction(this, this.interpretedFunction, pool, snapshots, path) : undefined;
   }});
   fn.__after_deserialize__ = function() {
     if (!fn.interpretedFunction.node) { fn.interpretedFunction._restoredFunction = fn; return; }
@@ -110,6 +136,17 @@ function unsavedClassOf(interpreted, serializer) {
       }
     }
   }
+}
+
+/**
+ * Whether a snapshot saves the closure that runs the interpreted function `interpreted`: one that debugged code
+ * created while the computation that created it is suspended (see newComputation in exception.js) or when its
+ * module retains runtime closures, and one that no computation created, such as a retained runtime closure that a
+ * snapshot restored.
+ */
+export function savesClosure(interpreted) {
+  const {computation} = interpreted;
+  return computation === undefined || isSuspendedComputation(computation) || !!interpreted.lexicalScope?.debugModule()?.retainRuntimeClosures;
 }
 
 const unsavedClassWarnings = new Set();
@@ -1757,9 +1794,13 @@ for (const method of ['next', 'throw', 'return']) markInstrumented(ManagedGenera
 
 export class Function {
 
-  get __dont_serialize__() { return ['_cachedFunction', 'originalFunction', 'capturedFrameState', '_restoredFunction', 'runtimeObjectMeta', 'lexicalArguments', 'lexicalThis', 'lexicalNewTarget']; }
+  get __dont_serialize__() { return ['node', '_cachedFunction', 'originalFunction', 'capturedFrameState', '_restoredFunction', 'runtimeObjectMeta', 'lexicalArguments', 'lexicalThis', 'lexicalNewTarget']; }
 
   __after_deserialize__() {
+    if (this.serializedNode) {
+      this.node = this.serializedNode.node;
+      delete this.serializedNode;
+    }
     restoreNodePrototypes(this.node);
     if (this.serializedLexicalArguments) {
       this.lexicalArguments = this.serializedLexicalArguments.values;
@@ -1776,6 +1817,11 @@ export class Function {
   }
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
+    // The functions of one syntax tree save it once. A saved function keeps no source that its node holds (see
+    // getSource), nor the code of the rewritten function that it was created from.
+    addFn('serializedNode', savedOnce(serializedNodes, pool, this.node, () => ({node: this.node})));
+    if (this.node.source !== undefined || this.originalFunction && Object.prototype.hasOwnProperty.call(this.originalFunction, '_cachedAst'))
+      delete snapshot.props.source;
     if (this.lexicalArguments !== undefined && lexicalCaptures(this.node).arguments) {
       const args = this.lexicalArguments;
       addFn(isArgumentList(args) ? 'serializedLexicalArguments' : 'lexicalArguments', isArgumentList(args) ? savedArguments(pool, args) : args);
@@ -1788,7 +1834,7 @@ export class Function {
       addFn('runtimeObjectMeta', meta);
       addFn('serializedModuleSource', sources.get(moduleSource));
     }
-    if (this.capturedFrameState) addFn('lexicalScope', Scope.recreateFromFrameState(this.capturedFrameState));
+    if (this.capturedFrameState) addFn('lexicalScope', scopeOfFrameState(this.capturedFrameState, pool));
     if (lexicalCaptures(this.node).this)
       addFn('lexicalThis', typeof this.lexicalThis === 'function' && this.lexicalThis.hasOwnProperty(Symbol.for('lively-instance-superclass'))
         ? pool.expressionSerializer.getExpressionForFunction(this.lexicalThis) : this.lexicalThis);
@@ -1798,6 +1844,8 @@ export class Function {
 
   constructor(node, scope, optFunc) {
     this.originalFunction = optFunc;
+    // The computation that creates the function (see savesClosure).
+    this.computation = currentComputation();
     const parent = !optFunc && node._parentEntry != null && originalFunctions.get(__getClosure(node.sourceFile || '[runtime]', node._parentEntry));
     const meta = parent && parent[Symbol.for('lively-object-meta')];
     this.runtimeObjectMeta = optFunc && optFunc[Symbol.for('lively-object-meta')] || meta && {...meta, start: meta.start + node.start, end: meta.start + node.end};
@@ -1879,7 +1927,7 @@ export class Function {
       length: {value: length < 0 ? params.length : length, configurable: true}
     });
     Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
-      return serializeManagedFunction(fn, self, pool, snapshots, path);
+      return savesClosure(self) ? serializeManagedFunction(fn, self, pool, snapshots, path) : undefined;
     }});
     if (fn.methodName && fn.declaredClass)
       fn.displayName = fn.declaredClass + '$' + fn.methodName;

@@ -2,7 +2,7 @@
 import { Path, arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope } from "./interpreter.js";
-import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 import { runsNatively, inferFunctionNames } from "./rewriter.js";
 
@@ -354,12 +354,12 @@ export function callAtNativeBoundary(invoke, async = false, conversion = false, 
   if (instrumentedCodeRuns() && !conversion && !(async && direct)) return invoke();
   // A conversion and a call by native iteration or parameter initialization cannot wait for the debugger: they run past their stops.
   const runtime = conversion || nativeCallerCannotWait() ? null : undefined;
-  return withNativeCaller(null, () => {
+  return withComputation(newComputation(), () => withNativeCaller(null, () => {
     if (async) return new Promise((resolve, reject) => {
       try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error, runtime)); } catch (error) { reject(error); } }
     });
     try { return invoke(); } catch (error) { return settleAtNativeBoundary(error, runtime); }
-  });
+  }));
 }
 
 /**
@@ -403,16 +403,16 @@ export function run(func, astRegistry, args, optMapping) {
       func = stackCaptureMode(func, optMapping, astRegistry);
   enableDebugSupport(astRegistry);
   try {
-      // run captures the computation it starts, also when intercepted code calls it.
-      return { isContinuation: false, returnValue: withNativeCaller(null, () => func.apply(optMapping && optMapping.this, args || [])) };
+      // run captures the computation it starts, also when intercepted code calls it, and returns it suspended.
+      return { isContinuation: false, returnValue: withComputation(newComputation(), () => withNativeCaller(null, () => func.apply(optMapping && optMapping.this, args || []))) };
   } catch (e) {
       // e will not be an UnwindException in rewritten system (gets unwrapped)
       if (!e?.isUnwindException && !e?.unwindException) throw e;
       e = e.isUnwindException ? e : e.unwindException;
       const continuation = Continuation.fromUnwindException(e);
-      if (continuation.reason !== 'await') return continuation;
+      if (continuation.reason !== 'await') return continuation.suspend();
       return continuation.resume().then(result => result && result.isContinuation
-          ? result : {isContinuation: false, returnValue: result});
+          ? result.suspend() : {isContinuation: false, returnValue: result});
   } finally {
       disableDebugSupport(astRegistry);
   }
@@ -879,15 +879,29 @@ export class Continuation {
       else addFn('error', this.error);
   }
 
+  /** A restored continuation is suspended: the debugger that restores it holds it. */
+  __after_deserialize__() { this.suspend(); }
+
   get isContinuation() { return true }
 
-  constructor(frame) {
+  /** `computation` is the captured computation that the continuation continues (see newComputation). */
+  constructor(frame, computation = currentComputation()) {
       this.currentFrame = frame; // the frame in which the the unwind was triggered
+      this.computation = computation;
   }
 
   copy() {
-      return new this.constructor(this.currentFrame.copy());
+      return new this.constructor(this.currentFrame.copy(), this.computation);
   }
+
+  /** Mark the computation suspended in a debugger that holds the continuation, and return the continuation. */
+  suspend() {
+      suspendComputation(this.computation ||= newComputation());
+      return this;
+  }
+
+  /** Settle the computation of the continuation, as when its debugger closes and abandons it: no debugger holds it. */
+  settle() { suspendComputation(this.computation, false); }
 
   frames() {
       var frame = this.currentFrame, result = [];
@@ -1146,7 +1160,7 @@ export class Continuation {
       if (!e.isUnwindException) console.error("No unwind exception?");
       e.recreateFrames();
       var frame = Interpreter.stripInterpreterFrames(e.top),
-          continuation = new this(frame);
+          continuation = new this(frame, e.computation || currentComputation() || newComputation());
       continuation.error = e.error;
       e.release();
       const control = isControlSignal(e.error);
@@ -1157,4 +1171,20 @@ export class Continuation {
       return continuation;
   }
 
+}
+
+/** `result` of an action of a continuation of `computation`; a completion settles the computation. */
+function settleOnCompletion(computation, result) {
+  if (result instanceof Promise) return result.then(value => settleOnCompletion(computation, value));
+  if (!result?.isContinuation) suspendComputation(computation, false);
+  return result;
+}
+
+// The actions of a continuation run in its computation, which settles when an action completes it.
+for (const action of ['resume', 'stepOver', 'stepInto', 'stepOut', 'runToLine', 'returnFrom', 'restartFrame', 'applySavedMethod']) {
+  const perform = Continuation.prototype[action];
+  Continuation.prototype[action] = function (...args) {
+      const {computation} = this;
+      return settleOnCompletion(computation, withComputation(computation, () => perform.apply(this, args)));
+  };
 }

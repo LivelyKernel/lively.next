@@ -275,10 +275,15 @@ describe('module debugger interception', function () {
 
   // The module recorder does not hold the class P, which make defines on each call.
   it('leaves closures of a class defined in a function out of snapshots and refuses to save a debugger stopped in it', async () => {
-    const {make} = await load('export function make(k, pause) { class P { m() { if (pause) debugger; return () => k; } } return new P(); }');
-    const restored = deserialize(serialize({closures: [make(1).m(), make(2).m()], value: 3}));
+    const {make, hold} = await load('export function make(k, pause) { class P { m() { if (pause) debugger; return () => k; } } return new P(); }' +
+      ' export function hold(k) { const closures = [make(k).m(), make(k + 1).m()]; debugger; return closures.map(f => f()); }');
+    const held = hold(1);
+    await ticks(() => stops.length);
+    const closures = stops[0].continuation.currentFrame.lookup('closures');
+    const restored = deserialize(serialize({closures, value: 3}));
     const unsaved = warnings.filter(([message]) => /closures of the class P in .* are not saved/.test(message));
     expect([restored.closures, restored.value, unsaved.length]).deep.equals([[undefined, undefined], 3, 1]);
+    expect([await proceed(), await held]).deep.equals([[1, 2], [1, 2]]);
     const pending = make(4, true).m(), stopped = stops[0].continuation;
     expect(() => serialize({stopped})).throws(/declaring class P has no stable module reference/);
     expect([(await proceed())(), (await pending)()]).deep.equals([4, 4]);
@@ -822,16 +827,24 @@ describe('module debugger interception', function () {
         expect([state.callback(), state.receiver.deref(), state.argument.deref()]).deep.equals([3, undefined, undefined]);
       }, {retain: true}],
     // A function with a for…of loop and without a debugger statement of its own runs natively in an intercepted module.
-    ['saves the closures that debugged code creates and requires runtime-closure retention for those of native code',
-      'export function make(token) { return () => token; } export function makeNatively(token) { for (const _ of []); return () => token; }' + stop,
-      ({make, makeNatively}) => {
-        const mod = module(S, id), saves = callback => typeof callback[Symbol.for('lively-serialize-closure')];
+    ['saves the closures that debugged code creates while a debugger holds their computation and requires runtime-closure retention otherwise',
+      'export function make(token) { return () => token; } export function makeNatively(token) { for (const _ of []); return () => token; }' +
+      ' export function hold(token) { const f = make(token); debugger; return f(); }' + stop,
+      async ({make, makeNatively, hold}) => {
+        const mod = module(S, id);
         delete mod._retainRuntimeClosures;
         const debugged = make({token: 'debugged'}), native = makeNatively({token: 'native'});
-        expect([mod.debuggingEnabled, mod.retainRuntimeClosures, saves(debugged), saves(native), debugged().token, native().token])
-          .deep.equals([true, false, 'function', 'undefined', 'debugged', 'native']);
         const restored = deserialize(serialize({debugged, native}));
-        expect([restored.debugged().token, restored.native]).deep.equals(['debugged', undefined]);
+        expect([mod.debuggingEnabled, mod.retainRuntimeClosures, debugged().token, native().token, restored.debugged, restored.native])
+          .deep.equals([true, false, 'debugged', 'native', undefined, undefined]);
+        const pending = hold({token: 'held'});
+        await ticks(() => stops.length);
+        const held = stops[0].continuation.currentFrame.lookup('f');
+        expect(deserialize(serialize({held})).held().token, 'a closure of the suspended computation').equals('held');
+        expect((await proceed()).token).equals('held');
+        expect([(await pending).token, deserialize(serialize({held})).held]).deep.equals(['held', undefined]);
+        mod.retainRuntimeClosures = true;
+        expect(deserialize(serialize({held})).held().token, 'a closure of a module that retains runtime closures').equals('held');
       }],
     ...[['string', '"plain failure"'], ['number', '23'], ['null', 'null'], ['undefined', 'undefined'],
       ['object', '{reason: "ordinary", message: "plain failure"}'],

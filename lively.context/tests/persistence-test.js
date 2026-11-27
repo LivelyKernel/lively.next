@@ -306,6 +306,40 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('saves the closures that intercepted code creates only while a debugger holds the computation that created them', async () => {
+    const rows = 'export function makeRows(n) { const rows = []; for (let i = 0; i < n; i++) rows.push({label: "row " + i, onSelect: () => "selected " + i});' +
+      ' return rows; }\n';
+    const plain = resource('local://closure-persistence/plain-rows.js'), intercepted = resource('local://closure-persistence/intercepted-rows.js');
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    try {
+      await plain.write(rows);
+      await intercepted.write(rows + 'export function select() { const add = k => k + 1, picked = makeRows(2); debugger; return [add(1), picked[1].onSelect()]; }\n');
+      const saved = [];
+      for (const file of [plain, intercepted]) {
+        const {makeRows} = await System.import(file.url), json = JSON.stringify(serialize({rows: makeRows(1000)}));
+        saved.push([json.length, typeof deserialize(JSON.parse(json)).rows[999].onSelect]);
+      }
+      expect([System.get('@lively-env').moduleEnv(intercepted.url).debuggingEnabled, saved[1][0] - saved[0][0], saved[1][1]],
+        'without a suspended computation a snapshot leaves the closures out, as natively').deep.equals([true, 0, 'undefined']);
+      const {select} = await System.import(intercepted.url), results = [];
+      for (const close of ['onComplete', 'onCancel']) {
+        const pending = select(), {continuation, callbacks} = stops.shift(), add = continuation.currentFrame.lookup('add');
+        const restored = roundTrip({continuation, add});
+        results.push(restored.add(2), restored.continuation.resume());
+        if (close === 'onComplete') callbacks.onComplete(await continuation.resume()); else callbacks.onCancel();
+        results.push(await pending, roundTrip({add}).add);
+      }
+      expect(results, 'the closures that the suspended computation created before its stop').deep.equals([3, [2, 'selected 1'], [2, 'selected 1'],
+        undefined, 3, [2, 'selected 1'], undefined, undefined]);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      for (const file of [plain, intercepted]) { await System.get('@lively-env').moduleEnv(file.url).unload(); await file.remove(); }
+    }
+  });
+
   it('saves a pending await as a checkpoint and accepts its result without issuing the operation twice', () => {
     const receiver = {calls: 0, later () { this.calls++; return new Promise(() => {}); }};
     const stopped = run(fn('async function task() { debugger; let value = await this.later(); return value + this.calls; }'), null, [],

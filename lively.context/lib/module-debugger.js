@@ -1,6 +1,6 @@
 import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, isImplicitConversion, writtenToString, adoptConstructor } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, isImplicitConversion, writtenToString, adoptConstructor, withComputation, newComputation } from './exception.js';
 
 const constructorKey = Symbol.for('lively-debug-constructor'), superclassKey = Symbol.for('lively-instance-superclass'),
   initializerKey = Symbol.for('lively-instance-initialize');
@@ -40,8 +40,10 @@ export function installModuleDebugger (System, { open } = {}) {
       if (result.reason === 'exception' && (!(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?._debuggingEnabled))) throw result.exception;
       let complete;
       const promise = new Promise(resolve => { complete = resolve; });
-      Promise.resolve(runtime.open(result, { onComplete: complete, onCancel: () => complete(undefined) }))
-        .catch(error => { complete(undefined); console.error('Could not open Lively debugger', error); });
+      // The debugger holds the computation until it completes or the debugger abandons it.
+      const settle = value => { result.settle(); complete(value); };
+      Promise.resolve(runtime.open(result.suspend(), { onComplete: settle, onCancel: () => settle(undefined) }))
+        .catch(error => { settle(undefined); console.error('Could not open Lively debugger', error); });
       return promise;
     },
     capture (error) {
@@ -118,7 +120,7 @@ export function installModuleDebugger (System, { open } = {}) {
           enableDebugSupport();
           try { return invoke(); } finally { disableDebugSupport(); }
         });
-        return withNativeCaller(null, () => {
+        return withComputation(newComputation(), () => withNativeCaller(null, () => {
           // An async call owns its suspension. Never unwind its synchronous caller.
           if (async) return new Promise((resolve, reject) => {
             enableDebugSupport();
@@ -131,7 +133,7 @@ export function installModuleDebugger (System, { open } = {}) {
           try { return invoke(); }
           catch (error) { return runtime.capture(error); }
           finally { disableDebugSupport(); }
-        });
+        }));
       };
       const proxy = adoptConstructor(func, markInstrumented(new Proxy(func, {
         get (target, key, receiver) {

@@ -396,8 +396,7 @@ export class LivelyDebuggerModel extends ViewModel {
   async showResult (label, result) {
     if (this.closedWhileRunning) {
       // The debugger closed while the computation ran: it delivers a completion and cancels a new stop.
-      if (result?.isContinuation) this.onCancel?.();
-      else this.onComplete?.(result);
+      if (result?.isContinuation) { result.settle?.(); this.onCancel?.(); } else this.onComplete?.(result);
       this.continuation = null;
       return result;
     }
@@ -435,7 +434,7 @@ export class LivelyDebuggerModel extends ViewModel {
     this.sourceBuffers.clear();
     // A running computation still delivers its completion; a new stop or a failure cancels it.
     if (this.isRunning) this.closedWhileRunning = true;
-    else if (this.continuation) this.onCancel?.();
+    else if (this.continuation) { this.continuation.settle?.(); this.onCancel?.(); }
     this.continuation = null;
   }
 
