@@ -346,6 +346,23 @@ const scenarios = [
     ' log.push("catch"); } return log;', 'resume', {is: ['finally', 'catch']}],
   ['keeps an uncaught exception at its throw without running the finally block', {log: []},
     'debugger; try { null.missing; } finally { log.push("finally"); } return log;', 'resume', {exception: TypeError, env: {log: []}}],
+  // A stop in a finally block of rewritten code, or in a function that it calls, while the try statement completes.
+  ['returns the value that a try statement returns after a stop in its finally block', {log: []},
+    'const f = x => { try { return x * 2; } finally { debugger; log.push("f"); } }; return [f(1), f(2)];',
+    'resume', 'resume', {is: [2, 4], env: {log: ['f', 'f']}}],
+  ['returns the value that a try statement returns after a stop in a function that its finally block calls', {log: []},
+    'const cleanup = () => { debugger; log.push("cleanup"); }; const f = () => { try { return "value"; } finally { cleanup(); } };' +
+    ' return f();', 'stepOver', 'resume', {is: 'value', env: {log: ['cleanup']}}],
+  ['ends the loop at a break of a try statement after a stop in its finally block', {log: []},
+    'for (let i = 0; i < 3; i++) { try { if (i === 1) break; log.push("t" + i); } finally { if (i === 1) debugger; log.push("f" + i); } }' +
+    ' return log.length;', 'resume', {is: 3, env: {log: ['t0', 'f0', 'f1']}}],
+  ['continues the loop at a labeled continue of a try statement after a stop in its finally block', {log: []},
+    'outer: for (let i = 0; i < 2; i++) { for (let j = 0; j < 2; j++) { try { if (j === 0) continue outer; } finally { if (i === 1) debugger;' +
+    ' log.push(i + ":" + j); } } } return log;', 'resume', {is: ['0:0', '1:0']}],
+  ['throws the exception of a try statement after a stop in its finally block, also one of its catch clause', {},
+    'const f = handled => { try { throw new Error("x"); } catch (error) { if (!handled) throw new Error("caught " + error.message); }' +
+    ' finally { debugger; } return "handled"; }; const g = () => { try { return f(false); } catch (error) { return error.message; } };' +
+    ' return [g(), f(true)];', 'resume', 'resume', {is: ['caught x', 'handled']}],
   ['delivers the exception of a resumed callee to the catch clause of its caller', {},
     'const log = []; function child() { debugger; throw new Error("x"); } try { child(); } catch (error) {' +
     ' log.push("caught " + error.message); } return log;', {fn: 'child'}, 'resume', {is: ['caught x']}],

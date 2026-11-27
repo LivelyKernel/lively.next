@@ -181,10 +181,23 @@ function debuggerThrow() {
     "}\n";
 }
 
+// The completion that a finally block delays, which the computed values of the frame hold while the block runs.
+const completionRecord = "_['__finally___/[0-9]+/__']";
+
 function finallyWrapper(stmts) {
   return 'if (!debugging) {\n' +
-    stmts +
+    completionRecord + ' = ' + completionRecord + ' || {};\n' +
+    '{\n' + stmts + '}\n' +
+    'delete ' + completionRecord + ';\n' +
     '}\n';
+}
+
+function exceptionRecord() {
+  // the completion of an exception that leaves the try block or the catch clause
+  return "__lvCompletion(_, ['__finally___/[0-9]+/__'], {\n" +
+    'hasError: true,\n' +
+    'error: e && e.isUnwindException ? e.error : e\n' +
+    '});\n';
 }
 
 describe('rewriting', function() {
@@ -599,9 +612,11 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, {},
           'try {\n' +
+          'delete ' + completionRecord + ';\n' +
           debuggerThrow() +
           '} catch (e) {\n' +
           catchIntro(1,'e', false) +
+          exceptionRecord() +
           'throw e;\n' +
           '} finally {\n' +
           finallyWrapper('1;\n') +
@@ -618,11 +633,18 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { },
           'try {\n' +
+          'delete ' + completionRecord + ';\n' +
+          'try {\n' +
           debuggerThrow() +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
           '1;\n' +
           catchOutro(1) +
+          '}\n' +
+          '} catch (e) {\n' +
+          catchIntro(1, 'e', false) +
+          exceptionRecord() +
+          'throw e;\n' +
           '} finally {\n' +
           finallyWrapper('2;\n') +
           '}\n', undefined, true

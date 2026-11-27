@@ -355,6 +355,16 @@ export function __forInNext(iteration) {
 }
 
 /**
+ * Record `completion` (`{returning}`, `{breaking}`, `{continuing}` or `{hasError, error}`) with `value` in the computed
+ * values `computed` of a rewritten frame as the completion that the finally blocks of the try statements of `keys` delay
+ * (see visitTryStatement in rewriter.js), and answer `value`.
+ */
+export function __lvCompletion(computed, keys, completion, value) {
+  for (const key of keys) computed[key] = {...completion, value};
+  return value;
+}
+
+/**
  * Settle an error that a catch clause takes: drop the block scopes captured for it and close the
  * iterators that its unwind left open. Control signals pass through catch clauses and keep both.
  */
@@ -370,7 +380,7 @@ export function __closeIteratorsAfterCatch(error) {
   delete error.iteratorsToClose;
 }
 
-Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializationTarget, __cloneLexicalScope, __captureLexicalScope, __scopeForUnwind, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch });
+Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializationTarget, __cloneLexicalScope, __captureLexicalScope, __scopeForUnwind, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, __lvCompletion });
 
 // Native boundaries: an instrumented function that native, uninstrumented code calls inside a
 // captured computation is the boundary of that computation. Instrumented calls record the

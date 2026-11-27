@@ -899,9 +899,9 @@ export class Interpreter {
   }
 
   visitTryStatement(node, state) {
-    const frame = state.currentFrame, key = '__finally_' + node.astIndex;
-    let completion = frame.alreadyComputed[key];
-    const pc = frame.getPC();
+    const frame = state.currentFrame, key = '__finally_' + node.astIndex, pc = frame.getPC();
+    // The completion that the finally block delays holds while the frame resumes in the finally block.
+    let completion = pc && node.finalizer && node.finalizer.start <= pc.start && pc.end <= node.finalizer.end ? frame.alreadyComputed[key] : undefined;
     const inHandler = pc && node.handler && node.handler.start <= pc.start && pc.end <= node.handler.end;
     if (!completion) {
       // The handler and the finalizer of a thrown exception run in the scope of the try statement.

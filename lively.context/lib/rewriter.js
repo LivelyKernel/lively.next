@@ -37,6 +37,54 @@ export {
 
 const runtimeRootKey = Symbol('runtime AST root');
 const functionExpressionTypes = ['FunctionExpression', 'ArrowFunctionExpression'];
+const loopStatementTypes = ['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement'];
+
+/**
+ * What a return, break or continue in `node` targets or leaves on its way (see completedTryStatements): a function, a
+ * loop, a switch, a labeled statement, or nothing.
+ */
+function jumpTarget(node) {
+  if (node.type.includes('Function')) return 'function';
+  if (loopStatementTypes.includes(node.type)) return {loop: true};
+  if (node.type === 'SwitchStatement') return {switch: true};
+  if (node.type === 'LabeledStatement') return {label: node.label.name};
+}
+
+/** Run `body` while `target` (see jumpTarget) is the innermost jump target of `rewriter`; a function starts with none. */
+function withJumpTarget(rewriter, target, body) {
+  const outer = rewriter.jumpTargets || [];
+  if (target) rewriter.jumpTargets = target === 'function' ? [] : [...outer, target];
+  try { return body(); } finally { rewriter.jumpTargets = outer; }
+}
+
+/**
+ * The keys of the completion records of the try statements whose finally blocks a return, or a break or continue
+ * (`kind`) to `label`, passes before it reaches its target (see visitTryStatement of RewriteVisitor).
+ */
+function completedTryStatements(rewriter, kind, label) {
+  const keys = [], targets = rewriter.jumpTargets || [];
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const target = targets[i];
+    if (kind !== 'return' && (label ? target.label === label : target.loop || kind === 'break' && target.switch)) break;
+    if (target.finally) keys.push(target.finally);
+  }
+  return keys;
+}
+
+/** The call that records `completion` (source) with `value` for the finally blocks of `keys` (see __lvCompletion). */
+function completionRecord(keys, completion, value) {
+  const call = parse('__lvCompletion(_, ' + JSON.stringify(keys) + ', ' + completion + ')').body[0].expression;
+  if (value) call.arguments.push(value);
+  return call;
+}
+
+/** The break or continue (`kind`) `jump` to `label`, after it records its completion for the finally blocks it passes. */
+function recordedJump(rewriter, jump, kind, label) {
+  const keys = completedTryStatements(rewriter, kind, label);
+  if (!keys.length) return jump;
+  const completion = '({' + (kind === 'break' ? 'breaking' : 'continuing') + ': ' + (label ? JSON.stringify(label) : 'true') + '})';
+  return {type: 'BlockStatement', body: [{type: 'ExpressionStatement', expression: completionRecord(keys, completion)}, jump]};
+}
 const iteratorFrameVisitor = {ForOfStatement(_node, state) { state.found = true; }};
 const iteratorFrameWalker = walk.make({Function() {}}, custom.visitors.stopAtFunctions);
 
@@ -847,7 +895,7 @@ export class Rewriter {
       var args = this.registerVars(node.params), // arguments
           rewriteVisitor = this.createVisitor(originalRegistryIndex),
           decls = this.registerDeclarations(node.body, rewriteVisitor, node), // locals
-          rewritten = rewriteVisitor.accept(node.body, this);
+          rewritten = withJumpTarget(this, 'function', () => rewriteVisitor.accept(node.body, this));
       this.exitScope();
       var wrapped = this.wrapClosure({
           start: node.start, end: node.end, type: 'FunctionExpression',
@@ -980,7 +1028,7 @@ export class RecordingRewriter extends Rewriter {
       var args = this.registerVars(node.params), // arguments
           rewriteVisitor = this.createVisitor(originalRegistryIndex),
           decls = this.registerDeclarations(node.body, rewriteVisitor), // locals
-          rewritten = rewriteVisitor.accept(node.body, this);
+          rewritten = withJumpTarget(this, 'function', () => rewriteVisitor.accept(node.body, this));
       this.exitScope();
       var wrapped = this.wrapClosure({
           start: node.start, end: node.end, type: 'FunctionExpression',
@@ -1740,8 +1788,10 @@ export class RewriteVisitor extends BaseVisitor {
 
   /** Rewrite `node`; a function expression stays an expression wherever it occurs. */
   accept(node, rewriter) {
-      const result = super.accept(node, rewriter);
-      return result.type === 'ExpressionStatement' && functionExpressionTypes.includes(node.type) ? result.expression : result;
+      return withJumpTarget(rewriter, jumpTarget(node), () => {
+          const result = super.accept(node, rewriter);
+          return result.type === 'ExpressionStatement' && functionExpressionTypes.includes(node.type) ? result.expression : result;
+      });
   }
 
   visitSpreadElement(n, rewriter) {
@@ -1927,6 +1977,8 @@ export class RewriteVisitor extends BaseVisitor {
           this.accept(n.argument, rewriter) : null;
       if (arg && arg.type == 'ExpressionStatement')
           arg = arg.expression; // unwrap
+      const keys = completedTryStatements(rewriter, 'return');
+      if (keys.length) arg = completionRecord(keys, '({returning: true})', arg);
       return {
           start: n.start, end: n.end, type: 'ReturnStatement',
           argument: arg, astIndex: n.astIndex
@@ -2120,20 +2172,20 @@ export class RewriteVisitor extends BaseVisitor {
 
   visitBreakStatement(n, rewriter) {
       // label is a node of type Identifier
-      return {
+      return recordedJump(rewriter, {
           start: n.start, end: n.end, type: 'BreakStatement',
           label: n.label,
           astIndex: n.astIndex
-      };
+      }, 'break', n.label?.name);
   }
 
   visitContinueStatement(n, rewriter) {
       // label is a node of type Identifier
-      return {
+      return recordedJump(rewriter, {
           start: n.start, end: n.end, type: 'ContinueStatement',
           label: n.label,
           astIndex: n.astIndex
-      };
+      }, 'continue', n.label?.name);
   }
 
   visitDebuggerStatement(n, rewriter) {
@@ -2704,7 +2756,21 @@ export class RewriteVisitor extends BaseVisitor {
       // block is a node of type BlockStatement
       // handler is a node of type CatchClause or null
       // finalizer is a node of type BlockStatement null
-      var block = this.accept(n.block, rewriter),
+      // While a finally block runs, the computed values of the frame hold the completion that it delays, which a return,
+      // break or continue (see completedTryStatements) or the exception records, as the interpreter records it: a stop
+      // in the finally block, or in a function that it calls, resumes the frame with that completion.
+      const key = n.finalizer && '__finally_' + n.astIndex, pending = key && {finally: key};
+      const rethrow = () => [...(key ? [rewriter.newNode('ExpressionStatement', {expression: completionRecord([key], '({hasError: true, error: e && e.isUnwindException ? e.error : e})')})] : []),
+          rewriter.newNode('ThrowStatement', {argument: rewriter.newNode('Identifier', {name: 'e'})})];
+      const rethrowingHandler = () => {
+          const handler = this.accept(rewriter.newNode('CatchClause', {
+              param: rewriter.newNode('Identifier', { name: 'e' }),
+              body: rewriter.newNode('BlockStatement', { body: [] })
+          }), rewriter);
+          handler.body.body.push(...rethrow());
+          return handler;
+      };
+      var block = withJumpTarget(rewriter, pending, () => this.accept(n.block, rewriter)),
           handler = n.handler,
           finalizer = n.finalizer,
           guardedHandlers;
@@ -2714,23 +2780,28 @@ export class RewriteVisitor extends BaseVisitor {
               return this.accept(node, rewriter);
           }, this);
       }
-      if (!handler)
-          handler = rewriter.newNode('CatchClause', {
-              param: rewriter.newNode('Identifier', { name: 'e' }),
-              body: rewriter.newNode('BlockStatement', { body: [] })
-          });
-      handler = this.accept(handler, rewriter);
-      if (n.handler) handler.body.body.unshift(...parse('__closeIteratorsAfterCatch(' + handler.param.name + ');').body);
-      if (!n.handler) handler.body.body.push(rewriter.newNode('ThrowStatement', {argument: rewriter.newNode('Identifier', {name: 'e'})}));
+      if (handler) {
+          handler = withJumpTarget(rewriter, pending, () => this.accept(handler, rewriter));
+          handler.body.body.unshift(...parse('__closeIteratorsAfterCatch(' + handler.param.name + ');').body);
+      } else handler = rethrowingHandler();
 
       if (finalizer) {
+          // A try statement around this one records the exception that leaves its catch clause.
+          if (n.handler) {
+              block = rewriter.newNode('BlockStatement', {body: [{type: 'TryStatement', block, handler, guardedHandlers, finalizer: null}]});
+              handler = rethrowingHandler();
+              guardedHandlers = undefined;
+          }
+          const record = '_[' + JSON.stringify(key) + ']';
+          block.body.unshift(...parse('delete ' + record + ';').body);
           finalizer = rewriter.newNode('BlockStatement', { body: [
               rewriter.newNode('IfStatement', {
                   test: rewriter.newNode('UnaryExpression', {
                       operator: '!', prefix: true,
                       argument: rewriter.newNode('Identifier', { name: 'debugging' })
                   }),
-                  consequent: this.accept(finalizer, rewriter),
+                  consequent: rewriter.newNode('BlockStatement', {body: [...parse(record + ' = ' + record + ' || {};').body,
+                      this.accept(finalizer, rewriter), ...parse('delete ' + record + ';').body]}),
                   alternate: null
               })
           ]});
