@@ -83,6 +83,19 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restores the closures that the default values of parameters of rewritten frames create, with their names and receivers', () => {
+    for (const [source, args] of [['function task(a, g = () => a) { debugger; a = 2; return [a, g()]; }', [1]],
+      ['function task(a, inc = () => a++) { debugger; inc(); return a; }', [1]],
+      ['function task(a = 1, g = function () { return a + this.k; }) { debugger; a = 2; return [g.call({k: 1}), g.name]; }', []],
+      ['function task({cb = () => this.k} = {}, h = () => [cb(), arguments.length]) { debugger; return [h(), cb.name, h.name]; }', []],
+      ['function task(n, g = () => n) { if (n > 0) return task(n - 1, g); debugger; n = 5; return g(); }', [2]]]) {
+      const receiver = {k: 4};
+      let result = run(fn(source), null, args, {this: receiver});
+      for (let stops = 0; result?.isContinuation && stops < 5; stops++) result = roundTrip(result).resume();
+      expect(result, source).deep.equals(fn(source).apply(receiver, args));
+    }
+  });
+
   it('keeps the cooked and raw strings of template objects frozen when a continuation is saved', () => {
     const source = 'function task() { const seen = [], tag = (s, ...v) => { seen.push(s); debugger; return s.raw.join("|") + v.join(","); };' +
       ' const f = x => tag`a${x}\\nb`; return [f(1), f(2), Object.isFrozen(seen[0]), Object.isFrozen(seen[0].raw), seen[0][1]]; }';

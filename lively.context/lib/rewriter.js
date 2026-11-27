@@ -512,6 +512,15 @@ export class Rewriter {
       rewritten.body.splice(0, count);
       const directives = statements.slice(0, count).map(statement => this.newNode('ExpressionStatement', {directive: statement.directive,
           expression: this.newNode('Literal', {value: statement.directive})}));
+      // The body starts by registering the closures that the default values of its parameters created with its frame state.
+      const closures = hasSimpleParams(node) ? [] : this.parameterClosures(node);
+      if (closures.length) {
+          const captures = closures.map(closure => lexicalCaptures(closure.right)), lexical = [];
+          if (captures.some(capture => capture.this)) lexical.push('this: this');
+          if (captures.some(capture => capture.arguments)) lexical.push('arguments: typeof arguments === "undefined" ? undefined : arguments');
+          rewritten.body.unshift(...parse('__lvParameterClosures(__' + this.scopes.length + ', [' + closures.map(closure => closure.left.name).join(', ') +
+              ']' + (lexical.length ? ', {' + lexical.join(', ') + '}' : '') + ');').body);
+      }
       return this.newNode('BlockStatement', {body: [...directives, this.wrapSequence(rewritten, args, decls, node.registryId)]});
   }
 
@@ -646,14 +655,18 @@ export class Rewriter {
    * the function does not exist yet.
    */
   nativeParams(node) {
+      if (hasSimpleParams(node)) return structuredClone(node.params);
+      this.parameterClosures(node);
       const params = structuredClone(node.params);
-      if (hasSimpleParams(node)) return params;
       const type = node.type === 'ArrowFunctionExpression' ? node.type : 'FunctionExpression';
       const result = this.nativeCode({type, id: node.type === 'FunctionExpression' ? node.id : null, params, body: this.newNode('BlockStatement', {body: []})}).params;
       // A function, class, literal or name that initializes a parameter calls nothing and keeps the name it receives.
+      // A function of parameterClosures is recorded as such (`__lvParameterClosure(namespace, idx, f)`).
       const calls = value => !['FunctionExpression', 'ArrowFunctionExpression', 'ClassExpression', 'Literal', 'Identifier'].includes(value.type);
-      const initialize = value => calls(value) ? this.newNode('CallExpression', {callee: this.newNode('Identifier', {name: '__lvParameter'}),
-          arguments: [this.newNode('ArrowFunctionExpression', {params: [], body: value, expression: true})]}) : value;
+      const call = (name, args) => this.newNode('CallExpression', {callee: this.newNode('Identifier', {name}), arguments: args});
+      const initialize = value => value.registryId !== undefined
+          ? call('__lvParameterClosure', [this.newNode('Literal', {value: this.namespace}), this.newNode('Literal', {value: value.registryId}), value])
+          : calls(value) ? call('__lvParameter', [this.newNode('ArrowFunctionExpression', {params: [], body: value, expression: true})]) : value;
       for (const param of result) withMozillaAstDo(param, null, (next, child) => {
           if (functionExpressionTypes.includes(child.type)) return;
           if (child.type === 'AssignmentPattern') child.right = initialize(child.right);
@@ -661,6 +674,25 @@ export class Rewriter {
           next();
       });
       return result;
+  }
+
+  /**
+   * The default values of the parameters of the function `node` that are function expressions, as in `g = () => a`,
+   * registered as functions of `node`: such a closure is saved with the frame of `node` (see __lvParameterClosures
+   * in exception.js).
+   */
+  parameterClosures(node) {
+      const closures = [];
+      for (const param of node.params) withMozillaAstDo(param, null, (next, child) => {
+          if (functionExpressionTypes.includes(child.type)) return;
+          if (child.type === 'AssignmentPattern' && child.left.type === 'Identifier' && functionExpressionTypes.includes(child.right.type)) {
+              child.right.registryId ??= this.registerAST(child.right);
+              child.right._parentEntry = node.registryId;
+              closures.push(child);
+          }
+          next();
+      });
+      return closures;
   }
 
   /**

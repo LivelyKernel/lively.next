@@ -605,6 +605,33 @@ function registerFrameClosure(f, namespace, ast, parentFrameState, lexical) {
   return module;
 }
 
+const parameterClosures = new WeakMap();
+/**
+ * The closure `f` of the function at `idx` of the registry `namespace`, the default value of a parameter of
+ * rewritten code (see parameterClosures in rewriter.js): it runs natively and keeps the name that the default value
+ * gives it. The body of its function registers it (see __lvParameterClosures).
+ */
+export function __lvParameterClosure(namespace, idx, f) {
+  const ast = getCurrentASTRegistry()[namespace]?.[idx];
+  if (ast?.inferredName && !f.name) Object.defineProperty(f, 'name', {value: ast.inferredName, configurable: true});
+  if (ast) parameterClosures.set(f, {namespace, ast});
+  return f;
+}
+
+/**
+ * Register the closures among the parameter values `values` that the default values of the parameters created (see
+ * __lvParameterClosure) with `frameState`, the frame state of the body of their function, and its `lexical` receiver
+ * and arguments: they are saved as closures of that frame.
+ */
+export function __lvParameterClosures(frameState, values, lexical) {
+  for (const f of values) {
+    const closure = parameterClosures.get(f);
+    if (!closure) continue;
+    parameterClosures.delete(f);
+    registerFrameClosure(f, closure.namespace, closure.ast, frameState, lexical);
+  }
+}
+
 const nativeClosureKey = Symbol.for('lively-debug-native-closure');
 
 /** The function and the frame state of a closure that rewritten code created to run natively, or undefined. */
@@ -634,7 +661,7 @@ const nativeClosures = {
   construct(target, args, newTarget) { return withNativeCaller(target, () => Reflect.construct(target, args, newTarget)); }
 };
 
-Object.assign(Global, {__createClosure, __lvNativeClosure});
+Object.assign(Global, {__createClosure, __lvNativeClosure, __lvParameterClosure, __lvParameterClosures});
 
 // FIXME naming -- actually we return the ast node not a closure
 export function __getClosure(namespace, idx) {
