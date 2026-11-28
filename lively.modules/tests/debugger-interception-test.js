@@ -781,10 +781,13 @@ describe('module debugger interception', function () {
         expect([explicit.read(), stopped.resume()]).deep.equals([7, 12]);
       }],
     // A retained top-level arrow function of a module without interception uses an absent global and calls an undeclared
-    // function in a try statement; without the desktop reader, it runs with its recorded bindings and the globals.
+    // function in a try statement; without the desktop reader, it runs with its recorded bindings and the globals. The
+    // module also has a closure over a local variable, so the browser's loader, like Node's, compiles it with Babel,
+    // which records the closures of a module that retains them (see transpileModule of swc/transpiler-setup.js in
+    // lively.source-transform).
     ['runs a retained top-level closure that uses names that are no variables through runWithCapturedBindings',
       'export const probe = name => { try { return lvUndeclaredProbe(name); } catch (error) {' +
-      ' return [typeof lvAbsentProbe, error.name, name].join(); } };', async ({probe}) => {
+      ' return [typeof lvAbsentProbe, error.name, name].join(); } }; export function counter() { let n = 0; return () => ++n; }', async ({probe}) => {
         expect([module(S, id).debuggingEnabled, !!probe[Symbol.for('lively-debug-bindings')]]).deep.equals([false, true]);
         const result = await runWithCapturedBindings(probe, null, ['x']);
         expect([result.isContinuation, result.returnValue, probe('y')]).deep.equals([false, 'undefined,ReferenceError,x', 'undefined,ReferenceError,y']);
