@@ -746,10 +746,14 @@ export class Interpreter {
           this.breakOnResume = false;
           throw throwableBreak();
         }
-        // The call at the pc throws the exception of its callee.
+        // The call at the pc throws the exception of its callee, and the await or yield at the pc the rejection with
+        // which the frame resumes; a for…of loop throws it with its completion (see visitForOfStatement).
         if (Object.prototype.hasOwnProperty.call(frame, 'pendingThrow')) {
           pendingThrow = frame.pendingThrow;
           delete frame.pendingThrow;
+        } else if (Object.prototype.hasOwnProperty.call(frame, 'awaitRejection') && node.type !== 'ForOfStatement') {
+          pendingThrow = {error: frame.awaitRejection};
+          delete frame.awaitRejection;
         }
       }
       // A pending throw replaces the value that the node at the pc computed.
@@ -1260,7 +1264,9 @@ export class Interpreter {
       this.accept(node.right, state);
       iterator = __forOf(state.result, frame.alreadyComputed, node.astIndex, !!node.await);
     } else if (holdsPC(node.body)) iterator.entered = true;
-    frame.throwAwaitRejection(iterator.completion);
+    // A frame that resumes at the loop after an iterator request of the loop rejected throws the rejection here; one
+    // that resumes in the head pattern or the body throws a rejection at its await (see accept).
+    if (resumedAtLoop) frame.throwAwaitRejection(iterator.completion);
     const declaration = node.left.type === 'VariableDeclaration' ? node.left : null;
     const left = declaration ? declaration.declarations[0].id : node.left;
     const lexical = declaration && declaration.kind !== 'var';
@@ -1837,7 +1843,6 @@ export class Interpreter {
   }
 
   visitAwaitExpression(node, state) {
-    state.currentFrame.throwAwaitRejection();
     this.accept(node.argument, state);
     __awaitValue(state.result, node.astIndex);
   }
@@ -1845,7 +1850,6 @@ export class Interpreter {
   visitYieldExpression(node, state) {
     const frame = state.currentFrame, resumed = state.resumedIteration === node;
     delete state.resumedIteration;
-    frame.throwAwaitRejection();
     const request = frame.generatorRequest;
     delete frame.generatorRequest;
     if (node.delegate) return this.visitDelegatedYield(node, state, request, resumed);
@@ -2627,7 +2631,10 @@ export class Frame {
     return this.alreadyComputed = mapping;
   }
 
-  /** Throw the rejection with which an `await` of this frame resumes (or the error of `completion`). */
+  /**
+   * Throw the rejection with which an iterator request of a for…of loop of this frame resumes; a request that closes
+   * the iterator after an exception of the loop body throws that exception, the error of `completion`.
+   */
   throwAwaitRejection(completion) {
     if (!Object.prototype.hasOwnProperty.call(this, 'awaitRejection')) return;
     const error = this.awaitRejection;

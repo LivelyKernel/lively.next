@@ -167,6 +167,7 @@ export const known = {
   'patterns*/restPattern,spreadObject roundtrip rtStepOver': ACCESSOR_READS,
   'getters*/spreadAfterStop roundtrip rtStepOver': ACCESSOR_SAVE,
   'getters@toggled/forOfDestructureAfterAwait noStop': CAUGHT_OUTSIDE,
+  'rejections@toggled/saveAll,saveAllStopInC,saveAllStopInA,saveAllBusy,saveGroups noStop': CAUGHT_OUTSIDE,
   'innerloops*/walk,walkIndexed stops': NATIVE_CALLER,
   'loops,loops@interpreted/labelledContinue noStop': LABELLED_CONTINUE,
   'loops@interpreted/labelledIndexedContinue,labelledWhileContinue noStop': LABELLED_CONTINUE,

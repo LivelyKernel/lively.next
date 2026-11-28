@@ -72,7 +72,8 @@ const fixtures = {
     toggledDebug: ['proceed', 'stepOver'] },
   reservednames: { module: ['noStop', 'proceed', 'roundtrip', 'rtStepOver', 'rtTwice', 'roundtripSave'], interpreted: ['roundtrip'],
     toggledDebug: ['roundtrip'] },
-  patterncallbacks: { module: ['noStop', 'proceed', 'roundtrip', 'rtStepOver'], interpreted: ['roundtrip'], toggledDebug: ['roundtrip'] }
+  patterncallbacks: { module: ['noStop', 'proceed', 'roundtrip', 'rtStepOver'], interpreted: ['roundtrip'], toggledDebug: ['roundtrip'] },
+  rejections: { module: ['noStop', 'proceed', 'stepOver', 'roundtrip'], interpreted: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed', 'roundtrip'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));
