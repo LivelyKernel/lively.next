@@ -85,6 +85,7 @@ const fixtures = {
   returnedpromises: { module: ['noStop', 'proceed', 'stepOver', 'stepOut', 'roundtrip'], interpreted: ['noStop', 'proceed'],
     toggledDebug: ['proceed'] },
   retries: { module: ['noStop', 'openFails'], toggledDebug: ['proceed', 'stepOver', 'retryClose', 'openFails'] },
+  throwsites: { module: ['noStop', 'openFails'], toggledDebug: ['retryClose', 'openFails'] },
   collectionloops: { module: ['noStop', 'proceed', 'roundtrip', 'rtTwice', 'rtStepOver'], interpreted: ['noStop', 'roundtrip'] },
   readerbindings: { module: ['noStop'], interpreted: ['noStop'] }
 };

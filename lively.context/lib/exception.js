@@ -661,7 +661,16 @@ export function __lvPatternValue(value, shape, computed) {
 /** The value of a destructuring assignment of rewritten code, whose right side `value` __lvPatternValue returned: the value it wrapped. */
 export function __lvDestructured(value) { return value == null || value[destructured] === undefined ? value : value[destructured]; }
 
-Object.assign(Global, {__lvSpread, __lvCopy, __lvIterable, __lvPatternValue, __lvDestructured, __lvParameter});
+/**
+ * The `value` that an object pattern takes apart: null and undefined throw the TypeError of the engine, which names the
+ * source `text` of the value and the first property `key` of the pattern, if it has one.
+ */
+export function __lvDestructurable(value, text, key) {
+  if (value != null) return value;
+  throw new TypeError('Cannot destructure ' + (key === undefined ? '' : "property '" + key + "' of ") + "'" + text + "' as it is " + value + '.');
+}
+
+Object.assign(Global, {__lvSpread, __lvCopy, __lvIterable, __lvPatternValue, __lvDestructured, __lvDestructurable, __lvParameter});
 
 /** Run `body` with `caller` as the native caller (null: instrumented code runs). */
 export function withNativeCaller(caller, body) {
@@ -1033,6 +1042,18 @@ function firstStatement(ast) {
   return ast.body.body.find(statement => statement.type !== 'FunctionDeclaration') || ast.body;
 }
 
+const loopTypes = ['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement'];
+/** Whether the node `node` of the function `ast` lies in a loop of the function, which can evaluate it more than once. */
+function inLoop(ast, node) {
+  let found = false;
+  withMozillaAstDo(ast, null, (next, child) => {
+    if (found || !child || child === node || child.end < node.start || node.end < child.start) return;
+    if (loopTypes.includes(child.type) && child.start <= node.start && node.end <= child.end) found = true;
+    else next();
+  });
+  return found;
+}
+
 /**
  * Rewritten code records the scopes of catch clauses and with statements without their node. Assign
  * the catch clauses and with statements around the pc of `frame`, innermost first, to these scopes,
@@ -1120,9 +1141,12 @@ export class UnwindException {
         // call had in an earlier loop iteration until the call completes again. A frame that recorded no node yet
         // is at its first statement.
         pc = astIndex === undefined ? firstStatement(frame.getOriginalAst()) : custom.findNodeByAstIndex(frame.getOriginalAst(), astIndex);
-        // The node at which an exception leaves the frame that threw it did not complete: a value recorded for it
-        // comes from an earlier loop iteration, and the frame evaluates the node again when it resumes there.
-        if (!this.top && pc && !isControlSignal(this.error)) delete alreadyComputed[pc.astIndex];
+        // The node at which an exception leaves the frame that threw it is the pending node around the throw, which did
+        // not complete (rewritten code assigns it to __lvLastNode before the operation that can throw), unless an
+        // operation without a pending node of its own threw after the node completed. Rewritten code records a node
+        // when it completes, so outside of loops a record means that the node completed, and the frame resumes after
+        // it. In a loop, a record can come from an earlier iteration: the frame evaluates the node again there.
+        if (!this.top && pc && !isControlSignal(this.error) && inLoop(frame.getOriginalAst(), pc)) delete alreadyComputed[pc.astIndex];
         // A setter that stopped completes its assignment with the value that the assignment recorded.
         const setterResult = '__setterResult_' + pc?.astIndex;
         if (this.top && Object.prototype.hasOwnProperty.call(alreadyComputed, setterResult))

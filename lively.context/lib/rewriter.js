@@ -36,6 +36,9 @@ export {
 }
 
 const runtimeRootKey = Symbol('runtime AST root');
+// The names whose reads stay plain: the global constants and the function's own arguments, which every function has,
+// and eval, which only a plain name calls directly.
+const plainNames = new Set(['undefined', 'NaN', 'Infinity', 'arguments', 'eval']);
 const functionExpressionTypes = ['FunctionExpression', 'ArrowFunctionExpression'];
 const loopStatementTypes = ['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement'];
 
@@ -855,6 +858,17 @@ export class Rewriter {
               node
           ]
       });
+  }
+
+  /**
+   * The rewritten `node`, whose value it records at `valueIndex`, followed by `pendingIndex` as the pending node, the
+   * node whose operation on the value can throw, such as a destructuring or a spread:
+   * `(__lvComputed[valueIndex] = node, __lvLastNode = pendingIndex, __lvComputed[valueIndex])`.
+   */
+  pendingAfter(node, valueIndex, pendingIndex) {
+      const stored = this.storeComputationResult(node, node.start, node.end, valueIndex, true);
+      if (stored !== node) stored.expressions[1] = this.lastNodeExpression(pendingIndex);
+      return stored;
   }
 
   lastNodeExpression(astIndex) {
@@ -1897,7 +1911,7 @@ export class RewriteVisitor extends BaseVisitor {
       }
       const level = rewriter.scopes.length - 1;
       const valueName = '__forValue_' + n.astIndex;
-      const target = this.accept(left, rewriter);
+      const target = this.target(left, rewriter);
       const body = this.accept(n.body, rewriter);
       const setup = lexical ? rewriter.lexicalScopeSetup(level, '__' + parent, n.astIndex, [[left.name, declaration.kind]]) : [];
       const initialize = lexical ? rewriter.newNode('CallExpression', {
@@ -2352,12 +2366,12 @@ export class RewriteVisitor extends BaseVisitor {
               finally { this.initializingPattern = previous; }
               let value = this.accept(decl.init, rewriter);
               if (value.type === 'ExpressionStatement') value = value.expression;
-              value = rewriter.patternValue(decl.id, value);
+              value = rewriter.patternValue(decl.id, this.destructuredValue(decl.id, value, decl.init, decl.astIndex, rewriter));
               return rewriter.storeComputationResult({type: 'AssignmentExpression', operator: '=', left: target, right: value},
                   start, end, decl.astIndex, true);
           }
           if (n.kind !== 'var') {
-              const target = this.accept(decl.id, rewriter);
+              const target = this.target(decl.id, rewriter);
               const value = decl.init ? this.accept(decl.init, rewriter) : rewriter.newNode('Identifier', {name: 'undefined'});
               const call = rewriter.newNode('CallExpression', {
                   callee: rewriter.newNode('Identifier', {name: '__initializeBinding'}),
@@ -2375,7 +2389,7 @@ export class RewriteVisitor extends BaseVisitor {
 
           var value = this.accept(decl.init, rewriter);
           value = rewriter.newNode('AssignmentExpression', {
-              left: this.accept(decl.id, rewriter),
+              left: this.target(decl.id, rewriter),
               operator: '=',
               right: value,
               astIndex: decl.astIndex
@@ -2463,7 +2477,8 @@ export class RewriteVisitor extends BaseVisitor {
       var right = this.accept(n.right, rewriter);
       if (right.type == 'ExpressionStatement')
           right = right.expression; // unwrap
-      let assignment = {type: 'AssignmentExpression', operator: n.operator, left: this.accept(n.left, rewriter), right};
+      if (['ObjectPattern', 'ArrayPattern'].includes(n.left.type)) right = this.destructuredValue(n.left, right, n.right, astIndex, rewriter);
+      let assignment = {type: 'AssignmentExpression', operator: n.operator, left: this.target(n.left, rewriter), right};
       // A destructuring assignment has the value of its right side, which __lvPatternValue wraps.
       if (n.operator === '=' && patternShape(n.left)) assignment = rewriter.newNode('CallExpression', {
           callee: rewriter.newNode('Identifier', {name: '__lvDestructured'}),
@@ -2481,7 +2496,7 @@ export class RewriteVisitor extends BaseVisitor {
           this.memberUpdate(n, n.argument, rewriter), start, end, astIndex);
       return rewriter.storeComputationResult({
           type: 'UpdateExpression',
-          argument: this.accept(n.argument, rewriter),
+          argument: this.target(n.argument, rewriter),
           operator: n.operator, prefix: n.prefix
       }, start, end, astIndex);
   }
@@ -2535,8 +2550,9 @@ export class RewriteVisitor extends BaseVisitor {
           return this.visitChainExpression(n.argument, rewriter, true);
       const result = {
           start: n.start, end: n.end, type: 'UnaryExpression',
-          // delete removes the member itself.
-          argument: n.operator === 'delete' ? this.target(n.argument, rewriter) : this.accept(n.argument, rewriter),
+          // delete removes the member itself, and typeof of an undeclared name does not throw.
+          argument: n.operator === 'delete' || n.operator === 'typeof' && n.argument.type === 'Identifier'
+            ? this.target(n.argument, rewriter) : this.accept(n.argument, rewriter),
           operator: n.operator, prefix: n.prefix,
           astIndex: n.astIndex
       };
@@ -2556,6 +2572,9 @@ export class RewriteVisitor extends BaseVisitor {
           right: this.accept(n.right, rewriter),
           operator: n.operator, astIndex: n.astIndex
       };
+      // in and instanceof throw a TypeError for a right side that is no object or no function: the expression is the
+      // pending node after its operands.
+      if (['in', 'instanceof'].includes(n.operator)) result.right = rewriter.pendingAfter(result.right, n.right.astIndex, n.astIndex);
       // An operator that converts its operands, with valueOf for instance, records its result for a resumed frame.
       return ['===', '!=='].includes(n.operator) ? result : rewriter.simpleStoreComputationResult(result, n.astIndex);
   }
@@ -2600,9 +2619,11 @@ export class RewriteVisitor extends BaseVisitor {
           let rewritten = this.accept(node, rewriter);
           if (rewritten.type === 'ExpressionStatement') rewritten = rewritten.expression;
           if (node.type === 'SpreadElement') {
-              // Retain the expanded values, including for one-shot iterators, when a callee suspends.
+              // Retain the expanded values, including for one-shot iterators, when a callee suspends. The spread is the
+              // pending node while it iterates its value.
               rewritten = {...rewritten, argument: rewriter.storeComputationResult(rewriter.newNode('CallExpression', {
-                  callee: rewriter.newNode('Identifier', {name: '__lvSpread'}), arguments: [rewritten.argument]
+                  callee: rewriter.newNode('Identifier', {name: '__lvSpread'}),
+                  arguments: [rewriter.pendingAfter(rewritten.argument, node.argument.astIndex, node.astIndex)]
               }), node.start, node.end, node.astIndex, true)};
           }
           return rewritten;
@@ -2734,9 +2755,23 @@ export class RewriteVisitor extends BaseVisitor {
       return n.astIndex === undefined ? member : rewriter.simpleStoreComputationResult(member, n.astIndex);
   }
 
-  /** The rewritten member or other target `n` of an assignment, a pattern or delete. */
+  /**
+   * The rewritten `value` of the source node `node` that the destructuring `pattern` at `pendingIndex` takes apart,
+   * with the destructuring as the pending node after the value. The value of an object pattern passes
+   * __lvDestructurable, which throws the TypeError of the engine for null and undefined with the source of `node`.
+   */
+  destructuredValue(pattern, value, node, pendingIndex, rewriter) {
+      if (pattern.type !== 'ObjectPattern') return rewriter.pendingAfter(value, node.astIndex, pendingIndex);
+      const first = pattern.properties[0], key = first?.type === 'Property' && !first.computed ? first.key.name ?? String(first.key.value) : undefined;
+      return rewriter.newNode('CallExpression', {callee: rewriter.newNode('Identifier', {name: '__lvDestructurable'}), arguments: [value,
+          rewriter.inlineAdvancePC(rewriter.newNode('Literal', {value: this.calleeText(node)}), pendingIndex),
+          ...(key === undefined ? [] : [rewriter.newNode('Literal', {value: key})])]});
+  }
+
+  /** The rewritten member, name or other target `n` of an assignment, an update, a pattern, delete or typeof. */
   target(n, rewriter) {
-      return n.type === 'MemberExpression' ? this.memberReference(n, rewriter) : this.accept(n, rewriter);
+      return n.type === 'MemberExpression' ? this.memberReference(n, rewriter)
+        : n.type === 'Identifier' ? this.reference(n, rewriter) : this.accept(n, rewriter);
   }
 
   /**
@@ -2907,16 +2942,27 @@ export class RewriteVisitor extends BaseVisitor {
   }
 
   visitThrowStatement(n, rewriter) {
-      // argument is a node of type Expression
+      // The statement is the pending node before and after its argument, as the interpreter stops at it.
+      let argument = this.accept(n.argument, rewriter);
+      if (argument.type === 'ExpressionStatement') argument = argument.expression;
       return {
           start: n.start, end: n.end, type: 'ThrowStatement',
-          argument: rewriter.inlineAdvancePC(this.accept(n.argument, rewriter), n.astIndex),
+          argument: rewriter.inlineAdvancePC(rewriter.pendingAfter(argument, n.argument.astIndex, n.astIndex), n.astIndex),
           astIndex: n.astIndex
       };
   }
 
+  /**
+   * A read of the name `n`. A name that no scope of the rewritten code declares, a global or an undeclared one, records
+   * itself as the pending node before the read, which throws a ReferenceError where the name is undeclared.
+   */
   visitIdentifier(n, rewriter) {
-      // n.name has a specific type that is string
+      const node = this.reference(n, rewriter);
+      return node.type === 'Identifier' && n.astIndex !== undefined && !plainNames.has(n.name) ? rewriter.inlineAdvancePC(node, n.astIndex) : node;
+  }
+
+  /** The name `n` as a reference, which an assignment, a declaration and typeof take, and a read. */
+  reference(n, rewriter) {
       var node = rewriter.wrapVar(n.name);
       if (this.initializingPattern) node.object = rewriter.newNode('Identifier', {name: '_initialize' + node.object.name});
       node.astIndex = n.astIndex;

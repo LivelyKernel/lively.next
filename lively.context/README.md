@@ -123,9 +123,12 @@ receiver); `runWithCapturedBindings` supplies the missing ones itself.
   of the module, to a native caller that debugged code called, such as a built-in, and to debugged
   code that calls the function directly, also an async function.
 - At an exception stop, Proceed, Retry and Step Over evaluate the throwing expression again, also in
-  a later iteration of a loop: a `throw` statement stops again, a failed call succeeds once Edit
-  Method has added the missing method, and the `next()` of a generator that threw answers that it is
-  done. Return supplies a value instead; closing the debugger gives the caller `undefined`.
+  a later iteration of a loop: an undeclared name, a member read, a call, a destructuring, a spread,
+  `in`, `instanceof` or a `throw` statement. What ran before it keeps its results, and its effects
+  do not repeat. So a `throw` statement stops again, a failed call succeeds once Edit Method has
+  added the missing method, a method call that failed at its method reads its receiver again, as a
+  workspace evaluation may have repaired it, and the `next()` of a generator that threw answers that
+  it is done. Return supplies a value instead; closing the debugger gives the caller `undefined`.
 - An intercepted module runs its functions rewritten. Generators and functions with a `for…of` loop
   run natively unless they have a `debugger;` statement of their own or, nested in another function,
   `debugger` or `with` anywhere in them; the debugger interprets those and a native one that Step
@@ -394,7 +397,11 @@ test:
   Resuming after an `await` or a stop in a default value of an array pattern iterates the pattern's
   value again, so with a one-shot iterator such as a generator the elements from that default on
   receive later values or `undefined` (`const [a, b = await f(), c] = gen()`). Resuming after a stop
-  in a catch parameter default or getter (`catch ({ b = d() })`) throws a ReferenceError. In a
+  in a catch parameter default or getter (`catch ({ b = d() })`) throws a ReferenceError. In
+  rewritten code, an exception of another operation, such as arithmetic on a BigInt and a number or
+  a read of a `let` binding before its declaration, stops at the expression that completed last
+  before it, or at the function's first statement: outside of a loop Retry continues after that
+  expression, in a loop it evaluates that expression again. In a
   function that the debugger interprets, a `continue` without label inside a labelled loop ends the
   function with `undefined`, also without a stop; `continue` with the loop's label continues it.
 - **Saving.** Not saved: timers, sockets, OS handles, symbol-keyed properties, properties whose

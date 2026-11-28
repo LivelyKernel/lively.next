@@ -381,11 +381,67 @@ describe('intercepted module semantics', function () {
     expect(results, JSON.stringify(results)).deep.equals({
       ownThrow: [['ThrowStatement'], 1, 0, 'own 3', 0],
       callMissing: [['CallExpression'], 1, 0, 6, 0, 1],
-      run: [['NewExpression', 'CallExpression'], 0, 21, 0, 1],
-      outer: [['NewExpression', 'CallExpression', 'CallExpression'], 0, 'outer 21', 0, 11],
-      after: [['NewExpression', 'CallExpression'], 0, 'after 21', 0, 1]
+      run: [['ThrowStatement', 'CallExpression'], 0, 21, 0, 1],
+      outer: [['ThrowStatement', 'CallExpression', 'CallExpression'], 0, 'outer 21', 0, 11],
+      after: [['ThrowStatement', 'CallExpression'], 0, 'after 21', 0, 1]
     });
   }));
+
+  it('reads the receiver of a method call that failed at its member again at Retry, in and outside of a loop', async () => {
+    const labelsId = 'local://intercepted-retry/labels.js';
+    await resource(labelsId).write('export function labels (items) {\n  const out = [];\n' +
+      '  for (let i = 0; i < items.length; i++) out.push(items[i].label.toUpperCase());\n  return out.join(",");\n}\n' +
+      'export function first (items) { return items[0].label.toUpperCase(); }\n' +
+      'export function picked (items, log) { return pick(items, log).label.toUpperCase(); }\n' +
+      'function pick (items, log) { log.push("pick"); return items[0]; }\n');
+    try {
+      const labels = await System.import(labelsId), results = {};
+      await moduleEnv(labelsId).setDebuggingEnabled(true);
+      // The last item, or the first, has no label until the debugger workspace assigns one at the exception stop.
+      for (const [name, missing] of [['labels', 2], ['first', 0], ['picked', 0]]) {
+        const items = [{label: 'a'}, {label: 'b'}, {label: 'c'}], log = [];
+        delete items[missing].label;
+        const pending = labels[name](items, log), {continuation, callbacks} = await nextStop();
+        results[name] = [continuation.currentFrame.getPC().type];
+        items[missing].label = 'z';
+        const result = await continuation.resume();
+        callbacks.onComplete(result);
+        results[name].push(result?.isContinuation ? 'stops again' : await pending, log);
+      }
+      // The receiver expression runs again with the member, so a call in it runs again, as for a member read.
+      expect(results).deep.equals({labels: ['MemberExpression', 'A,B,Z', []], first: ['MemberExpression', 'Z', []],
+        picked: ['MemberExpression', 'Z', ['pick', 'pick']]});
+    } finally { await moduleEnv(labelsId).unload(); await resource(labelsId).remove(); }
+  });
+
+  it('stops at a destructuring or a spread of a value that cannot take it and evaluates it again at Retry', async () => {
+    const shapesId = 'local://intercepted-retry/shapes.js';
+    await resource(shapesId).write('export class Shape {\n  constructor (log) { this.log = log; }\n' +
+      '  width () { this.log.push("measure"); const { width } = this.layout; return width; }\n' +
+      '  height () { let height; this.log.push("measure"); ({ height } = this.layout); return height; }\n' +
+      '  corners () { this.log.push("copy"); return [...this.points].length; }\n' +
+      '  widthOf (layout) { this.log.push("measure"); const { width } = layout; return width; }\n}\n');
+    try {
+      const { Shape } = await System.import(shapesId), results = {};
+      await moduleEnv(shapesId).setDebuggingEnabled(true);
+      // The shape lacks its layout or points until they are assigned at the exception stop; a parameter stays undefined.
+      for (const [name, repair] of [['width', s => { s.layout = {width: 3}; }], ['height', s => { s.layout = {height: 4}; }],
+        ['corners', s => { s.points = [1, 2]; }], ['widthOf', () => {}]]) {
+        const log = [], shape = new Shape(log), pending = shape[name](), {continuation, callbacks} = await nextStop();
+        results[name] = [continuation.currentFrame.getPC().type, name === 'corners' || continuation.exception.message];
+        repair(shape);
+        const result = await continuation.resume();
+        if (result?.isContinuation) { await result.abandon(); callbacks.onCancel(); } else callbacks.onComplete(result);
+        results[name].push(result?.isContinuation ? 'stops again' : await pending, log);
+      }
+      expect(results).deep.equals({
+        width: ['VariableDeclarator', "Cannot destructure property 'width' of 'this.layout' as it is undefined.", 3, ['measure']],
+        height: ['AssignmentExpression', "Cannot destructure property 'height' of 'this.layout' as it is undefined.", 4, ['measure']],
+        corners: ['SpreadElement', true, 2, ['copy']],
+        widthOf: ['VariableDeclarator', "Cannot destructure property 'width' of 'layout' as it is undefined.", 'stops again', ['measure']]
+      });
+    } finally { await moduleEnv(shapesId).unload(); await resource(shapesId).remove(); }
+  });
 
   it('runs the finally blocks of rewritten frames for exceptions that a caller receives, also an interpreted caller', () => withWorker(async Worker => {
     const results = [new Worker().caught(3), new Worker().replaced(3), await new Worker().promised(3)];

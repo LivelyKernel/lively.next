@@ -100,9 +100,16 @@ function argumentList(args) {
   return args.length < 2 ? '[' + args.join('') + ']' : '[\n' + args.join(',\n') + '\n]';
 }
 
-function lvCall(receiver, callee, args, text) {
-  // like __lvCall(void 0, fn, [a], 'fn') <-- every call runs through __lvCall
-  return '__lvCall(' + receiver + ', ' + callee + ', ' + argumentList(args) + ", '" + text + "')";
+function lvCall(receiver, callee, args, text, pending) {
+  // like __lvCall(void 0, fn, [a], 'fn') <-- every call runs through __lvCall; a call without arguments whose callee
+  // records a pending node records itself as the pending node before it runs (`pending`)
+  const textArgument = pending ? '(' + pcAdvance() + ", '" + text + "')" : "'" + text + "'";
+  return '__lvCall(' + receiver + ', ' + callee + ', ' + argumentList(args) + ', ' + textArgument + ')';
+}
+
+function globalRead(name, optionalAstIndex) {
+  // like (__lvLastNode = 3, fn) <-- a name that no scope declares records itself as the pending node before its read
+  return '(' + pcAdvance(optionalAstIndex) + ', ' + name + ')';
 }
 
 function lvMethodCall(object, key, args, text) {
@@ -256,12 +263,12 @@ describe('rewriting', function() {
     expect(ast).to.shallowDeepEqual(astCopy);
   });
 
-  it('does not rewrite global variables', function() {
+  it('reads global variables directly, as the pending node', function() {
     var src = 'i;',
         ast = parser.parse(src),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast);
-    expect(result).to.matchCode(tryCatch(0, null, 'i;\n'));
+    expect(result).to.matchCode(tryCatch(0, null, pcAdvance(0) + ', i;\n'));
     expect(ast).to.shallowDeepEqual(astCopy);
   });
 
@@ -338,7 +345,7 @@ describe('rewriting', function() {
         ast = parser.parse(src),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
-        expected = tryCatch(0, {'key': 'undefined'}, forIn('obj', setVar(0, 'key', forInKey()) + ';\n'));
+        expected = tryCatch(0, {'key': 'undefined'}, forIn(globalRead('obj'), setVar(0, 'key', forInKey()) + ';\n'));
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -348,7 +355,7 @@ describe('rewriting', function() {
         ast = parser.parse(src),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
-        expected = tryCatch(0, {'key': 'undefined'}, forIn('obj', setVar(0, 'key', forInKey()) + ';\n1;\n'));
+        expected = tryCatch(0, {'key': 'undefined'}, forIn(globalRead('obj'), setVar(0, 'key', forInKey()) + ';\n1;\n'));
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -382,7 +389,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, {},
-          storeResult(lvCall('void 0', 'fn', ['(' + postfixResult(closureWrapper(0, '', [], {}, '')) + ')'], 'fn')) + ';\n');
+          storeResult(lvCall('void 0', globalRead('fn'), ['(' + postfixResult(closureWrapper(0, '', [], {}, '')) + ')'], 'fn')) + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -521,7 +528,7 @@ describe('rewriting', function() {
     var func = function() { return g(); }, returnStmt;
     stackCaptureMode(func);
     ast.walk.simple(asRewrittenClosure(func).ast, {ReturnStatement: function(n) { returnStmt = n; }})
-    var expected = 'return ' + prefixResult(lvCall('void 0', 'g', [], 'g')) + ';';
+    var expected = 'return ' + prefixResult(lvCall('void 0', globalRead('g'), [], 'g', true)) + ';';
     expect(returnStmt).to.matchCode(expected);
   });
 
@@ -612,7 +619,8 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { },
           'try {\n' +
-          catchingRegion('throw ' + pcAdvance() + ', ' + prefixResult(lvCall('void 0', 'Error', [], 'Error')) + ';\n') +
+          // The throw statement is the pending node before and after its argument.
+          catchingRegion('throw ' + pcAdvance() + ', (' + postfixResult(prefixResult(lvCall('void 0', globalRead('Error'), [], 'Error', true))) + ');\n') +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
           catchOutro(1) +
@@ -808,7 +816,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          prefixResult(lvCall('void 0', 'fn', [], 'fn'), 1) + ';\n'
+          prefixResult(lvCall('void 0', globalRead('fn', 0), [], 'fn', true), 1) + ';\n'
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -820,8 +828,8 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          storeResult(lvCall('void 0', 'fn',
-            ['1', 'a', '(' + storeResult('b', 3) + ', ' + pcAdvance(4) + ', ' + intermediateReference(3) + ')'], 'fn'), 4) + ';\n'
+          storeResult(lvCall('void 0', globalRead('fn', 0),
+            ['1', globalRead('a', 2), '(' + storeResult(globalRead('b', 3), 3) + ', ' + pcAdvance(4) + ', ' + intermediateReference(3) + ')'], 'fn'), 4) + ';\n'
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -846,9 +854,11 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          storeResult(lvMethodCall('o', "'m'", ['(' + storeResult('1', 3) + ', ' + pcAdvance(4) + ', ' + intermediateReference(3) + ')'],
+          storeResult(lvMethodCall(globalRead('o'), "'m'", ['(' + storeResult('1', 3) + ', ' + pcAdvance(4) + ', ' + intermediateReference(3) + ')'],
             'o.m'), 4) + ';\n' +
-          prefixResult(lvMethodCall('o', 'k', [], 'o[k]')) + ';\n'
+          // a computed key that records a pending node is recorded before the member becomes the pending node
+          prefixResult('__lvCall(...__lvMethod(' + globalRead('o') + ', (' + storeResult(globalRead('k')) + ', ' + pcAdvance() + ', ' +
+            intermediateReference() + ')), [], (' + pcAdvance() + ", 'o[k]'))") + ';\n'
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -860,7 +870,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          prefixResult("__lvConstruct(C, [1], 'C')") + ';\n' +
+          prefixResult("__lvConstruct(" + globalRead('C') + ", [1], (" + pcAdvance() + ", 'C'))") + ';\n' +
           storeResult("eval((" + storeResult("'1'") + ', ' + pcAdvance() + ', ' + intermediateReference() + '))') + ';\n'
         );
     expect(result).to.matchCode(expected);

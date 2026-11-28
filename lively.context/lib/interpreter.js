@@ -1768,6 +1768,10 @@ export class Interpreter {
       // send
       const member = chainedMember ? callee.expression : callee, chain = state.optionalChain;
       if (chainedMember) state.optionalChain = {shortCircuited: false};
+      // A frame that resumes at the member after an exception there evaluates the member again with its object, as a
+      // member read does (see accept); after a getter that stopped there, it continues with the getter's result.
+      if (frame.resumesAt(member) && !frame.isAlreadyComputed(member) && !Object.prototype.hasOwnProperty.call(frame, 'pendingThrow'))
+        frame.resumesNow();
       try {
         this.accept(member.object, state);
         recv = state.result;

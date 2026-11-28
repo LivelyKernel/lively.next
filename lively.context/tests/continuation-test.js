@@ -484,7 +484,8 @@ describe('continuation', function() {
     generatedAst.type = capturedAst.type;
     expect(stringify(capturedAst)).equals(stringify(generatedAst));
     //expect(capturedAst).to.shallowDeepEqual(generatedAst);
-    expect(frame.getPC()).to.eql(capturedAst.body.body[1].argument); // pc
+    // The frame is at the throw statement, also after its argument recorded the constructed error.
+    expect(frame.getPC()).to.eql(capturedAst.body.body[1]); // pc
   });
 
   it('has correct PC after throwing error', function() {

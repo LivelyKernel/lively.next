@@ -390,9 +390,11 @@ const scenarios = [
     ' catch (e) { log.push("caught " + e.message); } function f() { state.f++; if (state.f === 1) debugger; return 5; }' +
     ' log.push(f()); return log;', 'stepOver', 'stepOver', {fn: 'task'}, 'resume', {fn: 'f'}, 'resume',
     {is: ['caught n', 5], env: {state: {n: 1, f: 1}}}],
-  ['retries a frame whose first statement throws before it records a node', {}, 'return missingBinding + 1;',
-    {exception: ReferenceError, pc: 'ReturnStatement'}, () => { globalThis.missingBinding = 2; }, 'resume', {is: 3},
+  ['retries a frame whose first statement reads a missing global at the read', {}, 'return missingBinding + 1;',
+    {exception: ReferenceError, pc: 'Identifier'}, () => { globalThis.missingBinding = 2; }, 'resume', {is: 3},
     () => { delete globalThis.missingBinding; }],
+  ['stops a frame that throws before it records a node at its first statement, which Retry evaluates again', {}, 'return 1n + 1;',
+    {exception: TypeError, pc: 'ReturnStatement'}, 'resume', {isContinuation: true, exception: TypeError, pc: 'BinaryExpression'}],
   ['retries an exception in a member read of the first statement after a repair', {args: [{}]},
     'function total(order) { return order.items.length * 2; }', {exception: TypeError, pc: 'MemberExpression'},
     c => { c.currentFrame.lookup('order').items = [1, 2]; }, 'resume', {is: 4}],
