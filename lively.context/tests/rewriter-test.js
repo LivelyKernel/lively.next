@@ -40,12 +40,12 @@ function tryCatch(level, varMapping, inner, optOuterLevel, scoped) {
     + "__%s.push(__lvComputed, _%s, %s);\n"
     + "%s"
     + "} catch (e) {\n"
-    + "    var ex = e && e.isUnwindException ? e : new UnwindException(e);\n"
+    + "    var ex = e && e.isUnwindException ? e : new __lvGlobal.UnwindException(e);\n"
     + "    ex.storeFrameInfo(this, arguments, %s, __lvLastNode, 'RewriteTests', %s%s);\n"
     + "    throw ex;\n"
     + "}\n",
     level, level, generateVarMappingString(), level, level,
-    optOuterLevel < 0 ? (typeof window !== "undefined" ? 'window' : 'global') : '__' + optOuterLevel,
+    optOuterLevel < 0 ? '__lvGlobal' : '__' + optOuterLevel,
     inner, scoped ? '__scopeForUnwind(ex.error, __' + level + ')' : '__' + level, "__/[0-9]+/__", level > 0 ? ', new.target' : '');
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   function generateVarMappingString() {
@@ -141,7 +141,7 @@ function catchIntro(level, catchVar, storeResult) {
   storeResult = storeResult == null ? true : !!storeResult;
   return (storeResult ? '__closeIteratorsAfterCatch(' + catchVar + ');\n' : '') +
     string.format("let _%s = { '%s': %s && %s.isUnwindException ? %s.release() : %s };\n"
-    + "if (__isControlSignal(_%s['%s']) && !(lively.Config && lively.Config.loadRewrittenCode)) {\n"
+    + "if (__isControlSignal(_%s['%s']) && !__lvGlobal.lively?.Config?.loadRewrittenCode) {\n"
     + "    __lvSuspended = true;\n"
     + "    throw %s;\n"
     + "}\n"
@@ -173,8 +173,7 @@ function catchOutro(level) {
 }
 
 function debuggerThrow() {
-  return "if (lively.lang.Path('lively.Config.enableDebuggerStatements').get(" +
-    (typeof window !== "undefined" ? 'window' : 'global') + ")) {\n" +
+  return "if (__lvGlobal.lively?.Config?.enableDebuggerStatements) {\n" +
     "__lvSuspended = true;\n" +
     prefixResult('undefined') + ";\n" +
     "throw __debuggerSignal(__/[0-9]+/__);\n" +
@@ -964,7 +963,7 @@ describe('rewriting', function() {
             + (recordArgs ? argRecordingsString : "\n")
             + "%s\n",
             level, level, generateVarMappingString(), level, level,
-            optOuterLevel < 0 ? 'Global' : '__' + optOuterLevel,
+            optOuterLevel < 0 ? '__lvGlobal' : '__' + optOuterLevel,
             inner); //, level, "__/[0-9]+/__");
 
         // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-

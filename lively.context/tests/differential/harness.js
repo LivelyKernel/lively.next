@@ -49,6 +49,7 @@ const fixtures = {
   params: { module: ['noStop', 'proceed', 'stepOver', 'stepInto'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
   ownnamesyntax: { module: ['noStop', 'proceed', 'stepOver'], interpreted: ['noStop'], toggled: ['noStop'] },
   globalnames: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed'] },
+  globalobjects: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: ['noStop'], toggledDebug: ['proceed'] },
   tryfin4: { module: ['noStop', 'proceed', 'stepOver', 'roundtrip'], interpreted: ['noStop'] },
   tryfin5: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: ['noStop'] },
   tryfin6: { module: ['noStop', 'proceed', 'roundtrip'] },

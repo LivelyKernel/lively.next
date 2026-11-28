@@ -1,4 +1,4 @@
-/*global global, module, Global,LivelyDebuggingASTRegistry*/
+/*global module,LivelyDebuggingASTRegistry*/
 import { parse, walk, custom, query, escodegen, withMozillaAstDo } from "lively.ast";
 import { obj, arr } from "lively.lang";
 import { lexicalCaptures, lexicalDeclarations, freeIdentifiers, annexBFunctions, markStrictFunctions } from "./lexical-captures.js";
@@ -484,7 +484,7 @@ export class Rewriter {
                   arguments: [
                       this.newNode('Identifier', { name: '__lvComputed' }),
                       this.newNode('Identifier', { name: '_' + level }),
-                      this.newNode('Identifier', { name: lastFnLevel < 0 ? (this.outerScopeName || (typeof window !== "undefined" ? 'window' : 'global')) : '__' + lastFnLevel })
+                      this.newNode('Identifier', { name: lastFnLevel < 0 ? (this.outerScopeName || '__lvGlobal') : '__' + lastFnLevel })
                   ]
               })
           })
@@ -529,7 +529,7 @@ export class Rewriter {
                               consequent: this.newNode('Identifier', {name: 'e'}),
                               alternate: this.newNode('NewExpression', {
                                   arguments: [this.newNode('Identifier', {name: 'e'})],
-                                  callee: this.newMemberExp('UnwindException')
+                                  callee: this.newMemberExp('__lvGlobal.UnwindException')
                               })
                           }))]
                       }),
@@ -1027,7 +1027,7 @@ export class RecordingRewriter extends Rewriter {
                   arguments: [
                       this.newNode('Identifier', { name: '__lvComputed' }),
                       this.newNode('Identifier', { name: '_' + level }),
-                      this.newNode('Identifier', { name: lastFnLevel < 0 ? (this.outerScopeName || 'Global') : '__' + lastFnLevel })
+                      this.newNode('Identifier', { name: lastFnLevel < 0 ? (this.outerScopeName || '__lvGlobal') : '__' + lastFnLevel })
                   ]
               })
           })
@@ -1901,7 +1901,7 @@ export class RewriteVisitor extends BaseVisitor {
           callee: {type: 'Identifier', name: '__initializeBinding'},
           arguments: [target.object, {type: 'Literal', value: left.name}, {type: 'Identifier', name: valueName}]
       }) : {type: 'AssignmentExpression', operator: '=', left: target, right: {type: 'Identifier', name: valueName}};
-      const loop = parse('for (var ' + valueName + ' of []) { try {} catch (__forError) { __forError = __forError.isUnwindException ? __forError : new UnwindException(__forError); const __iterator = __lvComputed[' + JSON.stringify('__forOf_' + n.astIndex) + ']; __iterator.suspended = true; (__forError.iteratorsToClose || (__forError.iteratorsToClose = [])).push(__iterator); throw __forError; } }').body[0];
+      const loop = parse('for (var ' + valueName + ' of []) { try {} catch (__forError) { __forError = __forError.isUnwindException ? __forError : new __lvGlobal.UnwindException(__forError); const __iterator = __lvComputed[' + JSON.stringify('__forOf_' + n.astIndex) + ']; __iterator.suspended = true; (__forError.iteratorsToClose || (__forError.iteratorsToClose = [])).push(__iterator); throw __forError; } }').body[0];
       loop.right = rewriter.newNode('CallExpression', {
           callee: {type: 'Identifier', name: '__forOf'},
           arguments: [right, {type: 'Identifier', name: '__lvComputed'}, {type: 'Literal', value: n.astIndex}]
@@ -2219,30 +2219,8 @@ export class RewriteVisitor extends BaseVisitor {
       // do something to trigger the debugger
       var start = n.start, end = n.end, astIndex = n.astIndex;
       return rewriter.newNode('IfStatement', {
-          // if (lively.lang.Path('lively.Config.enableDebuggerStatements').get([global or window]))
-          test: rewriter.newNode('CallExpression', {
-            callee: rewriter.newNode('MemberExpression', {
-                object: rewriter.newNode('CallExpression', {
-                    callee: rewriter.newNode('MemberExpression', {
-                        object: rewriter.newNode('MemberExpression', {
-                            object: rewriter.newNode('Identifier', { name: 'lively' }),
-                            property: rewriter.newNode('Identifier', { name: 'lang' }),
-                            computed: false
-                        }),
-                        property: rewriter.newNode('Identifier', { name: 'Path' }),
-                        computed: false
-                    }),
-                    arguments: [
-                        rewriter.newNode('Literal', { value: 'lively.Config.enableDebuggerStatements' })
-                    ]
-                }),
-                property: rewriter.newNode('Identifier', { name: 'get' }),
-                computed: false
-            }),
-            arguments: [
-                rewriter.newNode('Identifier', { name: (typeof window !== "undefined" ? 'window' : 'global') })
-            ]
-          }),
+          // The option of the global lively.Config, read through __lvGlobal (see exception.js).
+          test: parse('__lvGlobal.lively?.Config?.enableDebuggerStatements').body[0].expression,
           consequent: rewriter.newNode('BlockStatement', { body: [
               // __lvSuspended = true;
               rewriter.newNode('ExpressionStatement', {
@@ -2880,34 +2858,10 @@ export class RewriteVisitor extends BaseVisitor {
       const statements = [
           // let _xx = { 'e': e.isUnwindExpression ? e.error : e };
           ...(named ? [rewriter.createCatchScope(param.name)] : parse('let _' + scopeIdx + ' = {}, __lvCaughtError = __lvCaught && __lvCaught.isUnwindException ? __lvCaught.release() : __lvCaught;').body),
-          // if (_xx[x].toString() == 'Debugger' && !(lively.Config && lively.Config.loadRewrittenCode))
-          //     throw e;
+          // A control signal passes the catch clause unless the global lively.Config, read through __lvGlobal (see
+          // exception.js), has the option loadRewrittenCode.
           rewriter.newNode('IfStatement', {
-              test: rewriter.newNode('LogicalExpression', {
-                  operator: '&&',
-                  left: parse('__isControlSignal(' + error + ')').body[0].expression,
-                  right: rewriter.newNode('UnaryExpression', {
-                      operator: '!',
-                      prefix: true,
-                      argument: rewriter.newNode('LogicalExpression', {
-                          operator: '&&',
-                          left: rewriter.newNode('MemberExpression', {
-                              object: rewriter.newNode('Identifier', { name: 'lively' }),
-                              property: rewriter.newNode('Identifier', { name: 'Config' }),
-                              computed: false
-                          }),
-                          right: rewriter.newNode('MemberExpression', {
-                              object: rewriter.newNode('MemberExpression', {
-                                  object: rewriter.newNode('Identifier', { name: 'lively' }),
-                                  property: rewriter.newNode('Identifier', { name: 'Config' }),
-                                  computed: false
-                              }),
-                              property: rewriter.newNode('Identifier', { name: 'loadRewrittenCode' }),
-                              computed: false
-                          })
-                      })
-                  })
-              }),
+              test: parse('__isControlSignal(' + error + ') && !__lvGlobal.lively?.Config?.loadRewrittenCode').body[0].expression,
               // A stop keeps the finally blocks of the frame dormant.
               consequent: rewriter.newNode('BlockStatement', {body: [
                   ...parse('__lvSuspended = true;').body,
@@ -3053,7 +3007,7 @@ class RecordingVisitor extends RewriteVisitor {
               property: {name: "call", type: "Identifier"},
               object: callee
           }
-          args.unshift({type: 'Identifier', name: 'Global'});
+          args.unshift({type: 'Identifier', name: '__lvGlobal'});
       }
 
       var callNode = {

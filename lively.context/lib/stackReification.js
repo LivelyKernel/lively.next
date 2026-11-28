@@ -1,5 +1,5 @@
 /*global global, module,Global*/
-import { Path, arr, Closure, string } from "lively.lang";
+import { arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope, exceptionStops, GeneratorReturn, FrameAbandon } from "./interpreter.js";
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation, passExceptionsOn } from "./exception.js";
@@ -47,12 +47,6 @@ function removeToplevelRecorderRefs(ast) {
         if (node.object.type !== 'Identifier' || !recorderName.test(node.object.name)) return node;
         return node.property;
     });
-}
-
-function ensureLivelyLangPath() {
-    if (!Global.lively) Global.lively = {};
-    if (!Global.lively.lang) Global.lively.lang = {};
-    if (!Global.lively.lang.Path) Global.lively.lang.Path = Path;
 }
 
 /** Box receivers while preserving the native null/undefined rejection. */
@@ -310,7 +304,7 @@ export function debugSupportEnabled() { return debuggerState.supportDepth > 0; }
 export function enableDebugSupport(astRegistry) {
   // FIXME currently only takes care of Array
   try {
-      ensureLivelyLangPath();
+      Global.lively ||= {};
       if (debuggerState.supportDepth++) return;
       debuggerState.configOption = Global.lively.Config?.enableDebuggerStatements;
       (Global.lively.Config ||= {}).enableDebuggerStatements = true;

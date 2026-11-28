@@ -333,7 +333,9 @@ export function __debuggerSignal(astIndex) {
   controlSignals.add(signal);
   return signal;
 }
-Object.assign(Global, {__debuggerSignal, __isControlSignal: isControlSignal});
+// Rewritten code reads the globals that it needs itself, such as lively.Config and UnwindException, through
+// `__lvGlobal`, the global object: debugged code can declare variables and parameters named lively, window or global.
+Object.assign(Global, {__debuggerSignal, __isControlSignal: isControlSignal, __lvGlobal: Global});
 
 export function __awaitValue(value, astIndex, pending = {}) {
   throw new UnwindException({reason: 'await', promise: Promise.resolve(value), astIndex, pending,
