@@ -1,6 +1,7 @@
 /* global System */
 // Runs the scenarios of the fixture modules in this directory natively and debugged, and describes each run by a
-// normalized outcome: result or thrown error, effect log, debugger stops and debugger windows.
+// normalized outcome: result or thrown error, whether the call returns a promise, effect log, debugger stops and
+// debugger windows.
 import { parse, query } from 'lively.ast';
 import { resource } from 'lively.resources';
 import { serialize, deserialize } from 'lively.serializer2';
@@ -223,16 +224,19 @@ async function complete ({ continuation, callbacks }, driver, state, deadline) {
 /**
  * Starts a `run()` computation; its stop opens a window like a stop of an intercepted module. run() answers an uncaught
  * exception with a continuation stopped at it, which the caller of run() receives as the exception, also after a stop.
+ * A computation that completes without a stop or an await gives its value as it is.
  */
 function startRun (func, log) {
-  return Promise.resolve(run(func, null, [log])).then(result => {
+  const settle = result => {
     if (!result?.isContinuation) return result.returnValue;
     if (result.exception) throw result.exception;
     return new Promise((resolve, reject) => windows.unshift({ continuation: result, callbacks: {
       onComplete: value => value?.isThrowCompletion ? reject(value.error) : resolve(value), onCancel: () => resolve(undefined),
       onExceptionStop: reject
     } }));
-  });
+  };
+  const result = run(func, null, [log]);
+  return isThenable(result) ? result.then(settle) : settle(result);
 }
 
 /** Evaluates `source` as a workspace doit in the module `id` and answers its value; a failing doit throws its error. */
@@ -242,16 +246,26 @@ async function doitIn (id, source) {
   return value;
 }
 
+/** Whether `value` is a thenable, as a promise is. */
+function isThenable (value) {
+  try { return typeof value?.then === 'function'; } catch (error) { return false; }
+}
+
 /**
- * The outcome of `start(log)`; `driver` runs every debugger window that opens, as a user would. A scenario evaluates
- * source as a workspace doit in the copy of its module `module` with `lvDiff.doit(source)`.
+ * The outcome of `start(log)`: its settled result and whether `start` returns a thenable; `driver` runs every debugger
+ * window that opens, as a user would. A scenario evaluates source as a workspace doit in the copy of its module
+ * `module` with `lvDiff.doit(source)`.
  */
 async function outcome (start, driver, save, module) {
   const state = { log: new EffectLog(), stops: 0, windows: 0, limit: '' }, warnings = [], { warn, error } = console;
   globalThis.lvDiff = { hits: 0, never: false, log: state.log, doit: source => doitIn(module, source) };
   console.warn = console.error = (...args) => warnings.push(args.map(String).join(' ').slice(0, 300));
-  let result;
-  Promise.resolve().then(() => start(state.log)).then(value => ({ value }), error => ({ error })).then(settled => { result = settled; });
+  let result, thenable = false;
+  Promise.resolve().then(() => {
+    const value = start(state.log);
+    thenable = isThenable(value);
+    return value;
+  }).then(value => ({ value }), error => ({ error })).then(settled => { result = settled; });
   try {
     await macrotask();
     // Without a window to drive, the result settles within IDLE milliseconds or not at all.
@@ -271,7 +285,7 @@ async function outcome (start, driver, save, module) {
   }
   const { log, ...counts } = state;
   const text = !result ? 'TIMEOUT' : 'error' in result ? 'threw ' + describeError(result.error) : show(result.value);
-  return { result: text + ' log=' + show(log.entries) + (state.limit ? ` (${state.limit})` : ''), hits: globalThis.lvDiff.hits, ...counts, warnings };
+  return { result: text + ' log=' + show(log.entries) + (state.limit ? ` (${state.limit})` : ''), thenable, hits: globalThis.lvDiff.hits, ...counts, warnings };
 }
 
 /** Writes and imports every copy of the fixtures; returns the module namespaces per variant and the scenarios per fixture. */
@@ -363,8 +377,9 @@ function thrown (native) {
 
 /**
  * Whether the debugged outcome matches the native one: the same result and log, one window for the stops of the
- * scenario (none without stops or with `openFails`), and for Proceed, also after a restore, a stop at every debugger
- * statement reached.
+ * scenario (none without stops or with `openFails`), without stops a thenable exactly where the native call returns
+ * one, and for Proceed, also after a restore, a stop at every debugger statement reached. A call that stops gives its
+ * native caller the promise of its result (see deliver of the module debugger).
  * With `retryClose`, a scenario that throws natively also matches when its debugger closes at the exception stop with
  * the effects of the native run, the finally blocks included, and the call gives undefined.
  */
@@ -375,6 +390,7 @@ export function matches (action, { native, debugged }) {
       !!exception && debugged.result === '"<undefined>" ' + exception.log + ' (closed at the exception stop ' + exception.error + ')');
   }
   if (native.result !== debugged.result || debugged.windows !== (['noStop', 'save', 'openFails'].includes(action) || !native.hits ? 0 : 1)) return false;
+  if (['noStop', 'save'].includes(action) && native.thenable !== debugged.thenable) return false;
   return !['proceed', 'roundtrip', 'rtTwice', 'roundtripSave'].includes(action) || native.hits === debugged.stops;
 }
 

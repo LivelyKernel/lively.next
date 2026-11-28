@@ -86,8 +86,9 @@ function covers (pattern, key) {
 const reasonFor = key => known[Object.keys(known).find(pattern => covers(pattern, key))];
 
 const clip = text => text.length > 400 ? text.slice(0, 400) + '…' : text;
-const nativeSummary = ({ result, hits }) => clip(result) + ` (stops ${hits})`;
-const debuggedSummary = ({ result, stops, windows, warnings }) => clip(result) + ` (stops ${stops}, windows ${windows})` +
+const promise = thenable => thenable ? ', returns a promise' : '';
+const nativeSummary = ({ result, hits, thenable }) => clip(result) + ` (stops ${hits}${promise(thenable)})`;
+const debuggedSummary = ({ result, stops, windows, thenable, warnings }) => clip(result) + ` (stops ${stops}, windows ${windows}${promise(thenable)})` +
   (warnings.length ? '\n  warnings ' + clip(warnings.join(' | ')) : '');
 
 (System.get('@system-env').node ? describe : describe.skip)('native and debugged runs of the same code', function () {
