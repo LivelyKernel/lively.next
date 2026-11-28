@@ -154,6 +154,9 @@ function unsupportedMethodSyntax (node) {
 // that definition.
 const debugRecordedDefinitions = new WeakMap();
 
+// The exports that a module source declares, per top-level scope of the source (see sourceExports).
+const exportsOfScopes = new WeakMap();
+
 const resolvedCompilerReferences = new Map();
 /**
  * The compiled function `source` of `module`, in which the references to the variables of the compiled module code
@@ -615,6 +618,14 @@ class ModuleInterface {
     return true;
   }
 
+  /** The exports that the module's source declares (see query.exports of lively.ast), read once per source. */
+  sourceExports () {
+    if (!this._source) return [];
+    const scope = this._scope || (this._scope = query.topLevelDeclsAndRefs(fuzzyParse(this._source)).scope);
+    if (!exportsOfScopes.has(scope)) exportsOfScopes.set(scope, query.exports(scope));
+    return exportsOfScopes.get(scope);
+  }
+
   // What variables to not transform during execution, i.e. what variables
   // should not be accessed as properties of recorder
   get dontTransform () {
@@ -819,10 +830,14 @@ class ModuleInterface {
     await this.ensureModuleDebugger();
     const source = await this.source();
     // Every class and function is read, and its methods checked to be redefinable, before the first one changes.
-    const changes = [];
+    const changes = [], exports = this.record()?.exports ?? {};
     for (const [name, value] of Object.entries(this.recorder)) {
       if (typeof value !== 'function') continue;
-      const meta = value[Symbol.for('lively-object-meta')];
+      let meta = value[Symbol.for('lively-object-meta')];
+      // SWC compiles `export default function f` without the location of `f`; its exporting declaration gives it.
+      const declaration = !meta && this.sourceExports()
+        .find(({ local, type, exported }) => local === name && type === 'function' && exports[exported] === value)?.decl;
+      if (declaration) meta = { start: declaration.start, end: declaration.end, moduleSource: source };
       if (!meta || meta.moduleSource !== source) continue;
       if (meta.kind === 'class' || value[Symbol.for('__LivelyClassName__')]) changes.push(...this.debugClassChanges(value, meta));
       else {
@@ -839,6 +854,8 @@ class ModuleInterface {
     }
     this._debuggingEnabled = true;
     for (const change of changes) change();
+    this.scheduleDebuggedExports();
+    runScheduledExportChanges(this.System, this.id);
     return this.debuggingEnabled;
   }
 
@@ -1166,6 +1183,29 @@ class ModuleInterface {
     return value;
   }
 
+  /**
+   * Schedules the exports of the module's functions under other names than their variables, such as `export default f`
+   * and `export { f as g }`, to be the functions that the variables hold for debugging (see storeVariable); the
+   * module's compiled code exports the functions as it declares them. The function of `export default function () {}`,
+   * which no variable holds, is recorded for debugging as its export.
+   */
+  scheduleDebuggedExports () {
+    const record = this.record(), { moduleDebugger, pendingExportChanges } = this.System.get('@lively-env');
+    if (!record || !moduleDebugger) return;
+    const pending = pendingExportChanges[this.id] || {};
+    const intercepted = value => typeof value === 'function' && !!value[Symbol.for('lively-debug-interception')];
+    for (const { local, exported, fromModule, type, decl } of this.sourceExports()) {
+      const isPending = Object.hasOwn(pending, exported);
+      if (fromModule || !isPending && !Object.hasOwn(record.exports, exported)) continue;
+      const current = isPending ? pending[exported] : record.exports[exported];
+      let value = local ? this.recorder[local] : current;
+      if (!local && type === 'function' && typeof value === 'function' && !intercepted(value)) {
+        value = this.recordDebugClosure(value, {}, decl.start, decl.end, this._source, 'default', undefined, undefined, undefined, true);
+      }
+      if (value !== current && intercepted(value)) scheduleModuleExportsChange(this.System, this.id, exported, value, true);
+    }
+  }
+
   undefine (varName) { delete this.recorder[varName]; }
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -1201,6 +1241,7 @@ class ModuleInterface {
 
   evaluationEnd () {
     this._evaluationsInProgress--;
+    if (this.debuggingEnabled) this.scheduleDebuggedExports();
     runScheduledExportChanges(this.System, this.id);
   }
 

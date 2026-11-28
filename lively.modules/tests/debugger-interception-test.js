@@ -318,6 +318,39 @@ describe('module debugger interception', function () {
     expect(instance.m()).equals(5);
   });
 
+  // Each module exports a function under other names than its variable `f`, or as an anonymous default function. An
+  // importer, a module that re-exports it and the module namespace call it through these exports, which are the
+  // function that the module holds: it stops at its debugger statement with automatic interception and after the
+  // module toggle, which also stops at its exceptions. Without interception, the exports are the plain function.
+  for (const [shape, source, named = true] of [
+    ['export default function f', 'export default function f(n) { if (n < 0) throw failure; debugger; return n + 1; }'],
+    ['export default f', 'function f(n) { if (n < 0) throw failure; debugger; return n + 1; } export default f;'],
+    ['export default function () {}', 'export default function (n) { if (n < 0) throw failure; debugger; return n + 1; }', false],
+    ['export { f as default, f as alias }', 'function f(n) { if (n < 0) throw failure; debugger; return n + 1; } export { f as default, f as alias };']
+  ]) for (const automatic of [true, false]) {
+    it(`calls the function of ${shape} through its exports ${automatic ? 'with automatic interception' : 'after the module toggle'}`, async () => {
+      if (!automatic) S.debuggerInterception = false;
+      const exports = await load('export const failure = new Error("negative"); ' + source), mod = module(S, id);
+      const importer = await load('import g from "./task.js"; export { default as again } from "./task.js";' +
+        ' export function call(n) { return g(n); }', {name: dir + 'caller.js'});
+      const intercepted = func => !!func[Symbol.for('lively-debug-interception')];
+      if (!automatic) {
+        expect([intercepted(exports.default), mod.debuggingEnabled]).deep.equals([false, false]);
+        // As SWC compiles it, the function of `export default function f` has no location in the module source.
+        if (/^export default function \w/.test(source)) delete mod.recorder.f[Symbol.for('lively-object-meta')];
+        await mod.setDebuggingEnabled(true);
+      }
+      expect([intercepted(exports.default), !named || exports.default === mod.recorder.f, exports.alias ?? exports.default])
+        .deep.equals([true, true, exports.default]);
+      for (const call of [importer.call, exports.default, importer.again, exports.alias].filter(Boolean)) await expectStop(call(2), 3);
+      if (automatic) return expect(() => importer.call(-1)).throws(exports.failure);
+      const pending = importer.call(-1);
+      expect([stops.length, stops[0]?.continuation.exception]).deep.equals([1, exports.failure]);
+      stops.shift().callbacks.onCancel();
+      expect(await pending).equals(undefined);
+    });
+  }
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';

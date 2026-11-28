@@ -54,7 +54,8 @@ const fixtures = {
   tryfin5: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: ['noStop'] },
   tryfin6: { module: ['noStop', 'proceed', 'roundtrip'] },
   tryfin7: { module: ['noStop', 'proceed', 'stepOver'], toggledDebug: ['proceed'] },
-  realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] }
+  realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] },
+  defaults: { module: entries.module, interpreted: ['noStop', 'proceed'], toggled: ['noStop'], toggledDebug: ['proceed', 'roundtrip'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));

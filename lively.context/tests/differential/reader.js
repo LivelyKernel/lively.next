@@ -1,5 +1,10 @@
-// A module without interception that reads the exports of an intercepted module.
+// A module without interception that reads the exports of intercepted modules and calls the functions that they
+// export under other names than their variables.
 import { total, status } from './modules.js';
 import { Event } from './dep.js';
+import tenfoldPlusOne, { double } from './defaults.js';
 export function read () { return [total, status]; }
 export function makeEvent (type) { return new Event(type).type; }
+export function callDefault (n) { return tenfoldPlusOne(n); }
+export function callDouble (n) { return double(n); }
+export function exportedDouble () { return double; }

@@ -482,17 +482,9 @@ export function addRecorderBindings(bindings, ast) {
     defineRecorderBindings(bindings, recorder, names.filter(name => name in recorder));
 }
 
-const renamedExports = new WeakMap();
 /** Whether `module` exports another variable under the name of its variable `name`, as `export { other as name }`. */
 function exportsOtherVariableAs(module, name) {
-    let entry = renamedExports.get(module);
-    if (entry?.source !== module._source) {
-        let exports = [];
-        try { exports = query.exports(query.topLevelDeclsAndRefs(parse(module._source)).scope); } catch (error) { /* unparsed source */ }
-        renamedExports.set(module, entry = {source: module._source,
-            names: new Set(exports.filter(({local, exported}) => local !== exported).map(({exported}) => exported))});
-    }
-    return entry.names.has(name);
+    return module.sourceExports().some(({local, exported}) => exported === name && local !== name);
 }
 
 /**

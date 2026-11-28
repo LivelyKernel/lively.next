@@ -130,9 +130,7 @@ receiver); `runWithCapturedBindings` supplies the missing ones itself.
   orders of magnitude slower. Remove `debugger;` statements after debugging; Lively's package
   sources outside tests, examples and docs have none (`debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements; references to native
-  functions taken before it was enabled stay native, and so does the default export of a function
-  (`export default function f`, `export { f as default }`): importers run it natively, and it is not
-  `===` the module's `f`, which stops. A function with class syntax, `super`,
+  functions taken before it was enabled stay native. A function with class syntax, `super`,
   `import()`, `import.meta`, a direct `eval`, or, with simple parameters and no `'use strict'` of
   its own, uses of `arguments` elements together with assignments to parameters or to such elements
   runs natively and warns once; `run` and `runWithCapturedBindings` throw for it (`The Lively
