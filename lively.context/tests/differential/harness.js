@@ -4,6 +4,7 @@
 import { parse, query } from 'lively.ast';
 import { resource } from 'lively.resources';
 import { serialize, deserialize } from 'lively.serializer2';
+import { runEval } from 'lively.vm';
 import { installModuleDebugger } from '../../lib/module-debugger.js';
 import { run } from '../../lib/stackReification.js';
 
@@ -58,6 +59,7 @@ const fixtures = {
   realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] },
   defaults: { module: [...entries.module, 'openFails'], interpreted: ['noStop', 'proceed'], toggled: ['noStop'], toggledDebug: ['proceed', 'roundtrip', 'openFails'] },
   varfuncs: { module: ['noStop', 'proceed', 'stepInto'], toggled: ['noStop'] },
+  doits: { module: ['noStop', 'proceed'], interpreted: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed'] },
   patterns: { ...saving(entries, 'rtStepOver'), interpreted: [...entries.interpreted, 'stepOver', 'stepOut'], toggled: ['noStop'],
     toggledDebug: ['proceed', 'stepOver', 'roundtrip'] },
   getters: { ...saving(exceptionStops, 'rtStepOver'), toggled: ['noStop'] },
@@ -261,7 +263,12 @@ export async function load () {
     modules[variant] = {};
     for (const name of names) {
       const id = root + variant + '/' + name + '.js';
-      try { modules[variant][name] = (await System.import(id)).scenarios; } catch (error) { throw new Error(`Loading ${id} failed: ${error.message}`); }
+      let exports;
+      try { exports = await System.import(id); } catch (error) { throw new Error(`Loading ${id} failed: ${error.message}`); }
+      modules[variant][name] = exports.scenarios;
+      // The source that a fixture exports as `doit` runs in each copy of the module as a workspace doit, before its toggle.
+      const doit = exports.doit && await runEval(exports.doit, { System, targetModule: id });
+      if (doit?.isError) throw new Error(`The doit of ${id} failed: ${doit.value}`);
       if (toggledVariants.includes(variant)) await System.get('@lively-env').moduleEnv(id).setDebuggingEnabled(true);
     }
   }

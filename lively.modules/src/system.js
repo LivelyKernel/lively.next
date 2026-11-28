@@ -190,12 +190,13 @@ function livelySystemEnv (System) {
     // TODO this is just a test, won't work in all cases...
     get itself () { return System.get(System.decanonicalize('lively.modules/index.js')); },
 
-    evaluationStart (moduleId) {
-      classHolder.module(System, moduleId).evaluationStart();
+    // `options`: see ModuleInterface>>evaluationStart
+    evaluationStart (moduleId, options) {
+      classHolder.module(System, moduleId).evaluationStart(options);
     },
 
-    evaluationEnd (moduleId) {
-      classHolder.module(System, moduleId).evaluationEnd();
+    evaluationEnd (moduleId, options) {
+      classHolder.module(System, moduleId).evaluationEnd(options);
     },
 
     dumpConfig () {

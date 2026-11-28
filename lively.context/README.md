@@ -102,18 +102,18 @@ receiver); `runWithCapturedBindings` supplies the missing ones itself.
 - The System Browser's module menu entry **Toggle module debugger interception**, or `await
   module(id).setDebuggingEnabled(true)` (`module` from `lively.modules`), enables interception
   explicitly, also without a `debugger;` statement. It wraps the current definitions without
-  rerunning the module: its classes and the functions of its function declarations, of its default
-  export and of its top-level variables declared with an arrow function or a function expression
-  that only their declaration assigns; after a workspace assigned such a variable or an exported
-  function declaration, the declaration's source runs in place of the assigned function. Until the
-  module is reloaded, its other functions run natively, and so does a class whose methods use
-  variables of a block or a function around it; warnings name such classes and the other functions
-  of top-level declarations except aliases (`const b = a`), such as the methods of an object literal
-  (`export const api = { load () {…} }`) and a variable that the module assigns elsewhere. Turned
-  off, the module's functions run natively again; closures created while it was on skip their stops,
-  or run past them with a one-time warning within a captured computation, and their exceptions reach
-  their callers unchanged. While it is on, the debugger reaches the module's variables and stops at
-  exceptions:
+  rerunning the module: the classes and functions that the module's evaluation created for its class
+  and function declarations, for its default export and for its top-level variables declared with an
+  arrow function or a function expression that only their declaration assigns. Until the module is
+  reloaded, its other functions run natively, and so does a class whose methods use variables of a
+  block or a function around it; warnings name such classes and the other functions of top-level
+  declarations except aliases (`const b = a`), such as the methods of an object literal
+  (`export const api = { load () {…} }`), a variable that the module assigns elsewhere, and a
+  function that a workspace doit assigned to a top-level variable or in place of a function
+  declaration, which runs as assigned. Turned off, the module's functions run natively again;
+  closures created while it was on skip their stops, or run past them with a one-time warning within
+  a captured computation, and their exceptions reach their callers unchanged. While it is on, the
+  debugger reaches the module's variables and stops at exceptions:
   - An Error that leaves a captured computation to code outside debugged code, such as an event
     handler, a timer, a workspace doit, a `then` callback (whose promise chain or `await` sees no
     rejection) or a closure that the module created before the toggle, opens the debugger, also

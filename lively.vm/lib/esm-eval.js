@@ -128,7 +128,7 @@ function getEs6Transpiler (System, options, env) {
 }
 
 function evalEnd (System, code, options, result) {
-  System.get('@lively-env').evaluationEnd(options.targetModule);
+  System.get('@lively-env').evaluationEnd(options.targetModule, { doit: true });
   System.debug && console.log(`[lively.module] runEval in module ${options.targetModule} done`);
 
   emit('lively.vm/doitresult', {
@@ -249,7 +249,7 @@ export function runEval (System, code, options) {
     targetModule: options.targetModule
   }, Date.now(), System);
 
-  System.get('@lively-env').evaluationStart(targetModule);
+  System.get('@lively-env').evaluationStart(targetModule, { doit: true });
 
   let result = vmRunEval(code, options);
 

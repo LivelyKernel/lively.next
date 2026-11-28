@@ -259,6 +259,7 @@ class ModuleInterface {
     this._observersOfTopLevelState = [];
 
     this._evaluationsInProgress = 0;
+    this._doitsInProgress = 0;
     this._evalId = 1;
 
     this.createdAt = this.lastModifiedAt = new Date();
@@ -868,11 +869,11 @@ class ModuleInterface {
 
   /**
    * Enables (`true`) or disables debugging of the loaded module without evaluating it again. Enabling records for
-   * debugging the module's classes and the functions of its function declarations, of its default export and of its
-   * top-level variables declared with an arrow function or a function expression that only their declaration
-   * assigns, as compiled code for debugging records them. Other functions of its top-level declarations, such as the
-   * methods of object literals or functions that code outside the module assigned, run natively and are named in one
-   * warning.
+   * debugging, as compiled code for debugging records them, the classes and functions that the module's evaluation of
+   * its source created for its class and function declarations, for its default export and for its top-level
+   * variables declared with an arrow function or a function expression that only their declaration assigns. Other
+   * functions of its top-level declarations, such as the methods of object literals or the functions that a workspace
+   * doit or other code outside the module assigned, run natively and are named in one warning.
    */
   async setDebuggingEnabled (enabled) {
     if (typeof enabled !== 'boolean') throw new TypeError('Expected a boolean debugger interception setting');
@@ -889,9 +890,11 @@ class ModuleInterface {
     for (const [name, value] of Object.entries(this.recorder)) {
       if (typeof value !== 'function') continue;
       let meta = value[Symbol.for('lively-object-meta')];
-      // SWC compiles `export default function f` without the location of `f`; its exporting declaration gives it.
-      const declaration = !meta && this.sourceExports()
-        .find(({ local, type, exported }) => local === name && type === 'function' && exports[exported] === value)?.decl;
+      // SWC compiles `export default function f` without the location of `f`; its exporting declaration gives it while
+      // that export holds the same function. An assignment to `f` from outside the module, such as a workspace doit,
+      // updates only an export named `f`.
+      const declaration = !meta && this.sourceExports().find(({ local, type, exported }) =>
+        local === name && exported !== name && type === 'function' && exports[exported] === value)?.decl;
       if (declaration) meta = { start: declaration.start, end: declaration.end, moduleSource: source };
       // The function of a variable's declaration, which the module stored when it evaluated that source.
       const node = !meta && functions.get(name);
@@ -1233,9 +1236,10 @@ class ModuleInterface {
     if (this.debuggingEnabled && typeof value === 'function' && meta?.kind === 'class') this.recordDebugClass(value, meta);
 
     if (typeof value === 'function') delete value[Symbol.for('lively-local-closure')];
-    // The functions without definition meta that the module's evaluation stores first under a variable, such as the
-    // arrow functions of its variable declarations, which the module toggle records (see setDebuggingEnabled).
-    if (typeof value === 'function' && !value[metaSym] && this.isEvalutionInProgress()) {
+    // The functions without definition meta that the module's evaluation of its own source stores first under a
+    // variable, such as the arrow functions of its variable declarations, which the module toggle records (see
+    // setDebuggingEnabled). Functions that a doit stores are left out.
+    if (typeof value === 'function' && !value[metaSym] && this.isEvaluatingOwnSource()) {
       const evaluated = this._evaluatedFunctions ||= new WeakMap();
       if (!evaluated.has(value)) evaluated.set(value, varName);
     }
@@ -1312,15 +1316,18 @@ class ModuleInterface {
   }
 
   // evaluationStart/End are also compiled into instrumented module code so are
-  // also activated during module executions
-  evaluationStart () {
+  // also activated during module executions. `doit`: the evaluation runs other source
+  // in the module, such as a workspace doit (see runEval of lively.vm).
+  evaluationStart ({ doit = false } = {}) {
     this.assertEnvironment();
     this.ensureRecord();
     this._evaluationsInProgress++;
+    if (doit) this._doitsInProgress++;
   }
 
-  evaluationEnd () {
+  evaluationEnd ({ doit = false } = {}) {
     this._evaluationsInProgress--;
+    if (doit) this._doitsInProgress--;
     if (this.debuggingEnabled) this.scheduleDebuggedExports();
     runScheduledExportChanges(this.System, this.id);
   }
@@ -1329,6 +1336,11 @@ class ModuleInterface {
 
   isEvalutionInProgress () {
     return this._evaluationsInProgress > 0;
+  }
+
+  /** Whether an evaluation of the module's own source is in progress, besides the doits (see evaluationStart). */
+  isEvaluatingOwnSource () {
+    return this._evaluationsInProgress > this._doitsInProgress;
   }
 
   env () { return this; }

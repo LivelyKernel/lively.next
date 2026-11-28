@@ -1,6 +1,7 @@
 /* global System, describe, beforeEach, afterEach, it */
 import { expect } from 'mocha-es6';
 import { resource } from 'lively.resources';
+import { runEval } from 'lively.vm';
 import { prepareSystem } from './helpers.js';
 import module from '../src/module.js';
 import { removeSystem, prepareSystem as reinitializeSystem } from '../src/system.js';
@@ -389,6 +390,33 @@ describe('module debugger interception', function () {
       expect(named[0][0]).includes(id).and.includes('api.load, handler, replaced');
     });
   }
+
+  // A module, loaded without interception, holds functions in an exported variable declared with an arrow function, in
+  // an exported function declaration and in a function declaration that only the module calls; a workspace doit in the
+  // module assigns other functions to the three. After the module toggle, they keep the doit's functions, called
+  // directly and by the module, and one warning names them; the arrow function and the function declaration that the
+  // doit leaves stop at their debugger statements.
+  it('keeps the functions that a workspace doit assigned to top-level variables before the module toggle', async () => {
+    S.debuggerInterception = false;
+    const body = 'if (x) debugger; return x + 1;';
+    const exports = await load(`export let assigned = x => { ${body} }; export function decl(x) { ${body} }` +
+      ` function inner(x) { ${body} } export const kept = x => { ${body} }; export function plain(x) { ${body} }` +
+      ' export function callAll(x) { return [assigned(x), decl(x), inner(x)]; }');
+    const doit = await runEval('assigned = x => "workspace assigned " + x; decl = x => "workspace decl " + x;' +
+      ' inner = function (x) { return "workspace inner " + x; }; 1', { System: S, targetModule: id });
+    expect(doit.isError, String(doit.value)).equals(false);
+    const mod = module(S, id), names = ['assigned', 'decl', 'inner'], assigned = names.map(name => mod.recorder[name]);
+    await mod.setDebuggingEnabled(true);
+    const intercepted = func => !!func[Symbol.for('lively-debug-interception')];
+    expect(names.map((name, i) => mod.recorder[name] === assigned[i])).deep.equals([true, true, true]);
+    expect([...assigned, exports.kept, exports.plain, exports.callAll].map(intercepted)).deep.equals([false, false, false, true, true, true]);
+    expect([exports.assigned(2), exports.decl(2), exports.callAll(2), stops.length]).deep.equals(
+      ['workspace assigned 2', 'workspace decl 2', ['workspace assigned 2', 'workspace decl 2', 'workspace inner 2'], 0]);
+    for (const call of [exports.kept, exports.plain]) await expectStop(call(2), 3);
+    const named = warnings.filter(([text]) => /until the module is reloaded/.test(text));
+    expect(named.length).equals(1);
+    expect(named[0][0]).includes(id).and.includes('reloaded: assigned, decl, inner');
+  });
 
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
