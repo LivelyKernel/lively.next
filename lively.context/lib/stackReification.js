@@ -630,13 +630,25 @@ export async function prepareCapturedFunction(func, names) {
     return interpreted;
 }
 
-const declaredFunctionIds = new Map();
-/** Whether the function at the lively-object-meta `meta` is the top-level function declaration `name` of its module source. */
-function declaresFunction(meta, name) {
+const declaredFunctionIds = new WeakMap();
+/**
+ * Whether the function at the lively-object-meta `meta` is the top-level function declaration `name` of its module
+ * source, a source of the module whose recorder is `recorder`. The module parses the source with lively.ast or, for
+ * syntax such as JSX or class static blocks, with the parser of its transpiler (see parseForDebugging); the
+ * declarations of the last source read for each recorder are kept.
+ */
+function declaresFunction(recorder, meta, name) {
     if (typeof meta?.moduleSource !== 'string') return false;
-    let ids = declaredFunctionIds.get(meta.moduleSource);
-    if (!ids) try { ids = query.topLevelDeclsAndRefs(parse(meta.moduleSource)).scope.funcDecls.map(node => node.id); } catch (error) { ids = []; }
-    return cacheCode(declaredFunctionIds, meta.moduleSource, ids).some(id => id?.name === name && meta.start <= id.start && id.end <= meta.end);
+    let entry = declaredFunctionIds.get(recorder);
+    if (entry?.source !== meta.moduleSource) {
+        const module = recorderModule(recorder);
+        let program;
+        try { program = module?.parseForDebugging ? module.parseForDebugging(meta.moduleSource) : parse(meta.moduleSource); } catch (error) { /* unparsed source */ }
+        const ids = ((program?.program || program)?.body || []).map(node => node.type.startsWith('Export') ? node.declaration : node)
+            .flatMap(node => node?.type === 'FunctionDeclaration' && node.id ? [node.id] : []);
+        declaredFunctionIds.set(recorder, entry = {source: meta.moduleSource, ids});
+    }
+    return entry.ids.some(id => id.name === name && meta.start <= id.start && id.end <= meta.end);
 }
 
 /**
@@ -648,7 +660,7 @@ function declaresFunction(meta, name) {
 function moduleOwnName(func, ast, bindings) {
     const name = ast.type === 'FunctionExpression' && ast.id?.name, recorder = bindings.__lvVarRecorder;
     if (name && recorder && !func[Symbol.for('lively-local-closure')] && Object.prototype.hasOwnProperty.call(recorder, name) &&
-        declaresFunction(func[Symbol.for('lively-object-meta')], name)) return name;
+        declaresFunction(recorder, func[Symbol.for('lively-object-meta')], name)) return name;
 }
 
 export function asRewrittenClosure(func, varMapping, astRegistry) {

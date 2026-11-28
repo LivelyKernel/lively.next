@@ -47,6 +47,7 @@ const fixtures = {
   asyncstops: exceptionStops,
   ownname: { module: entries.module, interpreted: entries.interpreted, toggled: ['noStop'] },
   params: { module: ['noStop', 'proceed', 'stepOver', 'stepInto'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
+  ownnamesyntax: { module: ['noStop', 'proceed', 'stepOver'], interpreted: ['noStop'], toggled: ['noStop'] },
   realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
@@ -70,9 +71,36 @@ const variants = {
 /** The variants whose interception `setDebuggingEnabled(true)` enables after loading. */
 const toggledVariants = ['toggled', 'toggledDebug'];
 
+/**
+ * A fixture source parsed with lively.ast or, for syntax that lively.ast does not read, with the parser of the module
+ * system's transpiler (see parseForDebugging), whose program has the same statement and declaration nodes.
+ */
+function parseFixture (source) {
+  try { return parse(source); } catch (error) {
+    const program = System.get('@lively-env').moduleEnv(here + 'harness.js').parseForDebugging(source)?.program;
+    if (!program) throw error;
+    return program;
+  }
+}
+
+/** The variables that the top level of the fixture `source` declares. */
+function moduleVariables (source) {
+  try { return query.topLevelDeclsAndRefs(parse(source)).declaredNames; } catch (error) { /* syntax that lively.ast does not read */ }
+  const program = parseFixture(source);
+  const names = pattern => pattern?.type === 'Identifier' ? [pattern.name] : pattern?.type === 'AssignmentPattern' ? names(pattern.left)
+    : pattern?.type === 'RestElement' ? names(pattern.argument) : pattern?.type === 'ArrayPattern' ? pattern.elements.flatMap(names)
+      : pattern?.type === 'ObjectPattern' ? pattern.properties.flatMap(property => names(property.value || property.argument)) : [];
+  return program.body.flatMap(node => {
+    const declaration = node.type.startsWith('Export') ? node.declaration : node;
+    if (declaration?.type === 'ImportDeclaration') return declaration.specifiers.map(specifier => specifier.local.name);
+    if (declaration?.type === 'VariableDeclaration') return declaration.declarations.flatMap(declarator => names(declarator.id));
+    return declaration?.id ? [declaration.id.name] : [];
+  });
+}
+
 /** The scenario functions of a fixture source: name, source range and body. */
 function scenarioNodes (source) {
-  const declaration = parse(source).body.find(node => node.declaration?.declarations?.[0].id.name === 'scenarios');
+  const declaration = parseFixture(source).body.find(node => node.declaration?.declarations?.[0].id.name === 'scenarios');
   return declaration.declaration.declarations[0].init.properties.map(({ key, value, method }) =>
     ({ name: key.name, method, start: value.start, end: value.end, body: value.body }));
 }
@@ -228,7 +256,7 @@ export async function load () {
     }
   }
   for (const name of names) {
-    const moduleNames = query.topLevelDeclsAndRefs(parse(sources[name + '.js'])).declaredNames;
+    const moduleNames = moduleVariables(sources[name + '.js']);
     scenarios[name] = scenarioNodes(sources[name + '.js']).map(node => {
       const source = (node.method ? 'function ' : '') + sources[name + '.js'].slice(node.start, node.end);
       const selfContained = !query.findGlobalVarRefs(parse('(' + source + ')')).some(ref => moduleNames.includes(ref.name));
