@@ -64,40 +64,77 @@ function updateModuleExports (System, moduleId, keysAndValues) {
       }
     }
 
-    if (existingExports.length) {
-      debug && console.log('[lively.vm es6 updateModuleExports] updating %s dependents of %s', record.importers.length, moduleId);
-      for (let i = 0, l = record.importers.length; i < l; i++) {
-        let importerModule = record.importers[i];
-        let importerIndex;
-        if (!importerModule.locked) {
-          // via the module bindings to importer modules we refresh the values
-          // bound in those modules by triggering the setters defined in the
-          // records of those modules
-          let found = importerModule.dependencies.some((dep, i) => {
-            importerIndex = i;
-            return dep && dep.name === record.name;
-          });
+    if (existingExports.length) updateImporters(System, record, record.importers, name => module(System, name));
+  });
+}
 
-          if (found) {
-            if (debug) {
-              let mod = module(System, importerModule.name);
-              console.log(`[lively.vm es6 updateModuleExports] calling setters of ${mod.package()?.name || '<unpackaged>'}/${mod.pathInPackage()}`);
-            }
+/**
+ * Run the setters with which the modules `importers` bind the exports of `record`. `moduleNamed` answers the module
+ * of an importer's name.
+ */
+function updateImporters (System, record, importers, moduleNamed) {
+  let debug = System.debug;
+  debug && console.log('[lively.vm es6 updateModuleExports] updating %s dependents of %s', importers.length, record.name);
+  for (let i = 0, l = importers.length; i < l; i++) {
+    let importerModule = importers[i];
+    let importerIndex;
+    if (!importerModule.locked) {
+      // via the module bindings to importer modules we refresh the values
+      // bound in those modules by triggering the setters defined in the
+      // records of those modules
+      let found = importerModule.dependencies.some((dep, i) => {
+        importerIndex = i;
+        return dep && dep.name === record.name;
+      });
 
-            // We could run the entire module again with
-            //   importerModule.execute();
-            // but this has too many unwanted side effects, so just run the
-            // setters:
-            const setter = importerModule.setters && importerModule.setters[importerIndex];
-            if (typeof setter !== 'function') continue;
-            module(System, importerModule.name).evaluationStart();
-            setter(record.exports);
-            module(System, importerModule.name).evaluationEnd();
-          }
+      if (found) {
+        if (debug) {
+          let mod = moduleNamed(importerModule.name);
+          console.log(`[lively.vm es6 updateModuleExports] calling setters of ${mod.package()?.name || '<unpackaged>'}/${mod.pathInPackage()}`);
         }
+
+        // We could run the entire module again with
+        //   importerModule.execute();
+        // but this has too many unwanted side effects, so just run the
+        // setters:
+        const setter = importerModule.setters && importerModule.setters[importerIndex];
+        if (typeof setter !== 'function') continue;
+        moduleNamed(importerModule.name).evaluationStart();
+        setter(record.exports);
+        moduleNamed(importerModule.name).evaluationEnd();
       }
     }
-  });
+  }
+}
+
+let importersOfRecords = null;
+/**
+ * The importers of the module whose record is `record`. A module loads, and starts to import other modules, in jobs of
+ * its own, so the importers of a record are read once per job; an importer that has been unloaded or reloaded since is
+ * left out.
+ */
+function importersInJob (System, record) {
+  if (!importersOfRecords) {
+    importersOfRecords = new WeakMap();
+    Promise.resolve().then(() => { importersOfRecords = null; });
+  }
+  let importers = importersOfRecords.get(record);
+  if (!importers) importersOfRecords.set(record, importers = record.importers);
+  return importers.length ? importers.filter(importer => System.loads?.[importer.name] === importer) : importers;
+}
+
+/**
+ * Update the existing export `name` of the loaded module `mod` to `value` for its importers, as updateModuleExports
+ * does, for frequent assignments such as those of debugged code: the modules involved are not looked up by their names,
+ * and the importers of `mod` are read once per job (see importersInJob).
+ */
+export function updateModuleExport (mod, name, value) {
+  const { System } = mod, record = mod.record();
+  record.exports[name] = value;
+  const importers = importersInJob(System, record);
+  if (!importers.length) return;
+  const loaded = System.get('@lively-env').loadedModules;
+  mod.updateRecord(record => updateImporters(System, record, importers, name => loaded[name] || module(System, name)));
 }
 
 export function runScheduledExportChanges (System, moduleId) {

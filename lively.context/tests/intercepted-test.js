@@ -421,6 +421,32 @@ describe('intercepted module semantics', function () {
     }
   });
 
+  it('assigns module variables in intercepted functions without looking modules up by name, and updates importers at once', async () => {
+    const countsId = 'local://intercepted-writes/counts.js', readerId = 'local://intercepted-writes/reader.js';
+    await resource(countsId).write('let hidden = 0; export let shown = 0, last = 0;\n' +
+      'export function bump(n) { for (let i = 0; i < n; i++) { hidden++; shown += 2; } return [hidden, shown]; }\n' +
+      'export function track(n, seen) { const log = []; for (let i = 1; i <= n; i++) { last = i; log.push(seen()); } return log; }\n' +
+      'export function stop() { debugger; }');
+    await resource(readerId).write('import { last } from "./counts.js"; export function seen() { return last; }');
+    const decanonicalize = System.decanonicalize;
+    try {
+      // Before a module imports it, the module has no importers whose setters look modules up. The first call
+      // compiles the function for debugging.
+      const counts = await System.import(countsId);
+      counts.bump(1);
+      let lookups = 0;
+      System.decanonicalize = function (...args) { lookups++; return decanonicalize.apply(this, args); };
+      const bumped = counts.bump(200);
+      System.decanonicalize = decanonicalize;
+      expect([bumped, counts.shown, lookups]).deep.equals([[201, 402], 402, 0]);
+      const reader = await System.import(readerId);
+      expect([counts.track(3, reader.seen), reader.seen(), counts.last]).deep.equals([[1, 2, 3], 3, 3]);
+    } finally {
+      System.decanonicalize = decanonicalize;
+      for (const id of [readerId, countsId]) { await moduleEnv(id).unload(); await resource(id).remove(); }
+    }
+  });
+
   it('keeps the callbacks of Array methods that a resumed or stepped frame calls in the computation', async () => {
     const arraysId = 'local://intercepted-arrays/arrays.js';
     await resource(arraysId).write('function label(i) { if (i === 2) debugger; return "L" + i; }\n' +

@@ -2,7 +2,7 @@ import { arr, obj, graph, string } from 'lively.lang';
 import { parse, parseFunction, parseMethod, escodegen, fuzzyParse, query } from 'lively.ast';
 import { computeRequireMap } from './dependencies.js';
 import { moduleSourceChange } from './change.js';
-import { scheduleModuleExportsChange, runScheduledExportChanges } from './import-export.js';
+import { scheduleModuleExportsChange, runScheduledExportChanges, updateModuleExport } from './import-export.js';
 import { Package } from './packages/package.js';
 import { isURL } from './url-helpers.js';
 import { emit, subscribe } from 'lively.notifications';
@@ -1083,12 +1083,40 @@ class ModuleInterface {
   }
 
   define (varName, value, exportImmediately = true, meta) {
-    // attaching source info to runtime objects
-
-    const { System, id, recorder } = this;
+    const { System, id } = this;
 
     System.debug && console.log(`[lively.modules] ${this.shortName()} defines ${varName}`);
 
+    value = this.storeVariable(varName, value, meta);
+
+    // exports update
+    if (!meta?.exportConflict) {
+      scheduleModuleExportsChange(
+        System, id, varName, value, false/* force adding export */);
+    }
+
+    // system event
+    this.notifyTopLevelObservers(varName);
+
+    // immediately update exports (recursivly) when flagged or when the module
+    // is not currently executing. During module execution we wait until the
+    // entire module is done to avoid triggering the expensive update process
+    // multiple times
+    // ...whether or not this is in accordance with an upcoming es6 module spec
+    // I don't know...
+    exportImmediately = exportImmediately || !this.isEvalutionInProgress();
+    if (exportImmediately) { runScheduledExportChanges(System, id); }
+
+    return value;
+  }
+
+  /**
+   * Store `value` as the variable `varName` in the recorder, with the source and module meta of a function or a class
+   * that `meta` defines, recorded for debugging where the module debugs it. Answers the stored value.
+   */
+  storeVariable (varName, value, meta) {
+    // attaching source info to runtime objects
+    const { recorder } = this;
     const metaSym = Symbol.for('lively-object-meta');
     const moduleSym = Symbol.for('lively-module-meta');
 
@@ -1117,25 +1145,24 @@ class ModuleInterface {
 
     // storing local module state
     recorder[varName] = value;
+    return value;
+  }
 
-    // exports update
-    if (!meta?.exportConflict) {
-      scheduleModuleExportsChange(
-        System, id, varName, value, false/* force adding export */);
+  /**
+   * Assign `value` to the top-level variable `varName` from code that the module does not compile, such as the code
+   * that the debugger runs, with the effects of an assignment of the module's compiled code (see define); only the
+   * assignment of an exported variable updates its importers. `exportConflict`: the module exports another variable
+   * under the name `varName`.
+   */
+  assignVariable (varName, value, exportConflict = false) {
+    const record = this.record(), exported = !exportConflict && !!record && varName in record.exports;
+    // While the module evaluates, its export changes wait until the evaluation ends (see define).
+    if (exported && this.isEvalutionInProgress() || this.System.get('@lively-env').pendingExportChanges[this.id]) {
+      return this.define(varName, value, false, { kind: 'assignment', exportConflict });
     }
-
-    // system event
+    value = this.storeVariable(varName, value);
+    if (exported) updateModuleExport(this, varName, value);
     this.notifyTopLevelObservers(varName);
-
-    // immediately update exports (recursivly) when flagged or when the module
-    // is not currently executing. During module execution we wait until the
-    // entire module is done to avoid triggering the expensive update process
-    // multiple times
-    // ...whether or not this is in accordance with an upcoming es6 module spec
-    // I don't know...
-    exportImmediately = exportImmediately || !this.isEvalutionInProgress();
-    if (exportImmediately) { runScheduledExportChanges(System, id); }
-
     return value;
   }
 

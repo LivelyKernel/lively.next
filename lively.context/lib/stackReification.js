@@ -490,16 +490,15 @@ function exportsOtherVariableAs(module, name) {
 
 /**
  * Define `names` on `bindings` as live views of the module `recorder`, listed under lively-debug-module-bindings.
- * An assignment goes through the module's variable definition callback, as in the compiled code of the module:
- * the module updates the export of the variable for its importers.
+ * An assignment has the effects of an assignment of the module's compiled code (see assignVariable in lively.modules):
+ * the module updates the export of an exported variable for its importers.
  */
 export function defineRecorderBindings(bindings, recorder, names) {
     const namesKey = Symbol.for('lively-debug-module-bindings'), module = recorder.__currentLivelyModule;
-    const define = module && recorder[module.varDefinitionCallbackName];
     if (!bindings[namesKey]) Object.defineProperty(bindings, namesKey, {value: []});
     for (const name of names) {
         defineBindingCell(bindings, name, {get value() { return recorder[name]; }, set value(value) {
-            if (typeof define === 'function') define(name, 'assignment', value, recorder, {exportConflict: exportsOtherVariableAs(module, name)});
+            if (module) module.assignVariable(name, value, exportsOtherVariableAs(module, name));
             else recorder[name] = value;
         }}, {checked: false, configurable: true});
         bindings[namesKey].push(name);
