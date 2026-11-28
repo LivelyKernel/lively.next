@@ -1072,6 +1072,9 @@ export class UnwindException {
         // call had in an earlier loop iteration until the call completes again. A frame that recorded no node yet
         // is at its first statement.
         pc = astIndex === undefined ? firstStatement(frame.getOriginalAst()) : custom.findNodeByAstIndex(frame.getOriginalAst(), astIndex);
+        // The node at which an exception leaves the frame that threw it did not complete: a value recorded for it
+        // comes from an earlier loop iteration, and the frame evaluates the node again when it resumes there.
+        if (!this.top && pc && !isControlSignal(this.error)) delete alreadyComputed[pc.astIndex];
         // A setter that stopped completes its assignment with the value that the assignment recorded.
         const setterResult = '__setterResult_' + pc?.astIndex;
         if (this.top && Object.prototype.hasOwnProperty.call(alreadyComputed, setterResult))

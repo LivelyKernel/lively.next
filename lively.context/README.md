@@ -120,9 +120,10 @@ receiver); `runWithCapturedBindings` supplies the missing ones itself.
   - An exception passes as natively, without a debugger, through a natively running function of the
     module, to a native caller that debugged code called, such as a built-in, and to debugged code
     that calls the function directly, also an async function.
-- At an exception stop, Proceed, Retry and Step Over evaluate the throwing expression again: a
-  `throw` statement stops again, a failed call succeeds once Edit Method has added the missing
-  method. Return supplies a value instead; closing the debugger gives the caller `undefined`.
+- At an exception stop, Proceed, Retry and Step Over evaluate the throwing expression again, also in
+  a later iteration of a loop: a `throw` statement stops again, a failed call succeeds once Edit
+  Method has added the missing method, and the `next()` of a generator that threw answers that it is
+  done. Return supplies a value instead; closing the debugger gives the caller `undefined`.
 - An intercepted module runs its functions rewritten. Generators and functions with a `for…of` loop
   run natively unless they have a `debugger;` statement of their own or, nested in another function,
   `debugger` or `with` anywhere in them; the debugger interprets those and a native one that Step

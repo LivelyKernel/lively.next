@@ -63,6 +63,11 @@ export function installModuleDebugger (System, { open } = {}) {
         console.warn('Lively debugger: the debugger cannot open, so the computation runs on without stopping:', error);
         // The exceptions of a computation that passes them on do not stop it (see exceptionStops).
         result.computation.passOn = true;
+        // The exception of an exception stop leaves the frame that threw it from there, as without the debugger, rather
+        // than its expression running again; a rejection that the frame resumes with throws at its await already.
+        const frame = result.currentFrame;
+        if (result.reason === 'exception' && !Object.prototype.hasOwnProperty.call(frame, 'pendingThrow') &&
+            !Object.prototype.hasOwnProperty.call(frame, 'awaitRejection')) frame.pendingThrow = {error: result.exception};
         new Promise(resolve => resolve(runPast(result))).then(settle, error => { result.settle(); fail(error); });
       };
       new Promise(resolve => resolve(runtime.open(result.suspend(), { onComplete: settle, onCancel: () => settle(undefined) }))).catch(runOn);

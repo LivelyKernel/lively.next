@@ -63,6 +63,8 @@ const STEP_ITERATORS = readme('Appendix / Stepping', 'a step that passes an exce
   'leaves open the for…of iterators that the exception leaves: a generator\'s finally block and an iterator\'s return() do not run, Proceed runs them');
 const LABELLED_CONTINUE = readme('Appendix / Stepping', 'in a function that the debugger interprets, a continue without label inside a labelled loop ends the function with ' +
   'undefined, also without a stop; continue with the label of the loop continues it');
+const RETRY = readme('Interception', 'at an exception stop, Retry evaluates the throwing expression again: the next() of a generator that threw ' +
+  'answers that it is done');
 const TOP_LEVEL_ARROW = readme('Appendix / this, new.target and strictness', 'a top-level arrow function of an intercepted module, which the debugger compiles ' +
   'from its own source, reads an undefined this as globalThis');
 
@@ -168,5 +170,7 @@ export const known = {
   'rejections@toggled/saveAll,saveAllStopInC,saveAllStopInA,saveAllBusy,saveGroups noStop': CAUGHT_OUTSIDE,
   'innerloops*/walk,walkIndexed stops': NATIVE_CALLER,
   'loops,loops@interpreted/labelledContinue noStop': LABELLED_CONTINUE,
-  'loops@interpreted/labelledIndexedContinue,labelledWhileContinue noStop': LABELLED_CONTINUE
+  'loops@interpreted/labelledIndexedContinue,labelledWhileContinue noStop': LABELLED_CONTINUE,
+  'retries@toggledDebug/nextAll retryClose': RETRY,
+  'retries@toggledDebug/selfStopThenSum proceed stepOver': EXCEPTION_STOP
 };

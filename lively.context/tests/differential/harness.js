@@ -83,7 +83,8 @@ const fixtures = {
   absentglobals: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: entries.interpreted,
     toggledDebug: ['proceed', 'stepOver', 'stepInto'] },
   returnedpromises: { module: ['noStop', 'proceed', 'stepOver', 'stepOut', 'roundtrip'], interpreted: ['noStop', 'proceed'],
-    toggledDebug: ['proceed'] }
+    toggledDebug: ['proceed'] },
+  retries: { module: ['noStop', 'openFails'], toggledDebug: ['proceed', 'stepOver', 'retryClose', 'openFails'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));
