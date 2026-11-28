@@ -1,7 +1,8 @@
 // Frames whose variables and parameters have names that lively.serializer2 reads on the objects it saves (id, _rev,
-// isMorph, constructor), and frames that hold plain objects with an id or _rev property, also with equal ids, at a stop
-// in a callee that a save and restore passes.
+// isMorph, constructor), and frames that hold plain objects and class instances with an id or _rev property, also with
+// equal ids, at a stop in a callee that a save and restore passes.
 class Item { constructor (name) { this.name = name; } }
+class Record { constructor (id, label) { this.id = id; this.label = label; } }
 function show (log, label) { log.push('show ' + label); debugger; return label; }
 function constId (log, item) { const id = item.id; show(log, id); return [id, item.name]; }
 function destructuredId (log, item) { const { id, name } = item; show(log, name); return [id, name]; }
@@ -23,6 +24,11 @@ function records (log, id) {
   return [record, doc, list, other, list[0] === other];
 }
 function idHolder (log, item) { const entry = { id: item.id, label: 'entry' }; show(log, item.name); return [entry, item.name, entry === item]; }
+function instances (log, id) {
+  const a = new Record(id, 'a'), b = new Record(id, 'b'), doc = Object.assign(new Record('r-1', 'doc'), { _rev: 3 });
+  show(log, 'instances');
+  return [a.id, a.label, b.id, b.label, a === b, doc.id, doc._rev];
+}
 
 export const scenarios = {
   constId: log => constId(log, { id: 'm1', name: 'item' }),
@@ -39,5 +45,6 @@ export const scenarios = {
   constructorParameter: log => constructorParameter(log, Item),
   constructorVariable: log => constructorVariable(log, new Item('item')),
   plainRecords: log => records(log, 'rec-1'),
-  plainIdOfAnotherObject: log => idHolder(log, { id: 'm1', name: 'item' })
+  plainIdOfAnotherObject: log => idHolder(log, { id: 'm1', name: 'item' }),
+  classInstancesWithEqualIds: log => instances(log, 'k-1')
 };

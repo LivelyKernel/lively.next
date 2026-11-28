@@ -1094,10 +1094,11 @@ export class Text extends Morph {
         : [this.selection.range]).map(ea => obj.select(ea, ['start', 'end']))
     };
 
-    // filter the anchors
+    // filter the anchors by their id, which is their snapshot id unless the pool saves them plainly (see savesPlainly of
+    // lively.serializer2), as inside a frame of a saved debugger
     if (snapshot.props.anchors && this.selection.isEmpty()) {
       snapshot.props.anchors.value = snapshot.props.anchors.value.filter(ref => {
-        return !ref.id.includes('selection-');
+        return !pool.resolveToObj(ref.id)?.id?.includes('selection-');
       });
     }
 

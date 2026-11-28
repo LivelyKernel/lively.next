@@ -222,14 +222,16 @@ describe('lively debugger', function () {
       } finally { runtime.open = open; relay.remove(); }
     }));
 
-  it('saves and reloads a debugger whose frame holds records with an id and _rev, also the id of a saved morph', () => withModule('records.js',
+  it('saves and reloads a debugger whose frame holds records and class instances with an id, also the id of a saved morph', () => withModule('records.js',
+    'export class Shadow { constructor (id, label) { this.id = id; this.label = label; } }\n' +
     'export function records (item) { const doc = { id: "r-1", _rev: 3, title: "t" }, entry = { id: item.id, label: "entry" };' +
-    ' const list = [{ id: 1, n: "a" }, { id: 2, n: "b" }], other = { id: 1, kind: "other" }; debugger;' +
-    ' return [doc, entry, list, other, item.name]; }\n',
+    ' const list = [{ id: 1, n: "a" }, { id: 2, n: "b" }], other = { id: 1, kind: "other" };' +
+    ' const view = new Shadow(item.id, "view"), a = new Shadow("k-1", "a"), b = new Shadow("k-1", "b"); debugger;' +
+    ' return [doc, entry, list, other, item.name, [view.id, view.label, a.label, b.label, a === b]]; }\n',
     async ({ records }) => {
       const item = new Morph({ name: 'saved item', fill: Color.red, position: pt(30, 40) }), runtime = installModuleDebugger(System);
       const open = runtime.open, expected = [{ id: 'r-1', _rev: 3, title: 't' }, { id: item.id, label: 'entry' },
-        [{ id: 1, n: 'a' }, { id: 2, n: 'b' }], { id: 1, kind: 'other' }, 'saved item'];
+        [{ id: 1, n: 'a' }, { id: 2, n: 'b' }], { id: 1, kind: 'other' }, 'saved item', [item.id, 'view', 'a', 'b', false]];
       let model;
       runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
       try {

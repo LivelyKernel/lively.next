@@ -173,15 +173,18 @@ export class ObjectPool {
   /**
    * Whether the pool saves `obj` plainly: under a generated snapshot id, so that its `id` is an ordinary property, and
    * with a snapshot that keeps an own `_rev` of `obj` in the restored object (see ownRev in ObjectRef.snapshotObject).
-   * That is a plain object, whose prototype is Object.prototype or null, inside an object marked
-   * lively-serialize-leniently, such as a record that a frame of a saved debugger holds. Elsewhere the id property of
-   * an object (see idPropertyName) is its snapshot id. The `_rev` of an object is the revision of its snapshot, which
-   * the restored object does not keep unless the object is saved plainly.
+   * That is an object that the pool adds inside an object marked lively-serialize-leniently, such as a record or a
+   * model object that a frame of a saved debugger holds: a plain object, whose prototype is Object.prototype or null,
+   * or another object that is not a morph and has no __serialization_id_property__. A morph keeps its id as snapshot
+   * id, and an object that the pool added before keeps its snapshot, so that an object that the frame and the saved
+   * world share restores as one object. Elsewhere the id property of an object (see idPropertyName) is its snapshot
+   * id. The `_rev` of an object is the revision of its snapshot, which the restored object does not keep unless the
+   * object is saved plainly.
    */
   savesPlainly (obj) {
     if (!this.lenientDepth) return false;
     const prototype = Object.getPrototypeOf(obj);
-    return prototype === Object.prototype || prototype === null;
+    return prototype === Object.prototype || prototype === null || (!obj.isMorph && !obj.__serialization_id_property__);
   }
 
   /**
@@ -472,7 +475,7 @@ export class ObjectRef {
       let keys = Object.getOwnPropertyNames(realObj);
       const props = {};
       const snapshot = snapshots[rev] = serializedObjMap[id] = { rev, props };
-      // The _rev of a plain object that the pool saves plainly is a property that the restored object keeps.
+      // The _rev of an object that the pool saves plainly is a property that the restored object keeps.
       if (this.plain && Object.prototype.hasOwnProperty.call(realObj, '_rev')) snapshot.ownRev = true;
       const pluginKeys = pool.plugin_propertiesToSerialize(this, snapshot, keys);
       if (pluginKeys) keys = pluginKeys;

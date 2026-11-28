@@ -229,11 +229,11 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   names their path. A restored frame holds copies of the objects it held, an array a copy for each
   reference, while its module, static class fields and the native caller of the stop keep the
   originals: a recursion that collects into an array that it passes down (`collect(child, out)`)
-  returns after a restore only what it collected before the save. Plain objects keep their `id` and
-  `_rev` and stay apart with equal ids; a class instance with an `id` is saved under it, as in every
-  snapshot: two with equal ids restore as one, and world loading sets that `id` to `null`, a morph's
-  to a new one, so a frame variable that holds a morph's id (`const id = item.id`) differs from
-  `item.id` after a restore.
+  returns after a restore only what it collected before the save. Objects other than morphs keep
+  their `id` and `_rev` and stay apart with equal ids. An object that the world holds too restores as
+  one object with the world's; world loading sets its `id` to `null`, as in every world snapshot,
+  unless the save meets it in the frame first. World loading gives a morph a new id, so a frame
+  variable that holds a morph's id (`const id = item.id`) differs from `item.id` after a restore.
 - **Saved computations.** A world saved while an `await` is pending restores it as a checkpoint
   without its operation: Proceed asks for the awaited result; a frame saved after Step Out of a call
   that returned a Promise makes the call again after a restore. Array and string iteration can be

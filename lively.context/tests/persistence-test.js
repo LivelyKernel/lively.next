@@ -25,6 +25,10 @@ export class SnapshotMorph {
   get isMorph() { return true; }
   get __serialization_id_property__() { return '_id'; }
 }
+/** A class instance with an id property of its own, as a model object keyed by the id of a morph. */
+export class SnapshotRecord {
+  constructor(id, label) { this.id = id; this.label = label; }
+}
 
 /** Saves and loads `state` three times, checking each generation. */
 function generations (state, check) {
@@ -178,6 +182,25 @@ describe('suspended continuation and closure persistence', function () {
     expect(JSON.parse(restored.continuation.resume())).deep.equals({record: {id: 'rec-1', _rev: 7, constructor: 'rec'},
       doc: {id: 'r-1', _rev: 3, title: 't'}, entry: {id: 'm-1', label: 'entry'}, list: [{id: 1, n: 'a'}, {id: 2, n: 'b'}],
       other: {id: 1, kind: 'other'}, item: 'saved item'});
+  });
+
+  it('restores the class instances of frames apart from a saved morph and from each other with equal ids, and one that the saved world holds too as its object', () => {
+    // `item` stands for a morph of the saved world, `view` holds its id, `a` and `b` hold an equal id, and the save
+    // reaches `shared`, which the world also holds, in the world or in the frame first. World loading gives a loaded
+    // morph a new id and sets the id of a loaded object of another kind that equals its snapshot id to null.
+    const reinitializeIds = (id, ref) => ref.realObj.isMorph ? 'new-' + id : null;
+    const source = 'function task(item, view, a, b, shared) { const records = [view, a, b]; debugger; return [records, a === b, shared, item]; }';
+    for (const worldFirst of [true, false]) {
+      const item = new SnapshotMorph('m-1', 'saved item'), shared = new SnapshotRecord('s-1', 'shared'), world = {item, shared};
+      const records = [new SnapshotRecord(item.id, 'view'), new SnapshotRecord('k-1', 'a'), new SnapshotRecord('k-1', 'b')];
+      const continuation = run(fn(source), null, [item, ...records, shared], {});
+      const restored = deserialize(JSON.parse(JSON.stringify(serialize(worldFirst ? {world, continuation} : {continuation, world}))), {reinitializeIds});
+      const [restoredRecords, same, restoredShared, restoredItem] = restored.continuation.resume();
+      expect([restored.world.item instanceof SnapshotMorph, restored.world.item.name, restored.world.item.id, restoredItem === restored.world.item,
+        ...restoredRecords.map(record => record instanceof SnapshotRecord && [record.id, record.label]), same, restoredShared === restored.world.shared,
+        restoredShared.label], worldFirst ? 'world first' : 'frame first')
+        .deep.equals([true, 'saved item', 'new-m-1', true, ['m-1', 'view'], ['k-1', 'a'], ['k-1', 'b'], false, true, 'shared']);
+    }
   });
 
   it('keeps the cooked and raw strings of template objects frozen when a continuation is saved', () => {

@@ -32,6 +32,11 @@ export class IdentifiedItem {
   get __serialization_id_property__ () { return '_id'; }
 }
 
+/** A class instance with an id property of its own, as a model object keyed by the id of a morph. */
+export class IdentifiedRecord {
+  constructor (id, label) { this.id = id; this.label = label; }
+}
+
 describe('object registration', () => {
   beforeEach(() => objPool = new ObjectPool());
 
@@ -476,9 +481,29 @@ describe('objects marked lively-serialize-leniently', () => {
         { id: 1, kind: 'b' }, { id: 'n-1', _rev: '2-x' }]);
   });
 
-  it('saves plain objects outside lenient objects under their id and their _rev as revision', () => {
-    const { snapshot } = serialize({ holder: { doc: { id: 'r-1', _rev: 3, title: 't' } } });
+  it('saves the class instances of a lenient object other than morphs under ids of their own, and an object that the ordinary graph holds too as one object', () => {
+    // `item` is saved under its _id, as a morph is; `view` holds that id, `a` and `b` hold an equal id, `doc` has an own
+    // _rev, and the save reaches `shared` in the ordinary graph or in the lenient object first.
+    const reinitializeIds = (id, ref) => ref.realObj instanceof IdentifiedItem ? 'new-' + id : null;
+    const record = value => value instanceof IdentifiedRecord && [value.id, value.label, value._rev];
+    for (const lenientFirst of [false, true]) {
+      const item = new IdentifiedItem('m-1', 'item'), shared = new IdentifiedRecord('s-1', 'shared'), holder = { item, shared };
+      const frame = { [lenient]: true, view: new IdentifiedRecord(item._id, 'view'), a: new IdentifiedRecord('k-1', 'a'),
+        b: new IdentifiedRecord('k-1', 'b'), doc: Object.assign(new IdentifiedRecord('r-1', 'doc'), { _rev: 3 }), shared };
+      const { id, snapshot } = serialize(lenientFirst ? { frame, holder } : { holder, frame });
+      const restored = deserialize({ id, snapshot: JSON.parse(JSON.stringify(snapshot)) }, { reinitializeIds });
+      expect([restored.holder.item instanceof IdentifiedItem, restored.holder.item._id, restored.holder.item.name,
+        ...['view', 'a', 'b', 'doc'].map(key => record(restored.frame[key])), restored.frame.shared === restored.holder.shared,
+        restored.holder.shared.label], lenientFirst ? 'lenient object first' : 'ordinary graph first')
+        .deep.equals([true, 'new-m-1', 'item', ['m-1', 'view', undefined], ['k-1', 'a', undefined], ['k-1', 'b', undefined],
+          ['r-1', 'doc', 3], true, 'shared']);
+    }
+  });
+
+  it('saves plain objects and class instances outside lenient objects under their id and their _rev as revision', () => {
+    const { snapshot } = serialize({ holder: { doc: { id: 'r-1', _rev: 3, title: 't' }, record: Object.assign(new IdentifiedRecord('k-1', 'r'), { _rev: 2 }) } });
     expect([snapshot['r-1'].rev, snapshot['r-1'].ownRev, Object.keys(snapshot['r-1'].props)]).deep.equals([3, undefined, ['id', '_rev', 'title']]);
+    expect([snapshot['k-1'].rev, snapshot['k-1'].ownRev, Object.keys(snapshot['k-1'].props)]).deep.equals([2, undefined, ['id', 'label', '_rev']]);
   });
 
   it('leaves out every object that the failing snapshot of a value added, so that no snapshot refers to a missing one', () => {
