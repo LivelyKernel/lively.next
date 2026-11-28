@@ -229,10 +229,20 @@ function startRun (func, log) {
   });
 }
 
-/** The outcome of `start(log)`; `driver` runs every debugger window that opens, as a user would. */
-async function outcome (start, driver, save) {
+/** Evaluates `source` as a workspace doit in the module `id` and answers its value; a failing doit throws its error. */
+async function doitIn (id, source) {
+  const { isError, value } = await runEval(source, { System, targetModule: id });
+  if (isError) throw value;
+  return value;
+}
+
+/**
+ * The outcome of `start(log)`; `driver` runs every debugger window that opens, as a user would. A scenario evaluates
+ * source as a workspace doit in the copy of its module `module` with `lvDiff.doit(source)`.
+ */
+async function outcome (start, driver, save, module) {
   const state = { log: new EffectLog(), stops: 0, windows: 0, limit: '' }, warnings = [], { warn, error } = console;
-  globalThis.lvDiff = { hits: 0, never: false, log: state.log };
+  globalThis.lvDiff = { hits: 0, never: false, log: state.log, doit: source => doitIn(module, source) };
   console.warn = console.error = (...args) => warnings.push(args.map(String).join(' ').slice(0, 300));
   let result;
   Promise.resolve().then(() => start(state.log)).then(value => ({ value }), error => ({ error })).then(settled => { result = settled; });
@@ -319,17 +329,18 @@ const compile = source => globalThis.Function('return (' + source + ')')();
  */
 export async function runSuite ({ modules, scenarios }, { fixture, entry, action, suite }, { report, starting, only }) {
   const save = action === 'save' || action === 'roundtripSave', stops = !['noStop', 'save'].includes(action);
+  const moduleOf = copy => root + copy + '/' + fixture + '.js';
   for (const { name, source, selfContained } of scenarios[fixture]) {
     const key = suite + '/' + name + ' ' + action;
     if (only && !only.test(key) || entry === 'run' && !selfContained || !starting(key)) continue;
-    const native = await outcome(entry === 'run' ? log => compile(variants.native(source))(log) : log => modules.native[fixture][name](log), null, save);
+    const native = await outcome(entry === 'run' ? log => compile(variants.native(source))(log) : log => modules.native[fixture][name](log), null, save, moduleOf('native'));
     // `retryClose` and `openFails` also reach the exception stop of a native exception that leaves the scenario.
     if (stops && !native.hits && !(['retryClose', 'openFails'].includes(action) && thrown(native))) continue;
     const variant = entry === 'interpreted' ? (stops ? 'interpreted' : 'interpretedNoStop') : entry === 'toggled' ? 'toggled'
       : entry === 'toggledDebug' ? (stops ? 'toggledDebug' : 'toggled') : stops ? 'debug' : 'noStop';
     const start = entry === 'run' ? log => startRun(compile(stops ? source : variants.noStop(source)), log) : log => modules[variant][fixture][name](log);
     failingOpen = action === 'openFails';
-    try { report({ key, native, debugged: await outcome(start, drivers[action], save) }); } finally { failingOpen = false; }
+    try { report({ key, native, debugged: await outcome(start, drivers[action], save, moduleOf(variant)) }); } finally { failingOpen = false; }
   }
 }
 

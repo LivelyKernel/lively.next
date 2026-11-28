@@ -474,6 +474,36 @@ describe('module debugger interception', function () {
     expect(named[0][0]).includes(id).and.match(/reloaded: g$/);
   });
 
+  // A module, loaded without interception, declares a function named like a global that its compiled code keeps out
+  // of its recorder, and a function that calls it. After the module toggle, the caller runs natively with one warning
+  // and calls the module's function: first called by a workspace doit in the module, and called by code outside the
+  // module after an evaluation of the module's edited source threw.
+  for (const throwing of [false, true]) {
+    it(`runs a function that uses a module variable named like a global natively after the module toggle, ${throwing ? 'also after an evaluation of the module threw' : 'also in a doit in the module'}`, async () => {
+      S.debuggerInterception = false;
+      const source = 'export function escape(s) { return "module escape " + s; } export function f(s) { return escape(s); }';
+      await load(source);
+      const mod = module(S, id);
+      if (throwing) {
+        const threw = await mod.changeSource(source + ' notDefinedAnywhere();').then(() => false, () => true);
+        expect(threw, 'the edited source throws').equals(true);
+        await mod.changeSource(source);
+      }
+      await mod.setDebuggingEnabled(true);
+      let first;
+      if (throwing) first = S.get(id).f('x');
+      else {
+        const doit = await runEval('f("x")', { System: S, targetModule: id });
+        expect(doit.isError, String(doit.value)).equals(false);
+        first = doit.value;
+      }
+      expect([first, S.get(id).f('y'), stops.length]).deep.equals(['module escape x', 'module escape y', 0]);
+      const native = warnings.filter(([text]) => /running natively/.test(text));
+      expect(native.length).equals(1);
+      expect([native[0][0], String(native[0][1])].join(' ')).includes(`for f in ${id}`).and.includes('The module variables escape');
+    });
+  }
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';

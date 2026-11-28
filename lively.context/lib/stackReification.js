@@ -465,8 +465,9 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
  * Add the module bindings that `ast` references to the closure `bindings` of a module function, also the variables
  * that the module declares under the names of globals that lively.ast knows, such as `escape` or `performance`. A
  * module compiled without debugging keeps its variables named like some globals out of its recorder: a function of
- * such a module that the module intercepts (see setDebuggingEnabled) and that uses one throws, once the module has
- * been evaluated, and runs natively.
+ * such a module that the module intercepts (see setDebuggingEnabled) and that uses one throws, also in a workspace
+ * doit in the module, and runs natively. While the module evaluates its own source (see isEvaluatingOwnSource of
+ * lively.modules), whose declarations may not have run yet, it does not throw.
  */
 export function addRecorderBindings(bindings, ast) {
     const recorder = bindings.__lvVarRecorder;
@@ -474,7 +475,7 @@ export function addRecorderBindings(bindings, ast) {
     const module = recorder.__currentLivelyModule, declared = moduleDeclarations(recorder, module?._source).names;
     const names = freeVariableNames(removeToplevelRecorderRefs(ast), declared).filter(name => !Object.prototype.hasOwnProperty.call(bindings, name));
     const held = name => { const descriptor = Object.getOwnPropertyDescriptor(recorder, name); return !!descriptor && !descriptor.get; };
-    const unreachable = module?.debuggingEnabled && !module.isEvalutionInProgress() ? names.filter(name => declared.has(name) && !held(name)) : [];
+    const unreachable = module?.debuggingEnabled && !module.isEvaluatingOwnSource() ? names.filter(name => declared.has(name) && !held(name)) : [];
     if (unreachable.length) {
         throw new Error(`The module variables ${unreachable.join(', ')} of ${module.id} are named like globals that the module's compiled ` +
             'code keeps out of its recorder; reload the module to debug the functions that use them');
