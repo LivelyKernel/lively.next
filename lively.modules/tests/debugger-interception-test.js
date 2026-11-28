@@ -504,6 +504,47 @@ describe('module debugger interception', function () {
     });
   }
 
+  // A module with a debugger statement, compiled for debugging, declares a function named like a global that its
+  // compiled code keeps out of its recorder and a function that calls it, exports a function as its default and under
+  // another name, and exports a variable under the name of another variable, which one of its functions assigns. As
+  // the System Browser saves it, its source is evaluated in place, also after an evaluation of an edited source threw;
+  // as the modules of the default loader do when it notifies the change, the module then resets the source that
+  // source() reads. Then the caller calls the module's function, the default and the renamed export stop at the
+  // debugger statement, and the assignment leaves the export, also for an importer.
+  for (const throwing of [false, true]) {
+    it(`runs the functions of a module compiled for debugging with its declarations after an evaluation of its source in place${throwing ? ' that follows one that threw' : ''}`, async () => {
+      const source = 'export function escape(s) { return "module escape " + s; } export function f(s) { return escape(s); }' +
+        ' function g(n) { if (n) debugger; return n + 1; } export default g; export { g as alias };' +
+        ' let other = "other", name = "name"; export { other as name }; export function setName(v) { name = v; return name; }';
+      await load(source);
+      const importer = await load('import { name } from "./task.js"; export function readName() { return name; }', {name: dir + 'reader.js'});
+      const mod = module(S, id), changeSource = edited => mod.changeSource(edited).finally(() => mod.reset());
+      if (throwing) {
+        const threw = await changeSource(source + ' notDefinedAnywhere();').then(() => false, () => true);
+        expect(threw, 'the edited source throws').equals(true);
+      }
+      await changeSource(source);
+      const exports = S.get(id);
+      expect([mod.debuggingEnabled, mod._source, exports.f('x y'), exports.setName('assigned'), exports.name, importer.readName(), stops.length])
+        .deep.equals([true, null, 'module escape x y', 'assigned', 'other', 'other', 0]);
+      for (const call of [exports.default, exports.alias]) await expectStop(call(2), 3);
+      expect(warnings).deep.equals([]);
+    });
+  }
+
+  // A module, loaded without interception, holds an arrow function in an exported variable and an exported function
+  // declaration; an edited source that changes both is saved without its evaluation. After the module toggle, both
+  // run the source that the module evaluated, without a warning, and stop at their debugger statements.
+  it('records the functions of the evaluated source with the module toggle after a change of the source without its evaluation', async () => {
+    S.debuggerInterception = false;
+    const source = 'export const arrow = x => { if (x) debugger; return "arrow " + x; }; export function decl(x) { if (x) debugger; return "decl " + x; }';
+    const exports = await load(source), mod = module(S, id);
+    await mod.changeSource(source.replace(/"(arrow|decl) "/g, '"edited $1 "'), { doEval: false });
+    await mod.setDebuggingEnabled(true);
+    expect([exports.arrow(0), exports.decl(0), warnings.length]).deep.equals(['arrow 0', 'decl 0', 0]);
+    for (const call of [exports.arrow, exports.decl]) await expectStop(call(1), call === exports.arrow ? 'arrow 1' : 'decl 1');
+  });
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';

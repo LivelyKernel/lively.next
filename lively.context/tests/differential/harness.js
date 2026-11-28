@@ -61,6 +61,7 @@ const fixtures = {
   varfuncs: { module: ['noStop', 'proceed', 'stepInto'], toggled: ['noStop'] },
   doits: { module: ['noStop', 'proceed'], interpreted: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed'] },
   throwndoits: { module: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed'] },
+  saved: { module: ['noStop', 'proceed'], toggled: ['noStop'], toggledDebug: ['proceed'] },
   patterns: { ...saving(entries, 'rtStepOver'), interpreted: [...entries.interpreted, 'stepOver', 'stepOut'], toggled: ['noStop'],
     toggledDebug: ['proceed', 'stepOver', 'roundtrip'] },
   getters: { ...saving(exceptionStops, 'rtStepOver'), toggled: ['noStop'] },
@@ -287,6 +288,11 @@ export async function load () {
       let exports;
       try { exports = await System.import(id); } catch (error) { throw new Error(`Loading ${id} failed: ${error.message}`); }
       if (exports.throwingEdit) await evaluateThrowingEdit(id, exports.throwingEdit);
+      // A fixture that exports `evaluatedInPlace` is evaluated in place with its own source, as the System Browser saves it.
+      if (exports.evaluatedInPlace) {
+        const mod = System.get('@lively-env').moduleEnv(id);
+        await mod.changeSource(await mod.source());
+      }
       modules[variant][name] = exports.scenarios;
       // The source that a fixture exports as `doit` runs in each copy of the module as a workspace doit, before its toggle.
       const doit = exports.doit && await runEval(exports.doit, { System, targetModule: id });

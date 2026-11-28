@@ -463,7 +463,8 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
 
 /**
  * Add the module bindings that `ast` references to the closure `bindings` of a module function, also the variables
- * that the module declares under the names of globals that lively.ast knows, such as `escape` or `performance`. A
+ * that the module's evaluated source (see evaluatedSource of lively.modules) declares under the names of globals that
+ * lively.ast knows, such as `escape` or `performance`. A
  * module compiled without debugging keeps its variables named like some globals out of its recorder: a function of
  * such a module that the module intercepts (see setDebuggingEnabled) and that uses one throws, also in a workspace
  * doit in the module, and runs natively. While the module evaluates its own source (see isEvaluatingOwnSource of
@@ -472,7 +473,7 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
 export function addRecorderBindings(bindings, ast) {
     const recorder = bindings.__lvVarRecorder;
     if (!recorder) return;
-    const module = recorder.__currentLivelyModule, declared = moduleDeclarations(recorder, module?._source).names;
+    const module = recorder.__currentLivelyModule, declared = moduleDeclarations(recorder, module?.evaluatedSource()).names;
     const names = freeVariableNames(removeToplevelRecorderRefs(ast), declared).filter(name => !Object.prototype.hasOwnProperty.call(bindings, name));
     const held = name => { const descriptor = Object.getOwnPropertyDescriptor(recorder, name); return !!descriptor && !descriptor.get; };
     const unreachable = module?.debuggingEnabled && !module.isEvaluatingOwnSource() ? names.filter(name => declared.has(name) && !held(name)) : [];

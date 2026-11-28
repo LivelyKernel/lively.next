@@ -65,8 +65,6 @@ const LABELLED_CONTINUE = readme('Appendix / Stepping', 'in a function that the 
   'undefined, also without a stop; continue with the label of the loop continues it');
 const TOP_LEVEL_ARROW = readme('Appendix / this, new.target and strictness', 'a top-level arrow function of an intercepted module, which the debugger compiles ' +
   'from its own source, reads an undefined this as globalThis');
-const SOURCE_AFTER_EDIT = 'after an evaluation of its source in place (changeSource), a module holds no source until it is read again, ' +
-  'so debugged code of a module compiled for debugging reads the module variables named like globals, such as escape, as the globals';
 
 export const known = {
   'flow/stopInGenerator,stopInDelegatedGenerator stops': NATIVE_ITERATION,
@@ -170,6 +168,5 @@ export const known = {
   'rejections@toggled/saveAll,saveAllStopInC,saveAllStopInA,saveAllBusy,saveGroups noStop': CAUGHT_OUTSIDE,
   'innerloops*/walk,walkIndexed stops': NATIVE_CALLER,
   'loops,loops@interpreted/labelledContinue noStop': LABELLED_CONTINUE,
-  'loops@interpreted/labelledIndexedContinue,labelledWhileContinue noStop': LABELLED_CONTINUE,
-  'throwndoits/globalName noStop': SOURCE_AFTER_EDIT
+  'loops@interpreted/labelledIndexedContinue,labelledWhileContinue noStop': LABELLED_CONTINUE
 };

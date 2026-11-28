@@ -332,18 +332,14 @@ test:
   from its own source (the function that `run` receives, one created outside debugged code that Step
   Into enters and the functions nested in it, a closure of a natively running function of an
   intercepted module) is strict only with its own `'use strict'`.
-- **Modules.** While lively.modules holds no source of a module, debugged code that assigns a
-  variable named like another variable's renamed export (`export { other as name }`) also updates
-  that export. Compiled module code keeps variables named like some globals out of the recorder
+- **Modules.** Compiled module code keeps variables named like some globals out of the recorder
   (`escape`, `atob`, `fetch`, `self`, `closed`, `performance`, …, in the browser also `URL`,
   `TextEncoder`, `Request`, `Response`): Step Into a function of a module without interception that
   uses one reads the global. A module compiled for debugging records them, except `System`, which
   debugged code reads as the module system, and `undefined`, whose functions run natively and warn;
   after the toggle, functions that use one run natively and warn until the module is reloaded. The
   toggle counts a function that the module's evaluation assigns after a top-level `await`, while a
-  workspace doit runs in the module, as the doit's: it runs natively, and the warning names it. It
-  wraps arrow functions and function expressions with their text in the module's current source,
-  also text that the module has not evaluated (`changeSource(…, {doEval: false})`). While
+  workspace doit runs in the module, as the doit's: it runs natively, and the warning names it. While
   interception applies, a `fastLoad=false` world downloads a module whose source or id mentions the
   word `debugger` at every load.
 - **Stepping.** A stopping setter of debugged code that a destructuring target assigns (`[o.p] =

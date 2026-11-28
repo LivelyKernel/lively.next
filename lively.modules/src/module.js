@@ -202,8 +202,9 @@ const resolvedCompilerReferences = new Map();
  * The compiled function `source` of `module`, in which the references to the variables of the compiled module code
  * that hold its recorder and its source reach them through the module in the recorder, as in the definitions that
  * assign module variables: the debugger resolves the recorder only as the object of a named member, such as
- * `__lvVarRecorder.x`. The source is read as the `moduleSource` of the location of a definition; the closures that
- * the compiled code records name it for the debugger, which reads these records.
+ * `__lvVarRecorder.x`. The source, the module's evaluated source (see evaluatedSource), is read as the `moduleSource`
+ * of the location of a definition; the closures that the compiled code records name it for the debugger, which reads
+ * these records.
  */
 function compilerReferencesResolved (source, { recorderName, sourceAccessorName }) {
   const names = [regExpEscape(recorderName) + '(?!\\s*\\.)', ...sourceAccessorName ? ['moduleSource:\\s*' + regExpEscape(sourceAccessorName)] : []];
@@ -213,6 +214,7 @@ function compilerReferencesResolved (source, { recorderName, sourceAccessorName 
   const identifier = name => ({ type: 'Identifier', name });
   const member = (object, property) => ({ type: 'MemberExpression', computed: false, object, property: identifier(property) });
   const module = () => member(identifier(recorderName), '__currentLivelyModule');
+  const evaluatedSource = () => ({ type: 'CallExpression', callee: member(module(), 'evaluatedSource'), arguments: [] });
   const named = (node, key) => !node.computed && (node.type === 'MemberExpression' || key === 'key');
   const ast = parseFunction(source);
   for (const nodes = [ast]; nodes.length;) {
@@ -222,7 +224,7 @@ function compilerReferencesResolved (source, { recorderName, sourceAccessorName 
       children.forEach((child, i) => {
         if (child?.type !== 'Identifier' || named(node, key)) return;
         const resolved = child.name === recorderName ? member(module(), 'recorder')
-          : child.name === sourceAccessorName && node.type === 'Property' && node.key.name === 'moduleSource' ? member(module(), '_source') : undefined;
+          : child.name === sourceAccessorName && node.type === 'Property' && node.key.name === 'moduleSource' ? evaluatedSource() : undefined;
         if (!resolved) return;
         if (Array.isArray(value)) value[i] = resolved; else node[key] = resolved;
       });
@@ -263,6 +265,8 @@ class ModuleInterface {
     // The evaluations of the module's source that run and that await at its top level (see evaluateOwnSource).
     this._ownEvaluationsRunning = 0;
     this._ownEvaluationsAwaiting = 0;
+    // The source of the module's last evaluation of its source (see evaluatedSource).
+    this._evaluatedSource = null;
     this._evalId = 1;
 
     this.createdAt = this.lastModifiedAt = new Date();
@@ -662,14 +666,28 @@ class ModuleInterface {
     return true;
   }
 
-  /** The top-level scope of the module's source (see query.topLevelDeclsAndRefs of lively.ast), read once per source. */
-  sourceScope () {
-    return this._scope || (this._scope = query.topLevelDeclsAndRefs(fuzzyParse(this._source)).scope);
+  /**
+   * The source of the module's variables: the source of its last evaluation of its source (see evaluateOwnSource),
+   * which defined them, or the source that the module read last while it has not evaluated one. A change of the
+   * module's source (changeSource) evaluates it and then resets the source that `source()` reads, not this one.
+   */
+  evaluatedSource () {
+    return this._evaluatedSource ?? this._source;
   }
 
-  /** The exports that the module's source declares (see query.exports of lively.ast), read once per source. */
+  /**
+   * The top-level scope of the module's evaluated source (see evaluatedSource and query.topLevelDeclsAndRefs of
+   * lively.ast), read once per source.
+   */
+  sourceScope () {
+    const source = this.evaluatedSource();
+    if (this._sourceScope?.source !== source) this._sourceScope = { source, scope: query.topLevelDeclsAndRefs(fuzzyParse(source)).scope };
+    return this._sourceScope.scope;
+  }
+
+  /** The exports that the module's evaluated source declares (see query.exports of lively.ast), read once per source. */
   sourceExports () {
-    if (!this._source) return [];
+    if (!this.evaluatedSource()) return [];
     const scope = this.sourceScope();
     if (!exportsOfScopes.has(scope)) exportsOfScopes.set(scope, query.exports(scope));
     return exportsOfScopes.get(scope);
@@ -885,7 +903,7 @@ class ModuleInterface {
       return this.debuggingEnabled;
     }
     await this.ensureModuleDebugger();
-    const source = await this.source();
+    const source = this.evaluatedSource() ?? await this.source();
     // Every class and function is read, and its methods checked to be redefinable, before the first one changes.
     const changes = [], exports = this.record()?.exports ?? {}, native = [];
     const { functions, methods } = source ? topLevelFunctions(this.sourceScope()) : { functions: new Map(), methods: new Map() };
@@ -1287,7 +1305,7 @@ class ModuleInterface {
       const current = isPending ? pending[exported] : record.exports[exported];
       let value = local ? this.recorder[local] : current;
       if (!local && (type === 'function' || isFunctionExpression(decl)) && typeof value === 'function' && !intercepted(value)) {
-        value = this.recordDebugClosure(value, {}, decl.start, decl.end, this._source, 'default', undefined, undefined, undefined, true);
+        value = this.recordDebugClosure(value, {}, decl.start, decl.end, this.evaluatedSource(), 'default', undefined, undefined, undefined, true);
       }
       if (value !== current && intercepted(value)) scheduleModuleExportsChange(this.System, this.id, exported, value, true);
     }
@@ -1345,9 +1363,11 @@ class ModuleInterface {
    * Runs `execute`, the function of the module's registration that evaluates its compiled source, and answers its
    * result. The evaluation runs until `execute` returns or throws; where the module awaits at its top level, it then
    * awaits until the promise that `execute` answers settles. The evaluationEnd that the compiled source calls at its
-   * end does not run where its top-level code throws.
+   * end does not run where its top-level code throws. The source that the module read to compile it (see
+   * customTranslate) becomes the module's evaluated source (see evaluatedSource).
    */
   evaluateOwnSource (execute) {
+    this._evaluatedSource = this._source;
     this._ownEvaluationsRunning++;
     let result;
     try { result = execute(); } finally { this._ownEvaluationsRunning--; }
