@@ -1139,8 +1139,13 @@ function captureRuntimeClosures(program, options) {
     }
     return t.ObjectProperty(t.StringLiteral(binding.identifier.name), t.cloneNode(cell));
   }));
-  // The class transform passes them to the class system, which records the methods where the class is defined.
-  for (const {path, bindings} of recordedClasses) path.node[classDebugBindings] = bindings ? captures(bindings) : t.NullLiteral();
+  // The class transform passes them to the class system, which records the methods where the class is defined. They
+  // name the module of the evaluation that defines the class, which records them (see recordDebugClass).
+  for (const {path, bindings} of recordedClasses) {
+    const cells = bindings ? captures(bindings) : t.NullLiteral();
+    if (bindings) cells.properties.push(t.ObjectProperty(t.CallExpression(t.MemberExpression(t.Identifier('Symbol'), t.Identifier('for')), [t.StringLiteral('lively-debug-module')]), t.cloneNode(module, true), true));
+    path.node[classDebugBindings] = cells;
+  }
   for (const {path, parent, bindings, usesClassSuper, lexicalFlags, name, moduleBinding} of recorded) {
     const fn = path.node;
     const call = t.CallExpression(t.MemberExpression(t.cloneNode(module, true), t.Identifier(fn.extra?.livelyDebugMethod ? 'recordDebugMethod' : 'recordDebugClosure')), [

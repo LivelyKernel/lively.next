@@ -154,6 +154,9 @@ function unsupportedMethodSyntax (node) {
 // that definition.
 const debugRecordedDefinitions = new WeakMap();
 
+// The class plans of interfaces that a reload replaced (see debugClassPlans), per recorder of their evaluation.
+const detachedDebugClassPlans = new WeakMap();
+
 // The exports that a module source declares, per top-level scope of the source (see sourceExports).
 const exportsOfScopes = new WeakMap();
 
@@ -423,7 +426,7 @@ class ModuleInterface {
    * module): its recorder and observers, and the source of its last evaluation with what the debugger read from it
    * (see evaluatedSource, sourceScope, debugClassPlan and define). The subscription of the interface to
    * lively.modules/modulechanged keeps the replaced interface reachable. The code of the replaced evaluation keeps
-   * using its recorder, which the interface refers to weakly (see evaluationRecorder).
+   * using its recorder, which the interface refers to weakly (see detachedEvaluationRecorder).
    */
   unloadEnv () {
     if (this._recorder) this._detachedRecorder = new WeakRef(this._recorder);
@@ -729,10 +732,20 @@ class ModuleInterface {
 
   /**
    * The recorder of the code that the module's last evaluation compiled: the module's recorder or, for an interface
-   * that a reload replaced (see unloadEnv), the recorder that the code of its evaluation uses while that code holds it.
+   * that a reload replaced, the recorder of its evaluation (see detachedEvaluationRecorder).
    */
   evaluationRecorder () {
-    return this._recorder || this._detachedRecorder?.deref() || this.recorder;
+    return this.detachedEvaluationRecorder() || this.recorder;
+  }
+
+  /**
+   * For an interface that a reload replaced (see unloadEnv), the recorder that the code of its evaluation uses, while
+   * that code holds it, also when the interface prepared a recorder of its own afterwards (see recorder). Undefined for
+   * the interface that the module has.
+   */
+  detachedEvaluationRecorder () {
+    const recorder = this._detachedRecorder?.deref();
+    return recorder && this.System.get('@lively-env').loadedModules[this.id] !== this ? recorder : undefined;
   }
 
   prepareRecorder () {
@@ -978,9 +991,13 @@ class ModuleInterface {
   /**
    * Records the methods of `klass` for debugging (see debugClassChanges). `bindings`, which a module compiled for
    * debugging passes where the class is defined, are the binding cells of the variables around the class that its
-   * methods use, or null when the debugger cannot reach one of them.
+   * methods use, or null when the debugger cannot reach one of them. They name the module interface of the evaluation
+   * that defines the class, which records its methods with the variables of that evaluation; the class system passes
+   * the interface that the module has, another one for code from before a reload.
    */
   recordDebugClass (klass, meta, bindings) {
+    const evaluating = bindings?.[Symbol.for('lively-debug-module')];
+    if (evaluating && evaluating !== this) return evaluating.recordDebugClass(klass, meta, bindings);
     if (bindings !== undefined) debugRecordedDefinitions.set(klass, meta?.evalId);
     for (const change of this.debugClassChanges(klass, meta, bindings)) change();
   }
@@ -1013,8 +1030,7 @@ class ModuleInterface {
    */
   debugClassPlan (meta) {
     const { moduleSource, start } = meta;
-    if (this._debugClassPlans?.moduleSource !== moduleSource) this._debugClassPlans = {moduleSource, plans: new Map()};
-    const { plans } = this._debugClassPlans, key = start + ':' + meta.end;
+    const { plans } = this.debugClassPlans(moduleSource), key = start + ':' + meta.end;
     if (plans.has(key)) return plans.get(key);
     const classNode = this.classNodeOfSource(meta), offset = start - 1, members = classNode?.body.body || [];
     const methods = members.filter(method => ['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type));
@@ -1037,12 +1053,27 @@ class ModuleInterface {
   }
 
   /**
+   * The classes of `moduleSource` that debugClassPlan read, and the syntax tree that usesLocalVariables parsed from it.
+   * An interface that a reload replaced keeps them for the code of its evaluation while that code holds its recorder
+   * (see detachedEvaluationRecorder).
+   */
+  debugClassPlans (moduleSource) {
+    const detached = this.detachedEvaluationRecorder();
+    let state = detached ? detachedDebugClassPlans.get(detached) : this._debugClassPlans;
+    if (state?.moduleSource !== moduleSource) {
+      state = {moduleSource, plans: new Map()};
+      if (detached) detachedDebugClassPlans.set(detached, state); else this._debugClassPlans = state;
+    }
+    return state;
+  }
+
+  /**
    * Whether the methods of the class that `meta` locates use a variable of a block or a function around the class,
    * whose cells only a compilation for debugging creates. For a module source that only the module's transpiler
    * reads, whether the class lies in a block or a function.
    */
   usesLocalVariables (meta) {
-    const state = this._debugClassPlans, { start, end } = meta;
+    const state = this.debugClassPlans(meta.moduleSource), { start, end } = meta;
     if (!('ast' in state)) {
       try {
         state.ast = parse(state.moduleSource);
@@ -1247,12 +1278,14 @@ class ModuleInterface {
   }
 
   /**
-   * Store `value` as the variable `varName` in the recorder, with the source and module meta of a function or a class
-   * that `meta` defines, recorded for debugging where the module debugs it. Answers the stored value.
+   * Store `value` as the variable `varName` in the evaluation recorder (see evaluationRecorder), with the source and
+   * module meta of a function or a class that `meta` defines, recorded for debugging where the module debugs it.
+   * Answers the stored value. On an interface that a reload replaced, the assignments of the code of its evaluation
+   * reach the recorder of that code.
    */
   storeVariable (varName, value, meta) {
     // attaching source info to runtime objects
-    const { recorder } = this;
+    const recorder = this.evaluationRecorder();
     const metaSym = Symbol.for('lively-object-meta');
     const moduleSym = Symbol.for('lively-module-meta');
 
@@ -1346,7 +1379,7 @@ class ModuleInterface {
     const ignored = [
       'createOrExtendES6ClassForLively',
       'lively.capturing-declaration-wrapper'];
-    const rec = this.recorder;
+    const rec = this.evaluationRecorder();
     if (ignored.includes(key)) return;
     this._observersOfTopLevelState.forEach(fn => fn(key, rec[key]));
   }

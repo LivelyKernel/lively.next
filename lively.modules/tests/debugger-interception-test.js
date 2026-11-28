@@ -609,6 +609,43 @@ describe('module debugger interception', function () {
     });
   }
 
+  // The main module of a package, compiled for debugging, imports a function and declares a constant and a variable.
+  // Its function `collect` runs natively (a for…of loop and no debugger statement of its own): it assigns the variable,
+  // creates a closure per item and an instance of a class that it declares. The function from before a reload that
+  // gives the module a new interface runs twice after the reload. The closures and the instance answer the values of
+  // the evaluation that created them, without a stop, also those created after the first assignment; the assignments
+  // reach the variable of that evaluation. The replaced interface holds no recorder, and neither interface holds class
+  // plans of the earlier source.
+  for (const [reload, run] of Object.entries(reloads)) {
+    it(`runs the closures and classes that a function from before ${reload} creates natively after assigning a module variable`, async () => {
+      const pkg = dir + 'pkg', main = pkg + '/index.js', dep = pkg + '/dep.js';
+      const source = n => `import { join } from './dep.js';
+        const SCALE = ${n};
+        let last = 0;
+        export function collect (items) {
+          const made = [];
+          for (const x of items) { last = x; made.push(() => join(x, x * SCALE)); }
+          class Local { get value () { return join(last, SCALE); } }
+          made.push(new Local());
+          return made;
+        }
+        export function stop (pause) { if (pause) debugger; return last; }`;
+      await resource(pkg + '/package.json').write(JSON.stringify({ name: 'pkg', version: '0.1.0', main: 'index.js' }));
+      await resource(dep).write('export function join (a, b) { return a + ":" + b; }');
+      await resource(main).write(source(2));
+      await registerPackage(S, pkg);
+      const old = await importPackage(S, pkg), replaced = module(S, main);
+      await resource(main).write(source(3));
+      await run({ pkg, main, dep });
+      const values = [[1], [2, 4]].map(items => old.collect(items).map(made => typeof made === 'function' ? made() : made.value));
+      const plans = [replaced, module(S, main)].map(mod => mod._debugClassPlans?.moduleSource ?? null);
+      expect([module(S, main) !== replaced, ...values, old.stop(false), S.get(main).stop(false), stops.length, replaced._recorder, ...plans])
+        .deep.equals([true, ['1:2', '1:2'], ['2:4', '4:8', '4:2'], 4, 0, 0, null, null, null]);
+      await expectStop(old.stop(true), 4);
+      expect(warnings).deep.equals([]);
+    });
+  }
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';
