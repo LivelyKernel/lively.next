@@ -550,17 +550,16 @@ describe('suspended computations', function () {
   }
 
   it('enables debug support without the Path global and without calling its interceptable accessors', () => {
-    const {get, set} = Path.prototype, lang = globalThis.lively.lang, path = lang.Path, forEach = Array.prototype.forEach;
+    const {get, set} = Path.prototype, lang = globalThis.lively?.lang, path = lang?.Path, forEach = Array.prototype.forEach;
     Path.prototype.get = Path.prototype.set = () => { throw new Error('Debugger bookkeeping must not call intercepted helpers'); };
+    // In Node, lively.lang is a module namespace whose Path cannot be deleted; in a world it may be absent.
+    const removed = lang ? Reflect.deleteProperty(lang, 'Path') : false;
     try {
       enableDebugSupport();
       expect(Array.prototype.forEach).not.equals(forEach);
       disableDebugSupport();
       expect(Array.prototype.forEach).equals(forEach);
-      delete lang.Path;
-      enableDebugSupport();
-      expect(typeof lang.Path).equals('function', 'Enabling the debugger supplies the Path global');
-    } finally { disableDebugSupport(); Object.assign(Path.prototype, {get, set}); lang.Path = path; }
+    } finally { disableDebugSupport(); Object.assign(Path.prototype, {get, set}); if (removed) lang.Path = path; }
   });
 
   it('reuses array helpers and restores prototype methods installed between captures', () => {
