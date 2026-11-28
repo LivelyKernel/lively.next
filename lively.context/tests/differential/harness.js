@@ -44,6 +44,7 @@ const fixtures = {
   asyncs: { module: ['noStop'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
   asyncstops: exceptionStops,
   ownname: { module: entries.module, interpreted: entries.interpreted, toggled: ['noStop'] },
+  params: { module: ['noStop', 'proceed', 'stepOver', 'stepInto'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
   realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>

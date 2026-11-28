@@ -73,7 +73,7 @@ function completedTryStatements(rewriter, kind, label) {
 
 /** The call that records `completion` (source) with `value` for the finally blocks of `keys` (see __lvCompletion). */
 function completionRecord(keys, completion, value) {
-  const call = parse('__lvCompletion(_, ' + JSON.stringify(keys) + ', ' + completion + ')').body[0].expression;
+  const call = parse('__lvCompletion(__lvComputed, ' + JSON.stringify(keys) + ', ' + completion + ')').body[0].expression;
   if (value) call.arguments.push(value);
   return call;
 }
@@ -166,10 +166,10 @@ function hasSimpleParams(node) {
     return node.params.every(param => param.type === 'Identifier' || param.type === 'RestElement' && param.argument.type === 'Identifier');
 }
 
-/** Whether evaluating the rewritten `node` assigns `lastNode`; closures that it creates do not run. */
+/** Whether evaluating the rewritten `node` assigns `__lvLastNode`; closures that it creates do not run. */
 function recordsProgress(node) {
     if (!node || typeof node !== 'object') return false;
-    if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier' && node.left.name === 'lastNode') return true;
+    if (node.type === 'AssignmentExpression' && node.left.type === 'Identifier' && node.left.name === '__lvLastNode') return true;
     if (functionExpressionTypes.includes(node.type)) return false;
     return Object.values(node).some(value => Array.isArray(value) ? value.some(recordsProgress) : !!value?.type && recordsProgress(value));
 }
@@ -418,6 +418,13 @@ export class Rewriter {
       return result;
   }
 
+  /**
+   * The variables that rewritten code declares at the start of a function at `level`: the computed values of the frame
+   * (`__lvComputed`), the node it evaluates last (`__lvLastNode`), whether a stop keeps its finally blocks dormant
+   * (`__lvSuspended`), its frame state (`__<level>`), which the closures of its function declarations refer to, and the
+   * scope of its parameters and declarations (`_<level>`). Names that start with `__lv`, as those of the runtime helpers
+   * do, leave the parameters of the function, which the scope reads, and `arguments` their values.
+   */
   createPreamble(args, decls, level) {
       // The scope chain of a nested function continues with the chain of the block or catch clause around it.
       var lastFnLevel = this.closureScopeLevel();
@@ -426,7 +433,7 @@ export class Rewriter {
           mapping = this.newNode('MemberExpression', {
               object: this.newNode('CallExpression', {
                   callee: this.newNode('Identifier', {name: '__createLexicalScope'}),
-                  arguments: [this.newNode('Literal', {value: null}), this.newNode('Identifier', {name: '_'}),
+                  arguments: [this.newNode('Literal', {value: null}), this.newNode('Identifier', {name: '__lvComputed'}),
                       this.newNode('Identifier', {name: 'undefined'}), parse(JSON.stringify(decls.lexicalDeclarations)).body[0].expression,
                       typeof mapping === 'string' ? parse('(' + mapping + ')').body[0].expression : mapping]
               }), property: this.newNode('Literal', {value: 1}), computed: true
@@ -436,9 +443,9 @@ export class Rewriter {
           this.newNode('VariableDeclaration', {
               kind: 'var',
               declarations: [
-                  this.newVariable('_', '{}'),
-                  this.newVariable('lastNode', this.newNode('Identifier', {name: 'undefined'})),
-                  this.newVariable('debugging', this.newNode('Literal', {value: false})),
+                  this.newVariable('__lvComputed', '{}'),
+                  this.newVariable('__lvLastNode', this.newNode('Identifier', {name: 'undefined'})),
+                  this.newVariable('__lvSuspended', this.newNode('Literal', {value: false})),
                   this.newVariable('__' + level, []),
                   this.newVariable('_' + level, mapping),
                   ...(decls?.hasBindingPatterns ? [this.newVariable('_initialize_' + level, this.newNode('CallExpression', {
@@ -455,7 +462,7 @@ export class Rewriter {
                       computed: false
                   }),
                   arguments: [
-                      this.newNode('Identifier', { name: '_' }),
+                      this.newNode('Identifier', { name: '__lvComputed' }),
                       this.newNode('Identifier', { name: '_' + level }),
                       this.newNode('Identifier', { name: lastFnLevel < 0 ? (this.outerScopeName || (typeof window !== "undefined" ? 'window' : 'global')) : '__' + lastFnLevel })
                   ]
@@ -476,9 +483,9 @@ export class Rewriter {
       return index;
   }
 
-  /** `let __L = __createLexicalScope(parent, _, astIndex, declarations); let _L = __L[1];` */
+  /** `let __L = __createLexicalScope(parent, __lvComputed, astIndex, declarations); let _L = __L[1];` */
   lexicalScopeSetup(level, parent, astIndex, declarations) {
-      return parse('let __' + level + ' = __createLexicalScope(' + parent + ', _, ' + astIndex + ', ' + JSON.stringify(declarations) + '); let _' + level + ' = __' + level + '[1];').body;
+      return parse('let __' + level + ' = __createLexicalScope(' + parent + ', __lvComputed, ' + astIndex + ', ' + JSON.stringify(declarations) + '); let _' + level + ' = __' + level + '[1];').body;
   }
 
   /** `try { block } catch (error) { throw __captureLexicalScope(error, __root, __level); }` */
@@ -513,7 +520,7 @@ export class Rewriter {
                               this.newNode('Identifier', {name: 'this'}),
                               this.newNode('Identifier', {name: 'arguments'}),
                               this.newNode('Identifier', {name: '__' + level}),
-                              this.newNode('Identifier', {name: "lastNode"}),
+                              this.newNode('Identifier', {name: "__lvLastNode"}),
                               this.newNode('Literal', {value: this.namespace}),
                               this.newNode('Literal', {value: originalFunctionIdx}),
                               ...(['FunctionDeclaration', 'FunctionExpression'].includes(this.astRegistry[this.namespace][originalFunctionIdx].type)
@@ -786,7 +793,7 @@ export class Rewriter {
       arr.last(this.scopes).computationProgress.push(pos);
 
       if (postfix) {
-          // _[astIndex] = XX, lastNode = astIndex, _[astIndex]
+          // __lvComputed[astIndex] = XX, __lvLastNode = astIndex, __lvComputed[astIndex]
           return this.newNode('SequenceExpression', {
               expressions: [
                   this.simpleStoreComputationResult(node, astIndex),
@@ -796,7 +803,7 @@ export class Rewriter {
               _prefixResult: !postfix
           });
       } else {
-          // _[lastNode = astIndex] = XX
+          // __lvComputed[__lvLastNode = astIndex] = XX
           return this.newNode('AssignmentExpression', {
               operator: '=',
               left: this.computationReference(this.lastNodeExpression(astIndex)),
@@ -830,7 +837,7 @@ export class Rewriter {
   lastNodeExpression(astIndex) {
       return this.newNode('AssignmentExpression', {
           operator: '=',
-          left: this.newNode('Identifier', {name: 'lastNode'}),
+          left: this.newNode('Identifier', {name: '__lvLastNode'}),
           right: this.newNode('Literal', {value: astIndex}),
           astIndex: astIndex
       });
@@ -838,7 +845,7 @@ export class Rewriter {
 
   computationReference(astIndexOrNode) {
       return this.newNode('MemberExpression', {
-          object: this.newNode('Identifier', { name: '_' }),
+          object: this.newNode('Identifier', { name: '__lvComputed' }),
           property: isNaN(astIndexOrNode) ?
               astIndexOrNode : this.newNode('Literal', { value: astIndexOrNode }),
           computed: true
@@ -945,7 +952,7 @@ export class RecordingRewriter extends Rewriter {
       var level = typeof optLevel === 'number' ? optLevel : this.scopes.length-1;
       var astIndexNode = optAstIndex ?
           this.newNode('Literal', {value: optAstIndex}) :
-          this.newNode('Identifier', {name: "lastNode"});
+          this.newNode('Identifier', {name: "__lvLastNode"});
 
       // FIXME... this gets incorrect once we enter new scopes!....!
       var originalFunctionIdx = this.astRegistry[this.namespace].length-1;
@@ -983,9 +990,9 @@ export class RecordingRewriter extends Rewriter {
           this.newNode('VariableDeclaration', {
               kind: 'var',
               declarations: [
-                  this.newVariable('_', '{}'),
-                  this.newVariable('lastNode', this.newNode('Identifier', {name: 'undefined'})),
-                  this.newVariable('debugging', this.newNode('Literal', {value: false})),
+                  this.newVariable('__lvComputed', '{}'),
+                  this.newVariable('__lvLastNode', this.newNode('Identifier', {name: 'undefined'})),
+                  this.newVariable('__lvSuspended', this.newNode('Literal', {value: false})),
                   this.newVariable('__' + level, []),
                   this.newVariable('_' + level, this.wrapArgsAndDecls(args, decls)),
               ]
@@ -998,7 +1005,7 @@ export class RecordingRewriter extends Rewriter {
                       computed: false
                   }),
                   arguments: [
-                      this.newNode('Identifier', { name: '_' }),
+                      this.newNode('Identifier', { name: '__lvComputed' }),
                       this.newNode('Identifier', { name: '_' + level }),
                       this.newNode('Identifier', { name: lastFnLevel < 0 ? (this.outerScopeName || 'Global') : '__' + lastFnLevel })
                   ]
@@ -1874,10 +1881,10 @@ export class RewriteVisitor extends BaseVisitor {
           callee: {type: 'Identifier', name: '__initializeBinding'},
           arguments: [target.object, {type: 'Literal', value: left.name}, {type: 'Identifier', name: valueName}]
       }) : {type: 'AssignmentExpression', operator: '=', left: target, right: {type: 'Identifier', name: valueName}};
-      const loop = parse('for (var ' + valueName + ' of []) { try {} catch (__forError) { __forError = __forError.isUnwindException ? __forError : new UnwindException(__forError); const __iterator = _[' + JSON.stringify('__forOf_' + n.astIndex) + ']; __iterator.suspended = true; (__forError.iteratorsToClose || (__forError.iteratorsToClose = [])).push(__iterator); throw __forError; } }').body[0];
+      const loop = parse('for (var ' + valueName + ' of []) { try {} catch (__forError) { __forError = __forError.isUnwindException ? __forError : new UnwindException(__forError); const __iterator = __lvComputed[' + JSON.stringify('__forOf_' + n.astIndex) + ']; __iterator.suspended = true; (__forError.iteratorsToClose || (__forError.iteratorsToClose = [])).push(__iterator); throw __forError; } }').body[0];
       loop.right = rewriter.newNode('CallExpression', {
           callee: {type: 'Identifier', name: '__forOf'},
-          arguments: [right, {type: 'Identifier', name: '_'}, {type: 'Literal', value: n.astIndex}]
+          arguments: [right, {type: 'Identifier', name: '__lvComputed'}, {type: 'Literal', value: n.astIndex}]
       });
       const guarded = loop.body.body[0];
       guarded.block.body = [{type: 'ExpressionStatement', expression: initialize}, body];
@@ -1893,7 +1900,7 @@ export class RewriteVisitor extends BaseVisitor {
       rewriter.scopes[rewriter.lastFunctionScopeId()].hasAwait = true;
       return rewriter.newNode('CallExpression', {
           callee: rewriter.newNode('Identifier', {name: '__awaitValue'}),
-          arguments: [this.accept(n.argument, rewriter), parse('(debugging = true, ' + n.astIndex + ')').body[0].expression],
+          arguments: [this.accept(n.argument, rewriter), parse('(__lvSuspended = true, ' + n.astIndex + ')').body[0].expression],
           astIndex: n.astIndex
       });
   }
@@ -1996,7 +2003,7 @@ export class RewriteVisitor extends BaseVisitor {
           const test = n.test ? this.accept(n.test, rewriter) : rewriter.newNode('Literal', {value: true});
           const update = n.update && this.accept(n.update, rewriter);
           const body = this.accept(n.body, rewriter);
-          const loop = parse('for (let __' + level + ' = __createLexicalScope(__' + parent + ', _, ' + n.astIndex + ', ' + JSON.stringify(declarations) + '), _' + level + ' = __' + level + '[1], __initialized = 0; true; __' + level + ' = __cloneLexicalScope(__' + level + '), _' + level + ' = __' + level + '[1]) {}').body[0];
+          const loop = parse('for (let __' + level + ' = __createLexicalScope(__' + parent + ', __lvComputed, ' + n.astIndex + ', ' + JSON.stringify(declarations) + '), _' + level + ' = __' + level + '[1], __initialized = 0; true; __' + level + ' = __cloneLexicalScope(__' + level + '), _' + level + ' = __' + level + '[1]) {}').body[0];
           if (n.init.declarations.some(decl => decl.id.type !== 'Identifier')) loop.init.declarations.splice(2, 0,
               rewriter.newVariable('_initialize_' + level, parse('__initializationTarget(_' + level + ')').body[0].expression));
           loop.init.declarations[loop.init.declarations.length - 1].init = init;
@@ -2052,7 +2059,7 @@ export class RewriteVisitor extends BaseVisitor {
           body.body.unshift(rewriter.newNode('ExpressionStatement', {expression: rewriter.newNode('AssignmentExpression', {
               operator: '=', left: target, right: parse(key).body[0].expression})}));
       }
-      const loop = parse('for (var ' + iteration + ' = __forIn(null, _, ' + n.astIndex + '); __forInNext(' + iteration + ');) {}').body[0];
+      const loop = parse('for (var ' + iteration + ' = __forIn(null, __lvComputed, ' + n.astIndex + '); __forInNext(' + iteration + ');) {}').body[0];
       loop.init.declarations[0].init.arguments[0] = right;
       return {...loop, body, start: n.start, end: n.end, astIndex: n.astIndex};
   }
@@ -2217,15 +2224,15 @@ export class RewriteVisitor extends BaseVisitor {
             ]
           }),
           consequent: rewriter.newNode('BlockStatement', { body: [
-              // debugging = true;
+              // __lvSuspended = true;
               rewriter.newNode('ExpressionStatement', {
                   expression: rewriter.newNode('AssignmentExpression', {
                       operator: '=',
-                      left: rewriter.newNode('Identifier', { name: 'debugging' }),
+                      left: rewriter.newNode('Identifier', { name: '__lvSuspended' }),
                       right: rewriter.newNode('Literal', { value: true })
                   })
               }),
-              // _[lastNode = xx] = undefined;
+              // __lvComputed[__lvLastNode = xx] = undefined;
               rewriter.newNode('ExpressionStatement', {
                   expression: rewriter.storeComputationResult(
                       rewriter.newNode('Identifier', { name: 'undefined' }), n.start, n.end, astIndex)
@@ -2474,7 +2481,7 @@ export class RewriteVisitor extends BaseVisitor {
   memberUpdate(n, target, rewriter, value) {
       const node = (type, properties) => rewriter.newNode(type, properties), sequence = expressions => node('SequenceExpression', {expressions});
       const assign = (left, right) => node('AssignmentExpression', {operator: '=', left, right});
-      const slot = name => node('MemberExpression', {object: node('Identifier', {name: '_'}), property: node('Literal', {value: name}), computed: true});
+      const slot = name => node('MemberExpression', {object: node('Identifier', {name: '__lvComputed'}), property: node('Literal', {value: name}), computed: true});
       const result = slot('__setterResult_' + n.astIndex), setup = [];
       let object = this.patternExpression(target.object, rewriter), key = target.computed ? this.patternExpression(target.property, rewriter) : node('Identifier', {name: target.property.name});
       if (n.operator !== '=') {
@@ -2792,13 +2799,13 @@ export class RewriteVisitor extends BaseVisitor {
               handler = rethrowingHandler();
               guardedHandlers = undefined;
           }
-          const record = '_[' + JSON.stringify(key) + ']';
+          const record = '__lvComputed[' + JSON.stringify(key) + ']';
           block.body.unshift(...parse('delete ' + record + ';').body);
           finalizer = rewriter.newNode('BlockStatement', { body: [
               rewriter.newNode('IfStatement', {
                   test: rewriter.newNode('UnaryExpression', {
                       operator: '!', prefix: true,
-                      argument: rewriter.newNode('Identifier', { name: 'debugging' })
+                      argument: rewriter.newNode('Identifier', { name: '__lvSuspended' })
                   }),
                   consequent: rewriter.newNode('BlockStatement', {body: [...parse(record + ' = ' + record + ' || {};').body,
                       this.accept(finalizer, rewriter), ...parse('delete ' + record + ';').body]}),
@@ -2870,22 +2877,22 @@ export class RewriteVisitor extends BaseVisitor {
               }),
               // A stop keeps the finally blocks of the frame dormant.
               consequent: rewriter.newNode('BlockStatement', {body: [
-                  ...parse('debugging = true;').body,
+                  ...parse('__lvSuspended = true;').body,
                   rewriter.newNode('ThrowStatement', {argument: rewriter.newNode('Identifier', { name: param.name })})
               ]}),
               alternate: null
           }),
-          // lastNode = xx;
+          // __lvLastNode = xx;
           ...(paramIndex !== undefined ? [rewriter.newNode('ExpressionStatement', {expression: rewriter.lastNodeExpression(paramIndex)})] : [])
       ];
       if (recorded) {
-          // let __xx = [_, _xx, __parent, astIndex]; an unwind out of the body records it as the scope of the frame.
+          // let __xx = [__lvComputed, _xx, __parent, astIndex]; an unwind out of the body records it as the scope of the frame.
           const parentScope = rewriter.scopes[scopeIdx - 1];
-          statements.push(...parse('let __' + scopeIdx + ' = [_, _' + scopeIdx + ', __' + (parentScope.isWithScope ? root : scopeIdx - 1) + ', ' + n.astIndex + '];').body,
+          statements.push(...parse('let __' + scopeIdx + ' = [__lvComputed, _' + scopeIdx + ', __' + (parentScope.isWithScope ? root : scopeIdx - 1) + ', ' + n.astIndex + '];').body,
               rewriter.lexicalScopeGuard(body, root, scopeIdx));
       } else statements.push(...body.body);
       if (rewriter.scopes[rewriter.lastFunctionScopeId()].hasAwait) {
-          statements.unshift(...parse('if (' + param.name + '?.isUnwindException && __isControlSignal(' + param.name + '.error) && ' + param.name + '.error.reason === "await") { debugging = true; throw ' + param.name + '; }').body);
+          statements.unshift(...parse('if (' + param.name + '?.isUnwindException && __isControlSignal(' + param.name + '.error) && ' + param.name + '.error.reason === "await") { __lvSuspended = true; throw ' + param.name + '; }').body);
       }
       rewriter.exitScope();
       return {
@@ -2949,13 +2956,13 @@ export class RewriteVisitor extends BaseVisitor {
                   rewriter.newVariable('_' + scopeIdx, this.accept(n.object, rewriter))
               ]
           }),
-          // __xx = [_, _xx+1, __xx];
+          // __xx = [__lvComputed, _xx+1, __xx];
           rewriter.newNode('ExpressionStatement', {
               expression: rewriter.newNode('AssignmentExpression', {
                   operator: '=',
                   left: rewriter.newNode('Identifier', { name: '__' + lastFnScopeIdx }),
                   right: rewriter.newNode('ArrayExpression', { elements: [
-                      rewriter.newNode('Identifier', { name: '_' }),
+                      rewriter.newNode('Identifier', { name: '__lvComputed' }),
                       rewriter.newNode('Identifier', { name: '_' + scopeIdx }),
                       rewriter.newNode('Identifier', { name: '__' + lastFnScopeIdx })
                   ]})

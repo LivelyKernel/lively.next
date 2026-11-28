@@ -36,12 +36,12 @@ function tryCatch(level, varMapping, inner, optOuterLevel, scoped) {
   level = level || 0;
   optOuterLevel = !isNaN(optOuterLevel) ? optOuterLevel : (level - 1);
   return string.format("try {\n"
-    + "var _ = {}, lastNode = undefined, debugging = false, __%s = [], _%s = %s;\n"
-    + "__%s.push(_, _%s, %s);\n"
+    + "var __lvComputed = {}, __lvLastNode = undefined, __lvSuspended = false, __%s = [], _%s = %s;\n"
+    + "__%s.push(__lvComputed, _%s, %s);\n"
     + "%s"
     + "} catch (e) {\n"
     + "    var ex = e && e.isUnwindException ? e : new UnwindException(e);\n"
-    + "    ex.storeFrameInfo(this, arguments, %s, lastNode, 'RewriteTests', %s%s);\n"
+    + "    ex.storeFrameInfo(this, arguments, %s, __lvLastNode, 'RewriteTests', %s%s);\n"
     + "    throw ex;\n"
     + "}\n",
     level, level, generateVarMappingString(), level, level,
@@ -66,32 +66,32 @@ function tryCatch(level, varMapping, inner, optOuterLevel, scoped) {
 }
 
 function pcAdvance(optionalAstIndex) {
-  // like lastNode = 7 <-- the value stored in lastNode is the AST index
+  // like __lvLastNode = 7 <-- the value stored in __lvLastNode is the AST index
   var astIndexMatcher = optionalAstIndex !== undefined ? optionalAstIndex : '__/[0-9]+/__';
-  return "lastNode = " + astIndexMatcher;
+  return "__lvLastNode = " + astIndexMatcher;
 }
 
 function storeResult(expression, optionalAstIndex) {
-  // like _[7] = 42; <-- the value stored in lastNode and the _ object is the AST index
+  // like __lvComputed[7] = 42; <-- the value stored in __lvLastNode and the __lvComputed object is the AST index
   optionalAstIndex = optionalAstIndex || '__/[0-9]+/__';
-  return '_[' + optionalAstIndex + '] = ' + expression;
+  return '__lvComputed[' + optionalAstIndex + '] = ' + expression;
 }
 
 function prefixResult(expression, optionalAstIndex) {
-  // like _[lastNode = 7] = 42; <-- the value stored in lastNode and the _ object is the AST index
-  return '_[' + pcAdvance(optionalAstIndex) + '] = ' + expression;
+  // like __lvComputed[__lvLastNode = 7] = 42; <-- the value stored in __lvLastNode and the __lvComputed object is the AST index
+  return '__lvComputed[' + pcAdvance(optionalAstIndex) + '] = ' + expression;
 }
 
 function postfixResult(expression, optionalAstIndex) {
-  // like _[7] = 42, lastNode = 7, _[7]; <-- the value stored in lastNode and the _ object is the AST index
+  // like __lvComputed[7] = 42, __lvLastNode = 7, __lvComputed[7]; <-- the value stored in __lvLastNode and the __lvComputed object is the AST index
   optionalAstIndex = optionalAstIndex !== undefined ? optionalAstIndex : '__/[0-9]+/__';
-  return '_[' + optionalAstIndex + '] = ' + expression + ', ' + pcAdvance(optionalAstIndex) + ', _[' + optionalAstIndex + ']';
+  return '__lvComputed[' + optionalAstIndex + '] = ' + expression + ', ' + pcAdvance(optionalAstIndex) + ', __lvComputed[' + optionalAstIndex + ']';
 }
 
 function intermediateReference(optionalAstIndex) {
-  // like _[7] <-- the value stored in the _ object is the AST index
+  // like __lvComputed[7] <-- the value stored in the __lvComputed object is the AST index
   var astIndexMatcher = optionalAstIndex !== undefined ? optionalAstIndex : "__/[0-9]+/__";
-  return "_[" + astIndexMatcher + "]";
+  return "__lvComputed[" + astIndexMatcher + "]";
 }
 
 
@@ -122,7 +122,7 @@ function closureWrapper(level, name, args, innerVarDecl, inner, optInnerLevel) {
   // something like:
   // __createClosure('AcornRewriteTests', 333, __0, function () {
   //     try {
-  //         var _ = {}, _1 = {}, __1 = [_,_1,__0];
+  //         var __lvComputed = {}, _1 = {}, __1 = [__lvComputed,_1,__0];
   //     ___ DO INNER HERE ___
   //     } catch (e) {...}
   // })
@@ -142,12 +142,12 @@ function catchIntro(level, catchVar, storeResult) {
   return (storeResult ? '__closeIteratorsAfterCatch(' + catchVar + ');\n' : '') +
     string.format("let _%s = { '%s': %s && %s.isUnwindException ? %s.release() : %s };\n"
     + "if (__isControlSignal(_%s['%s']) && !(lively.Config && lively.Config.loadRewrittenCode)) {\n"
-    + "    debugging = true;\n"
+    + "    __lvSuspended = true;\n"
     + "    throw %s;\n"
     + "}\n"
     + (storeResult ? pcAdvance() + ";\n"
       + "let __%s = [\n"
-      + "    _,\n"
+      + "    __lvComputed,\n"
       + "    _%s,\n"
       + "    __%s,\n"
       + "    __/[0-9]+/__\n"
@@ -158,8 +158,8 @@ function catchIntro(level, catchVar, storeResult) {
 }
 
 function forIn(object, body) {
-  // like for (var __forIn_7 = __forIn(obj, _, 7); __forInNext(__forIn_7);) {...} <-- the keys with the current index
-  return 'for (var __forIn___/[0-9]+/__ = __forIn(' + object + ', _, __/[0-9]+/__); __forInNext(__forIn___/[0-9]+/__);) {\n' + body + '}\n';
+  // like for (var __forIn_7 = __forIn(obj, __lvComputed, 7); __forInNext(__forIn_7);) {...} <-- the keys with the current index
+  return 'for (var __forIn___/[0-9]+/__ = __forIn(' + object + ', __lvComputed, __/[0-9]+/__); __forInNext(__forIn___/[0-9]+/__);) {\n' + body + '}\n';
 }
 
 function forInKey() {
@@ -175,17 +175,17 @@ function catchOutro(level) {
 function debuggerThrow() {
   return "if (lively.lang.Path('lively.Config.enableDebuggerStatements').get(" +
     (typeof window !== "undefined" ? 'window' : 'global') + ")) {\n" +
-    "debugging = true;\n" +
+    "__lvSuspended = true;\n" +
     prefixResult('undefined') + ";\n" +
     "throw __debuggerSignal(__/[0-9]+/__);\n" +
     "}\n";
 }
 
 // The completion that a finally block delays, which the computed values of the frame hold while the block runs.
-const completionRecord = "_['__finally___/[0-9]+/__']";
+const completionRecord = "__lvComputed['__finally___/[0-9]+/__']";
 
 function finallyWrapper(stmts) {
-  return 'if (!debugging) {\n' +
+  return 'if (!__lvSuspended) {\n' +
     completionRecord + ' = ' + completionRecord + ' || {};\n' +
     '{\n' + stmts + '}\n' +
     'delete ' + completionRecord + ';\n' +
@@ -194,7 +194,7 @@ function finallyWrapper(stmts) {
 
 function exceptionRecord() {
   // the completion of an exception that leaves the try block or the catch clause
-  return "__lvCompletion(_, ['__finally___/[0-9]+/__'], {\n" +
+  return "__lvCompletion(__lvComputed, ['__finally___/[0-9]+/__'], {\n" +
     'hasError: true,\n' +
     'error: e && e.isUnwindException ? e.error : e\n' +
     '});\n';
@@ -684,7 +684,7 @@ describe('rewriting', function() {
           "{\n" +
           "var _1 = { a: 2 };\n" +
           "__0 = [\n" +
-          "  _,\n" +
+          "  __lvComputed,\n" +
           "  _1,\n" +
           "  __0\n" +
           "];\n" +
@@ -708,14 +708,14 @@ describe('rewriting', function() {
           "{\n" +
           "var _1 = { a: 2 };\n" +
           "__0 = [\n" +
-          "  _,\n" +
+          "  __lvComputed,\n" +
           "  _1,\n" +
           "  __0\n" +
           "];\n" +
           "{\n" +
           "var _2 = { b: 3 };\n" +
           "__0 = [\n" +
-          "  _,\n" +
+          "  __lvComputed,\n" +
           "  _2,\n" +
           "  __0\n" +
           "];\n" +
@@ -740,7 +740,7 @@ describe('rewriting', function() {
           "{\n" +
           "var _1 = { a: 1 };\n" +
           "__0 = [\n" +
-          "  _,\n" +
+          "  __lvComputed,\n" +
           "  _1,\n" +
           "  __0\n" +
           "];\n" +
@@ -758,7 +758,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          'if (_[lastNode = 0] = true) {\n' +
+          'if (__lvComputed[__lvLastNode = 0] = true) {\n' +
           debuggerThrow() +
           '} else\n' +
           '1;\n'
@@ -773,7 +773,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          'if (_[lastNode = 0] = true)\n' +
+          'if (__lvComputed[__lvLastNode = 0] = true)\n' +
           '1;\n' +
           'else {\n' +
           debuggerThrow() +
@@ -927,7 +927,7 @@ describe('rewriting', function() {
     function recordIt(exprToRecord, level, optRecorderName) {
         var recorderName = optRecorderName || "__test_recordIt__";
         return string.format(
-            "%s(%s, __%s, __/[0-9]+|lastNode/__, 'AcornRewriteTests', %s);",
+            "%s(%s, __%s, __/[0-9]+|__lvLastNode/__, 'AcornRewriteTests', %s);",
             recorderName, exprToRecord, level, level)
     }
 
@@ -941,8 +941,8 @@ describe('rewriting', function() {
             argRecordingsString = argRecordings.length ? argRecordings.join("\n") + "\n" : "";
 
         return string.format(
-            "var _ = {}, lastNode = undefined, debugging = false, __%s = [], _%s = %s;\n"
-            + "__%s.push(_, _%s, %s);\n"
+            "var __lvComputed = {}, __lvLastNode = undefined, __lvSuspended = false, __%s = [], _%s = %s;\n"
+            + "__%s.push(__lvComputed, _%s, %s);\n"
             + (recordArgs ? argRecordingsString : "\n")
             + "%s\n",
             level, level, generateVarMappingString(), level, level,
@@ -974,7 +974,7 @@ describe('rewriting', function() {
         // something like:
         // __createClosure('AcornRewriteTests', 333, __0, function () {
         //     try {
-        //         var _ = {}, _1 = {}, __1 = [_,_1,__0];
+        //         var __lvComputed = {}, _1 = {}, __1 = [__lvComputed,_1,__0];
         //     ___ DO INNER HERE ___
         //     } catch (e) {...}
         // })
