@@ -57,7 +57,10 @@ const fixtures = {
   tryfin7: { module: ['noStop', 'proceed', 'stepOver'], toggledDebug: ['proceed'] },
   realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] },
   defaults: { module: [...entries.module, 'openFails'], interpreted: ['noStop', 'proceed'], toggled: ['noStop'], toggledDebug: ['proceed', 'roundtrip', 'openFails'] },
-  varfuncs: { module: ['noStop', 'proceed', 'stepInto'], toggled: ['noStop'] }
+  varfuncs: { module: ['noStop', 'proceed', 'stepInto'], toggled: ['noStop'] },
+  patterns: { ...saving(entries, 'rtStepOver'), interpreted: [...entries.interpreted, 'stepOver', 'stepOut'], toggled: ['noStop'],
+    toggledDebug: ['proceed', 'stepOver', 'roundtrip'] },
+  getters: { ...saving(exceptionStops, 'rtStepOver'), toggled: ['noStop'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));

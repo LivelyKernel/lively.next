@@ -503,11 +503,46 @@ export function __lvSpread(iterable) { return withNativeIteration(() => [...iter
 const destructured = debuggerState.destructured ||= Symbol('destructured');
 
 /**
+ * The record of a copy of the own enumerable properties of `source` other than the property keys `excluded`, as a
+ * spread or an object rest element makes it: its source, the keys to visit, the index of the next key and the copy.
+ */
+export function propertyCopy(source, excluded = []) {
+  const skipped = new Set(excluded);
+  return {source, keys: source == null ? [] : Reflect.ownKeys(Object(source)).filter(key => !skipped.has(key)), index: 0, copy: {}};
+}
+
+/**
+ * Continue the copy `record` (see propertyCopy) at its index, reading each enumerable property with `read(key)`. A
+ * getter that suspends the copy leaves the index at its key, where a `resumed` copy continues with the value that
+ * `read` gives for that key.
+ */
+export function continueCopy(record, read, resumed = false) {
+  for (; record.index < record.keys.length; record.index++, resumed = false) {
+    const key = record.keys[record.index];
+    if (!resumed && !Object.prototype.propertyIsEnumerable.call(record.source, key)) continue;
+    Object.defineProperty(record.copy, key, {value: read(key), writable: true, enumerable: true, configurable: true});
+  }
+  return record.copy;
+}
+
+/**
+ * The copy that the spread or object rest element at `astIndex` of rewritten code makes of `source` without the keys
+ * `excluded`, recorded at `'__copy_' + astIndex` of the computed values `computed` of its frame while it runs: a
+ * getter that stops resumes the copy at its property (see copyProperties in interpreter.js).
+ */
+export function __lvCopy(source, excluded, computed, astIndex) {
+  const record = computed['__copy_' + astIndex] = propertyCopy(source, excluded);
+  continueCopy(record, key => record.source[key]);
+  delete computed['__copy_' + astIndex];
+  return record.copy;
+}
+
+/**
  * An iterable that iterates `iterable` for an array destructuring of rewritten code (see nativeIteration). The
  * `shape` of the pattern lists the shapes of its elements (see __lvPatternValue): the values for nested patterns
- * with array patterns are wrapped as well.
+ * are wrapped as well.
  */
-export function __lvIterable(iterable, shape = []) {
+export function __lvIterable(iterable, shape = [], computed) {
   if (iterable == null) return iterable;
   return {[destructured]: iterable, [Symbol.iterator]() {
     const iterator = withNativeIteration(() => iterable[Symbol.iterator]()), next = iterator?.next;
@@ -516,7 +551,7 @@ export function __lvIterable(iterable, shape = []) {
       next: (...args) => {
         const step = withNativeIteration(() => Reflect.apply(next, iterator, args)), inner = shape[index++];
         if (!inner || step === null || typeof step !== 'object' || step.done) return step;
-        return {done: false, value: __lvPatternValue(step.value, inner)};
+        return {done: false, value: __lvPatternValue(step.value, inner, computed)};
       },
       get return() {
         const close = iterator.return;
@@ -527,26 +562,36 @@ export function __lvIterable(iterable, shape = []) {
 }
 
 /**
- * The value that a destructuring pattern of rewritten code with array patterns in it takes apart: `shape` is the
- * list of element shapes of an array pattern (see __lvIterable), an object of the shapes of the properties of an
- * object pattern, or 0 for a pattern without array patterns. An object pattern reads the properties of `value`
- * through a proxy that wraps the values of the properties with array patterns. The proxy reads its keys and
- * properties from `value`, not from its own target: a proxy whose target is `value` cannot report another value
- * for a read-only property that `value` cannot reconfigure, such as a property of a frozen object.
+ * The value that a destructuring pattern of rewritten code with nested patterns or an object rest element takes
+ * apart, in the frame whose computed values are `computed`: `shape` is the list of element shapes of an array
+ * pattern (see __lvIterable), `{properties, rest}` for an object pattern, or 0 for a pattern that needs no wrapping.
+ * `properties` maps the keys of the properties with nested patterns to the ast index of the property and the shape
+ * of its pattern, and `rest` is the ast index of the rest element. An object pattern reads the properties of `value`
+ * through a proxy that records the values of the properties with nested patterns at their ast index, where a frame
+ * that resumes inside the nested pattern reads it (see bindPattern in interpreter.js), and that makes the copy of the
+ * rest element with __lvCopy when the rest element requests the keys. The proxy reads its keys and properties from
+ * `value`, not from its own target: a proxy whose target is `value` cannot report another value for a read-only
+ * property that `value` cannot reconfigure, such as a property of a frozen object.
  */
-export function __lvPatternValue(value, shape) {
-  if (Array.isArray(shape)) return __lvIterable(value, shape);
+export function __lvPatternValue(value, shape, computed) {
+  if (Array.isArray(shape)) return __lvIterable(value, shape, computed);
   if (!shape || value === null || typeof value !== 'object' && typeof value !== 'function') return value;
+  const read = [];
+  let rest;
   return new Proxy(Object.create(null), {
     get(target, key) {
       if (key === destructured) return value;
-      const property = Reflect.get(value, key);
-      return Object.prototype.hasOwnProperty.call(shape, key) ? __lvPatternValue(property, shape[key]) : property;
+      if (rest) return rest[key];
+      read.push(key);
+      const property = Reflect.get(value, key), nested = Object.prototype.hasOwnProperty.call(shape.properties, key) && shape.properties[key];
+      if (!nested) return property;
+      computed[nested[0]] = property;
+      return __lvPatternValue(property, nested[1], computed);
     },
-    // A rest element copies the own enumerable properties of `value`.
-    ownKeys: () => Reflect.ownKeys(value),
+    // The rest element copies the own enumerable properties of `value` that the pattern does not read.
+    ownKeys: () => Reflect.ownKeys(rest = __lvCopy(value, read, computed, shape.rest)),
     getOwnPropertyDescriptor(target, key) {
-      const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+      const descriptor = Reflect.getOwnPropertyDescriptor(rest || value, key);
       return descriptor && {...descriptor, configurable: true};
     }
   });
@@ -555,7 +600,7 @@ export function __lvPatternValue(value, shape) {
 /** The value of a destructuring assignment of rewritten code, whose right side `value` __lvPatternValue returned: the value it wrapped. */
 export function __lvDestructured(value) { return value == null || value[destructured] === undefined ? value : value[destructured]; }
 
-Object.assign(Global, {__lvSpread, __lvIterable, __lvPatternValue, __lvDestructured, __lvParameter});
+Object.assign(Global, {__lvSpread, __lvCopy, __lvIterable, __lvPatternValue, __lvDestructured, __lvParameter});
 
 /** Run `body` with `caller` as the native caller (null: instrumented code runs). */
 export function withNativeCaller(caller, body) {

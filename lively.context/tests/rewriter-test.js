@@ -106,8 +106,10 @@ function lvCall(receiver, callee, args, text) {
 }
 
 function lvMethodCall(object, key, args, text) {
-  // like __lvCall(...__lvMethod(o, 'm'), [a], 'o.m') <-- the method is read before the arguments
-  return '__lvCall(...__lvMethod(' + object + ', ' + key + '), ' + argumentList(args) + ", '" + text + "')";
+  // like __lvCall(...__lvMethod(o, (__lvLastNode = 2, 'm')), [a], 'o.m') <-- the method is read before the arguments,
+  // with its member as the pending node; a call without arguments records itself as the pending node after that read
+  const textArgument = args.length ? "'" + text + "'" : '(' + pcAdvance() + ", '" + text + "')";
+  return '__lvCall(...__lvMethod(' + object + ', (' + pcAdvance() + ', ' + key + ')), ' + argumentList(args) + ', ' + textArgument + ')';
 }
 
 function setVar(level, varName, inner) {

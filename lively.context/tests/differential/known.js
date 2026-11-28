@@ -159,5 +159,8 @@ export const known = {
   'realbind/connectMethod,disconnectInHandler,onceConnection,handlerThrowsCaught roundtrip': RESTORED_CONNECTIONS,
   'realbind@interpreted/connectMethod,onceConnection,handlerThrowsCaught roundtrip': RESTORED_CONNECTIONS,
   'realbind*/langDeferred roundtrip': PROMISES,
-  'realbind*/connectArrowInMethod stops': UNSUPPORTED
+  'realbind*/connectArrowInMethod stops': UNSUPPORTED,
+  'patterns*/restPattern,spreadObject roundtrip rtStepOver': ACCESSOR_READS,
+  'getters*/spreadAfterStop roundtrip rtStepOver': ACCESSOR_SAVE,
+  'getters@toggled/forOfDestructureAfterAwait noStop': CAUGHT_OUTSIDE
 };

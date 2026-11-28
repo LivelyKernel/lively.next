@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation, callersCatch, runningCallers, withCallingFrame, passExceptionsOn } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, propertyCopy, continueCopy, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation, callersCatch, runningCallers, withCallingFrame, passExceptionsOn } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, addRecorderBindings, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule, interpretedArrayMethod } from './stackReification.js';
 
@@ -745,23 +745,72 @@ export class Interpreter {
       this['visit' + node.type](node, state);
       if (recorded && (typeof state.result !== 'function' || state.result.isInterpretableFunction)) frame.alreadyComputed[node.astIndex] = state.result;
     } catch (e) {
-      if (e?.isGeneratorReturn || e?.isGeneratorThrow) throw e;
-      if ((this.captureErrors || lively.Config && lively.Config.loadRewrittenCode) && !(e instanceof UnwindException)) {
-        if (e?.unwindException)
-          e = e.unwindException;
-        else {
-          e = new UnwindException(e);
-          frame.setPC(node);
-          e.shiftFrame(frame);
-        }
-      }
-      // Any value can be thrown, also null and undefined, and objects with an error property.
-      if (!frame.isResuming() && e?.isUnwindException && e.error && e.error.toString() != 'Break') {
+      throw this.unwindAt(node, e, frame);
+    }
+  }
+
+  /**
+   * The exception to throw for `e`, thrown at `node` of `frame`: an unwind that records the frame at `node`
+   * when it captures errors or when it unwinds through `node` first.
+   */
+  unwindAt(node, e, frame) {
+    if (e?.isGeneratorReturn || e?.isGeneratorThrow) return e;
+    if ((this.captureErrors || lively.Config && lively.Config.loadRewrittenCode) && !(e instanceof UnwindException)) {
+      if (e?.unwindException)
+        e = e.unwindException;
+      else {
+        e = new UnwindException(e);
         frame.setPC(node);
         e.shiftFrame(frame);
       }
-      throw e;
     }
+    // Any value can be thrown, also null and undefined, and objects with an error property.
+    if (!frame.isResuming() && e?.isUnwindException && e.error && e.error.toString() != 'Break') {
+      frame.setPC(node);
+      e.shiftFrame(frame);
+    }
+    return e;
+  }
+
+  /**
+   * The property `key` of `object` that `site` reads without a member expression of its own: a property or rest
+   * element of an object pattern, a spread in an object literal or the member of a method call. A getter of debugged
+   * code runs as an implicit call of `site`, as for a member read (see visitMemberExpression), and a frame that
+   * resumes at `site` continues with the value that the getter returned. The value is recorded at `site`, unless it
+   * is a function that the debugger does not interpret (see accept).
+   */
+  readProperty(site, object, key, state) {
+    const frame = state.currentFrame;
+    try {
+      if (frame.resumesAt(site)) {
+        frame.resumesNow();
+        if (Object.prototype.hasOwnProperty.call(frame, 'pendingThrow')) {
+          const {error} = frame.pendingThrow;
+          delete frame.pendingThrow;
+          throw error;
+        }
+        if (frame.isAlreadyComputed(site)) return frame.alreadyComputed[site.astIndex];
+      }
+      delete frame.alreadyComputed[site.astIndex];
+      const getter = object != null && lookupAccessor(object, key, 'get');
+      const value = this.callsAccessor(getter) ? this.invokeImplicitly(site, object, getter, [], state) : object[key];
+      if (typeof value !== 'function' || value.isInterpretableFunction) frame.alreadyComputed[site.astIndex] = value;
+      return value;
+    } catch (e) { throw this.unwindAt(site, e, frame); }
+  }
+
+  /**
+   * The copy of the own enumerable properties of `source` other than the property keys `excluded` that the spread
+   * or object rest element `site` makes, reading each with readProperty. Its record (see propertyCopy) lies at
+   * `'__copy_' + astIndex` of the frame while the copy runs, also in rewritten code (see __lvCopy): a frame that
+   * resumes at `site` continues the copy at the property whose getter suspended it.
+   */
+  copyProperties(site, source, excluded, state) {
+    const frame = state.currentFrame, key = '__copy_' + site.astIndex, resumed = frame.resumesAt(site) && frame.alreadyComputed[key];
+    const record = resumed || (frame.alreadyComputed[key] = propertyCopy(source, excluded));
+    continueCopy(record, property => this.readProperty(site, record.source, property, state), !!resumed);
+    delete frame.alreadyComputed[key];
+    return record.copy;
   }
 
   visitProgram(node, state) {
@@ -1198,7 +1247,9 @@ export class Interpreter {
       if (iterator.phase === 'done') break;
       if (!iterator.entered) {
         if (lexical) {
-          const mapping = frame.enterLexicalScope(node.astIndex, __declareLexicalBindings({}, lexicalDeclarations([declaration]))).getMapping();
+          // A frame that resumes in the pattern of the loop head binds the rest of it in the scope of its iteration.
+          const pc = frame.getPC(), resumed = pc && left.start <= pc.start && pc.end <= left.end && frame.recordedLexicalScope(node.astIndex);
+          const mapping = (resumed || frame.enterLexicalScope(node.astIndex, __declareLexicalBindings({}, lexicalDeclarations([declaration])))).getMapping();
           this.bindPattern(left, iterator.value, state, (id, value) => __initializeBinding(mapping, id.name, value));
         } else {
           if (declaration) this.accept(declaration, state);
@@ -1285,6 +1336,14 @@ export class Interpreter {
     state.result = oldResult;
   }
 
+  /**
+   * Bind the destructuring pattern or target `node` to `value` with `bind(identifier, value)`. An object pattern
+   * reads its properties with readProperty, its rest element with copyProperties. A frame that resumes inside the
+   * pattern continues it after its last completed element: the elements before the pc keep what they bound and are
+   * not read again, and an element whose nested pattern or default value holds the pc continues with the value that
+   * it read, which its property records (also in rewritten code, see __lvPatternValue), which is undefined for a
+   * default value, or which an array pattern iterates again.
+   */
   bindPattern(node, value, state, bind) {
     if (node.type === 'Identifier') return bind(node, value);
     if (node.type === 'MemberExpression') { state.result = value; return this.setSlot(node, state); }
@@ -1293,23 +1352,26 @@ export class Interpreter {
       if (value === undefined) { this.accept(node.right, state); value = state.result; }
       return this.bindPattern(node.left, value, state, bind);
     }
+    const frame = state.currentFrame, holdsPC = (child, pc = frame.getPC()) => !!pc && child.start <= pc.start && pc.end <= child.end;
+    const completed = holdsPC(node) ? child => !!child && !!frame.getPC() && child.end <= frame.getPC().start : () => false;
     if (node.type === 'ObjectPattern') {
       if (value == null) throw new TypeError('Cannot destructure ' + value);
-      const object = Object(value), keys = new Set();
+      const keys = [];
       for (const prop of node.properties) {
         if (prop.type === 'RestElement') {
-          const rest = {};
-          for (const key of Reflect.ownKeys(object)) if (!keys.has(key) && Object.prototype.propertyIsEnumerable.call(object, key)) {
-            Object.defineProperty(rest, key, {value: object[key], enumerable: true, writable: true, configurable: true});
-          }
-          this.bindPattern(prop.argument, rest, state, bind);
-        } else {
-          let key = prop.key.name ?? prop.key.value;
-          if (prop.computed) { this.accept(prop.key, state); key = state.result; }
-          key = Reflect.ownKeys({[key]: undefined})[0];
-          keys.add(key);
-          this.bindPattern(prop.value, object[key], state, bind);
+          if (!completed(prop)) this.bindPattern(prop.argument, this.copyProperties(prop, value, keys, state), state, bind);
+          continue;
         }
+        let key = prop.key.name ?? prop.key.value;
+        if (prop.computed) { this.accept(prop.key, state); key = state.result; }
+        key = Reflect.ownKeys({[key]: undefined})[0];
+        keys.push(key);
+        if (completed(prop)) continue;
+        const pc = frame.getPC(), resumesInside = pc !== prop && holdsPC(prop, pc);
+        const element = !resumesInside ? this.readProperty(prop, value, key, state)
+          : frame.isAlreadyComputed(prop) ? frame.alreadyComputed[prop.astIndex]
+            : prop.value.type === 'AssignmentPattern' && holdsPC(prop.value.right, pc) ? undefined : this.readProperty(prop, value, key, state);
+        this.bindPattern(prop.value, element, state, bind);
       }
       return;
     }
@@ -1324,14 +1386,15 @@ export class Interpreter {
       };
       try {
         for (const element of node.elements) {
+          const skip = completed(element);
           if (element?.type === 'RestElement') {
             const rest = [];
             while (!done) { const step = next(); done = !!step.done; if (!done) rest.push(step.value); }
-            this.bindPattern(element.argument, rest, state, bind);
+            if (!skip) this.bindPattern(element.argument, rest, state, bind);
           } else {
             const step = done ? {done: true} : next();
             done = !!step.done;
-            if (element) this.bindPattern(element, done ? undefined : step.value, state, bind);
+            if (element && !skip) this.bindPattern(element, done ? undefined : step.value, state, bind);
           }
         }
       } catch (error) {
@@ -1374,11 +1437,8 @@ export class Interpreter {
     for (const prop of node.properties) {
       if (prop.type === 'SpreadElement') {
         this.accept(prop.argument, state);
-        const source = state.result;
-        if (source != null) for (const key of Reflect.ownKeys(Object(source))) {
-          if (Object.prototype.propertyIsEnumerable.call(source, key))
-            Object.defineProperty(result, key, {value: source[key], writable: true, enumerable: true, configurable: true});
-        }
+        const copy = this.copyProperties(prop, state.result, [], state);
+        for (const key of Reflect.ownKeys(copy)) Object.defineProperty(result, key, {value: copy[key], writable: true, enumerable: true, configurable: true});
         continue;
       }
       var propName;
@@ -1647,9 +1707,10 @@ export class Interpreter {
             prop = member.property.name;
           else {
             this.accept(member.property, state);
-            prop = state.result;
+            prop = toPropertyKey(state.result);
           }
-          fn = frame.isResuming() && frame.isAlreadyComputed(member.astIndex) ? frame.alreadyComputed[member.astIndex] : recv[prop];
+          fn = frame.isResuming() && !frame.resumesAt(member) && frame.isAlreadyComputed(member.astIndex)
+            ? frame.alreadyComputed[member.astIndex] : this.readProperty(member, recv, prop, state);
         }
       } finally { if (chainedMember) state.optionalChain = chain; }
     } else {

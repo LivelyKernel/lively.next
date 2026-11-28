@@ -143,8 +143,9 @@ function aliasesArguments(node) {
 
 /**
  * The shape of the destructuring pattern `node` for __lvPatternValue (exception.js): the element shapes of an array
- * pattern, the shapes of the properties with array patterns of an object pattern, or 0 for a pattern without array
- * patterns.
+ * pattern; for an object pattern with nested patterns or a rest element, its properties with nested patterns by key,
+ * each with its ast index and the shape of its pattern, and the ast index of its rest element; or 0 for a pattern
+ * that needs no wrapping. A nested pattern under a computed key is not recorded.
  */
 function patternShape(node) {
     if (node.type === 'AssignmentPattern') return patternShape(node.left);
@@ -153,12 +154,13 @@ function patternShape(node) {
         return elements.some(Boolean) ? elements : [];
     }
     if (node.type !== 'ObjectPattern') return 0;
-    const properties = {};
+    const properties = {}, rest = node.properties.find(prop => prop.type === 'RestElement');
     for (const prop of node.properties) {
-        const shape = prop.type === 'Property' && !prop.computed && patternShape(prop.value);
-        if (shape) properties[prop.key.type === 'Identifier' ? prop.key.name : prop.key.value] = shape;
+        const target = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value;
+        if (prop.type === 'Property' && !prop.computed && ['ObjectPattern', 'ArrayPattern'].includes(target.type))
+            properties[prop.key.type === 'Identifier' ? prop.key.name : prop.key.value] = [prop.astIndex, patternShape(target)];
     }
-    return Object.keys(properties).length ? properties : 0;
+    return Object.keys(properties).length || rest ? {properties, rest: rest?.astIndex} : 0;
 }
 
 /** Whether the parameters of the function `node` are identifiers and a rest identifier, without default values or patterns. */
@@ -672,13 +674,14 @@ export class Rewriter {
 
   /**
    * The rewritten `value` that the destructuring `pattern` takes apart: a pattern with array patterns iterates it
-   * natively (`__lvPatternValue(value, shape)`, see nativeIteration in exception.js).
+   * natively, and an object pattern records the values of its nested patterns and the copy of its rest element
+   * (`__lvPatternValue(value, shape, __lvComputed)`, see nativeIteration in exception.js).
    */
   patternValue(pattern, value) {
       const shape = patternShape(pattern);
       if (!shape) return value;
       return this.newNode('CallExpression', {callee: this.newNode('Identifier', {name: '__lvPatternValue'}),
-          arguments: [value, parse('(' + JSON.stringify(shape) + ')').body[0].expression]});
+          arguments: [value, parse('(' + JSON.stringify(shape) + ')').body[0].expression, this.newNode('Identifier', {name: '__lvComputed'})]});
   }
 
   /** The level of the innermost scope chain (`__N`) of the current scopes: a block or catch scope, or the function. */
@@ -2411,7 +2414,12 @@ export class RewriteVisitor extends BaseVisitor {
       return {
           start: n.start, end: n.end, type: 'ObjectExpression', astIndex: n.astIndex,
           properties: n.properties.map(function(prop) {
-              if (prop.type === 'SpreadElement') return this.accept(prop, rewriter);
+              // A spread copies with __lvCopy as the pending node: a getter that stops resumes the frame at the spread.
+              if (prop.type === 'SpreadElement') return {...prop, argument: rewriter.newNode('CallExpression', {
+                  callee: rewriter.newNode('Identifier', {name: '__lvCopy'}),
+                  arguments: [this.patternExpression(prop.argument, rewriter), rewriter.newNode('ArrayExpression', {elements: []}),
+                      rewriter.newNode('Identifier', {name: '__lvComputed'}), rewriter.newNode('SequenceExpression', {expressions: [
+                          rewriter.lastNodeExpression(prop.astIndex), rewriter.newNode('Literal', {value: prop.astIndex})]})]})};
               var value = this.accept(prop.value, rewriter);
               var key = prop.key.type == 'Identifier' && !prop.computed ?
                   { // original identifier rule
@@ -2631,10 +2639,12 @@ export class RewriteVisitor extends BaseVisitor {
       // each of n.arguments is of type Expression
       // A member at the end of an optional chain in parentheses, like (foo?.bar)(), is called with its object as receiver.
       const chainedMember = n.callee.type === 'ChainExpression' && n.callee.expression.type === 'MemberExpression';
+      // The member of a method call records itself as the pending node before it reads the method, as a member
+      // read does: a getter that stops resumes the frame at the member with its result.
       var start = n.start, end = n.end, astIndex = n.astIndex,
           thisIsBound = n.callee.type == 'MemberExpression', // like foo.bar();
           callee = chainedMember ? this.visitChainExpression(n.callee, rewriter, false, true)
-            : thisIsBound ? this.memberTarget(n.callee, rewriter) : this.accept(n.callee, rewriter);
+            : thisIsBound ? this.memberReference(n.callee, rewriter) : this.accept(n.callee, rewriter);
 
       if (callee.type == 'ExpressionStatement') callee = callee.expression; // unwrap
       var args = this.rewriteExpressionList(n.arguments, rewriter),
@@ -2905,9 +2915,25 @@ export class RewriteVisitor extends BaseVisitor {
       return node;
   }
 
+  /**
+   * Each property of the object pattern `n` records itself as the pending node after its key, before it reads its
+   * value, and so does its rest element, through the key of its target, before the copy: a getter that stops resumes
+   * the frame at its property with its result (see bindPattern in interpreter.js). A computed key records its value.
+   */
   visitObjectPattern(n, rewriter) {
-      return {...n, properties: n.properties.map(prop => prop.type === 'RestElement' ? this.accept(prop, rewriter) :
-          {...prop, shorthand: false, key: prop.computed ? this.patternExpression(prop.key, rewriter) : custom.copy(prop.key), value: this.target(prop.value, rewriter)})};
+      return {...n, properties: n.properties.map(prop => {
+          if (prop.type === 'RestElement') {
+              const rest = this.accept(prop, rewriter), target = rest.argument;
+              if (target.type !== 'MemberExpression' || target.computed) return rest;
+              return {...rest, argument: {...target, computed: true, property: rewriter.newNode('SequenceExpression', {expressions: [
+                  rewriter.lastNodeExpression(prop.astIndex), rewriter.newNode('Literal', {value: target.property.name})]})}};
+          }
+          const pending = rewriter.lastNodeExpression(prop.astIndex), sequence = expressions => rewriter.newNode('SequenceExpression', {expressions});
+          const key = !prop.computed ? sequence([pending, prop.key.type === 'Identifier' ? rewriter.newNode('Literal', {value: prop.key.name}) : custom.copy(prop.key)])
+            : sequence([rewriter.newNode('AssignmentExpression', {operator: '=', left: rewriter.computationReference(prop.key.astIndex),
+                right: this.patternExpression(prop.key, rewriter)}), pending, rewriter.computationReference(prop.key.astIndex)]);
+          return {...prop, shorthand: false, computed: true, key, value: this.target(prop.value, rewriter)};
+      })};
   }
 
   visitArrayPattern(n, rewriter) { return {...n, elements: n.elements.map(node => node && this.target(node, rewriter))}; }
