@@ -76,7 +76,9 @@ const fixtures = {
   patterncallbacks: { module: ['noStop', 'proceed', 'roundtrip', 'rtStepOver'], interpreted: ['roundtrip'], toggledDebug: ['roundtrip'] },
   rejections: { module: ['noStop', 'proceed', 'stepOver', 'roundtrip'], interpreted: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed', 'roundtrip'] },
   forheads: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: ['noStop', 'proceed', 'roundtrip'], toggled: ['noStop'],
-    toggledDebug: ['proceed'] }
+    toggledDebug: ['proceed'] },
+  recursion: { module: [...entries.module, 'rtStepOver'], interpreted: entries.interpreted, toggled: ['noStop'],
+    toggledDebug: ['proceed', 'stepOver', 'stepInto', 'roundtrip'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));

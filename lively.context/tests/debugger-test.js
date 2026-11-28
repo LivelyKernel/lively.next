@@ -1106,6 +1106,21 @@ describe('native callers of computations without module', function () {
     expect(account.checked).equals(6);
   });
 
+  it('continues a recursive walk whose bindings the desktop reader supplies at the element of each iteration', async () => {
+    // `walk` is a native closure with a debugger statement and a for…of loop: an interpreted caller interprets it, and
+    // only the desktop reader supplies its variables `visits` and `never`. Each recursive call prepares the callee anew.
+    const visits = [], never = () => false, desktop = globalThis.livelyDesktop;
+    const walk = globalThis.Function('visits', 'never', 'return function walk (node) { visits.push(node.name); let n = 1;' +
+      ' for (const child of node.children || []) { if (never()) debugger; n += walk(child); } return n; };')(visits, never);
+    const tree = {name: 'r', children: [{name: 'a', children: [{name: 'a1'}]}, {name: 'b'}, {name: 'c'}]};
+    globalThis.livelyDesktop = {debugger: {captureFunctionBindings: async (func, names) =>
+      Object.fromEntries(names.map(name => [name, {visits, never}[name]]))}};
+    try {
+      const task = fn('function task(walk, tree) { for (const _ of [0]) {} return walk(tree); }');
+      expect([await outcomeOf(() => run(task, null, [walk, tree])), visits]).deep.equals(['5', ['r', 'a', 'a1', 'b', 'c']]);
+    } finally { globalThis.livelyDesktop = desktop; }
+  });
+
   it('runs generators that native iteration consumes to their next yield past their stops', async () => {
     const helper = iterable => { const out = []; for (const value of iterable) out.push(value * 10); return out; };
     for (const prefix of ['', interpreted]) {

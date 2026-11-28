@@ -710,11 +710,14 @@ export class Interpreter {
       if (unsupportedSyntax(ast)) return null;
       inferFunctionNames(ast);
       const names = freeVariableNames(ast).filter(name => !(name in Global));
-      // The source of a function of a bundled module is read before it runs (see recordBundledFunction).
-      if (names.length || bundledModuleFunction(func)) throw new UnwindException({reason: 'bindings', func, names, toString() { return 'Function bindings'; }}, true);
-      // A recorded function runs with its recorded bindings, also with those named like globals.
+      // A recorded function runs at once with its recorded bindings, which hold the module variables that it uses, also
+      // those named like globals (see addRecorderBindings). A function whose bindings only the desktop reader supplies,
+      // and a function of a bundled module, whose source is read before it runs (see recordBundledFunction), run after
+      // an unwind that prepares them (see settleBindings).
       const bindings = func[Symbol.for('lively-debug-bindings')];
       if (bindings) addRecorderBindings(bindings, ast);
+      if (bundledModuleFunction(func) || names.some(name => !bindings || !Object.prototype.hasOwnProperty.call(bindings, name)))
+        throw new UnwindException({reason: 'bindings', func, names, toString() { return 'Function bindings'; }}, true);
       return new Function(ast, bindings ? new Scope(bindings, new Scope(Global)) : new Scope(Global), func).asFunction();
     }
     var topScope = Scope.recreateFromFrameState(func._cachedScopeObject);
@@ -1790,7 +1793,9 @@ export class Interpreter {
       frame.callSite = node;
       state.result = this.invoke(recv, fn, args, state.currentFrame, node.type === 'NewExpression');
     } catch (e) {
-      if (e?.isUnwindException && e.error?.reason === 'bindings') frame.pendingCall = {node, recv, fn, args};
+      // The frame whose callee needs its bindings prepared calls the prepared function when it resumes at the call;
+      // its callers resume at their calls with the results they receive (see settleBindings).
+      if (e?.isUnwindException && e.error?.reason === 'bindings' && !e.top) frame.pendingCall = {node, recv, fn, args};
       if (lively.Config && lively.Config.loadRewrittenCode && e?.unwindException)
         e = e.unwindException;
       state.result = e;
