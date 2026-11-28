@@ -1269,15 +1269,20 @@ export class Interpreter {
    * resumes in the head pattern or the body of the loop, or at the loop itself, where an iterator request of the loop
    * suspended it, continues that iteration; a step that halts before the loop drops a record left by an earlier run
    * (see accept). Otherwise, as when the frame resumes in the iterable expression, the loop starts an iteration of its
-   * own, and it drops its record when it ends.
+   * own, and it drops its record when it ends. A frame restored from a save that left out the native iterator of the
+   * loop (see RecordedIterator) resumes in the loop without its record: the loop throws instead of starting again.
    */
   visitForOfStatement(node, state) {
     const frame = state.currentFrame, key = '__forOf_' + node.astIndex, pc = frame.getPC();
     const holdsPC = part => !!pc && part.start <= pc.start && pc.end <= part.end;
-    const resumedAtLoop = state.resumedIteration === node;
+    const resumedAtLoop = state.resumedIteration === node, resumesInLoop = holdsPC(node.left) || holdsPC(node.body);
     delete state.resumedIteration;
-    let iterator = (resumedAtLoop || holdsPC(node.left) || holdsPC(node.body)) && frame.alreadyComputed[key];
+    let iterator = (resumedAtLoop || resumesInLoop) && frame.alreadyComputed[key];
     if (!iterator) {
+      if (resumesInLoop) {
+        throw new Error('The restored for…of loop cannot continue its iteration: a save leaves out a native iterator, ' +
+          'such as a generator object or a Map iterator');
+      }
       delete frame.alreadyComputed[key];
       this.accept(node.right, state);
       iterator = __forOf(state.result, frame.alreadyComputed, node.astIndex, !!node.await);
@@ -1910,7 +1915,7 @@ export class Interpreter {
       const method = request.method;
       const receiver = iterator.iterator || iterator;
       const operation = receiver[method];
-      if (iterator.indexed && method === 'return') throw new GeneratorReturn(request.value);
+      if ((iterator.indexed || iterator.keyed) && method === 'return') throw new GeneratorReturn(request.value);
       if (!operation) {
         if (method === 'return') throw new GeneratorReturn(request.value);
         if (receiver.return) this.invokeImplicitly(node, receiver, receiver.return, [], state);

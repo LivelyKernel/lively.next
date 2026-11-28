@@ -240,10 +240,12 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   variable that holds a morph's id (`const id = item.id`) differs from `item.id` after a restore.
 - **Saved computations.** A world saved while an `await` is pending restores it as a checkpoint
   without its operation: Proceed asks for the awaited result; a frame saved after Step Out of a call
-  that returned a Promise makes the call again after a restore. Array and string iteration can be
-  saved mid-loop; a save leaves out an active native iterator (a generator object, a Map iterator,
-  `entries()`) with a warning, so a loop over it throws after a restore, and a `yield*` that
-  delegates to it starts the delegation again.
+  that returned a Promise makes the call again after a restore. Array, string, typed array, Map and
+  Set iteration can be saved mid-loop: a loop over a Map or a Set continues after the last entry that
+  it visited and that the collection still holds. A save leaves out another active native iterator
+  (a generator object, an iterator such as `map.entries()`) with a warning, so a loop over it throws
+  after a restore (`The restored for…of loop cannot continue …`), and a `yield*` that delegates to
+  it starts the delegation again.
 - **Classes.** A closure in a scope of a method of a class that its module recorder does not hold by
   its name, such as a class defined in a function, a mixin or an anonymous class expression (`export
   const E = class {…}`, named `__lively_class__` in the warning), is left out of snapshots with a

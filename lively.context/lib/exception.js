@@ -342,6 +342,22 @@ export function __awaitValue(value, astIndex, pending = {}) {
     toString() { return 'Await'; }}, true);
 }
 
+// The native iterator of typed arrays, which a loop iterates by index as an array.
+const typedArrayValues = Object.getPrototypeOf(Int8Array.prototype)[Symbol.iterator];
+
+/** 'map' or 'set' for a Map or a Set that a loop iterates with the native iterator of its class, or undefined. */
+function keyedCollection(iterable) {
+  if (iterable instanceof Map && iterable[Symbol.iterator] === Map.prototype[Symbol.iterator]) return 'map';
+  if (iterable instanceof Set && iterable[Symbol.iterator] === Set.prototype[Symbol.iterator]) return 'set';
+}
+
+/**
+ * The iteration of a for…of loop or of a `yield*`. Arrays, strings and typed arrays iterate by index. Maps and Sets
+ * iterate with their native iterator, which a save leaves out: the iteration records the key of each entry that it
+ * visits, a save keeps its position after the last of them that the collection still holds, and a restored iteration
+ * continues there (see collectionPosition). A save leaves out other native iterators, such as generator objects (see
+ * visitForOfStatement in interpreter.js).
+ */
 export class RecordedIterator {
   constructor(iterable, async = false) {
     this.source = iterable;
@@ -351,15 +367,46 @@ export class RecordedIterator {
     this.async = async;
     this.phase = 'next';
     this.fromSync = async && !iterable?.[Symbol.asyncIterator];
-    this.indexed = Array.isArray(iterable) && iterable[Symbol.iterator] === Array.prototype[Symbol.iterator] || typeof iterable === 'string';
-    if (iterable !== undefined && (!this.indexed || async && !this.fromSync)) this.iterator = iterable[async && !this.fromSync ? Symbol.asyncIterator : Symbol.iterator]();
+    this.indexed = Array.isArray(iterable) && iterable[Symbol.iterator] === Array.prototype[Symbol.iterator] || typeof iterable === 'string' ||
+      ArrayBuffer.isView(iterable) && iterable[Symbol.iterator] === typedArrayValues;
+    this.keyed = !async || this.fromSync ? keyedCollection(iterable) : undefined;
+    if (this.keyed) { this.entries = iterable[Symbol.iterator](); this.visited = []; }
+    else if (iterable !== undefined && (!this.indexed || async && !this.fromSync)) this.iterator = iterable[async && !this.fromSync ? Symbol.asyncIterator : Symbol.iterator]();
   }
 
-  get __dont_serialize__() { return ['iterator', 'computed', 'key']; }
+  get __dont_serialize__() { return ['iterator', 'computed', 'key', 'entries', 'visited']; }
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     if (this.iterator?.isManagedGenerator) addFn('iterator', this.iterator);
+    else if (this.keyed && !this.done) addFn('position', this.collectionPosition());
     else if (!this.indexed && !this.done) throw new Error('Cannot save a suspended native iterator. Use an array/string or finish the loop before saving.');
+  }
+
+  /**
+   * The number of entries of the Map or Set of the iteration before the entry that it visits next: the entries up to
+   * the last visited one that the collection still holds. The entries that the loop deleted were before it, those
+   * that it added are after it.
+   */
+  collectionPosition() {
+    if (!this.entries) return this.position;
+    const keys = this.keyed === 'map' ? Map.prototype.keys.call(this.source) : Set.prototype.values.call(this.source);
+    const positions = new Map([...keys].map((key, index) => [key, index + 1]));
+    for (let i = this.visited.length - 1; i >= 0; i--) if (positions.has(this.visited[i])) return positions.get(this.visited[i]);
+    return 0;
+  }
+
+  /** The native iterator of the Map or Set of the iteration; a restored iteration starts it at its saved position. */
+  collectionEntries() {
+    if (this.entries) return this.entries;
+    const entries = this.source[Symbol.iterator]();
+    this.visited = [];
+    for (let skipped = 0; skipped < this.position; skipped++) {
+      const step = entries.next();
+      if (step.done) break;
+      this.visited.push(this.keyed === 'map' ? step.value[0] : step.value);
+    }
+    delete this.position;
+    return this.entries = entries;
   }
 
   /**
@@ -381,10 +428,11 @@ export class RecordedIterator {
         this.index += value.length;
         step = {value, done: false};
       } else step = {value: this.source[this.index++], done: false};
-    } else step = this.iterator.next();
+    } else step = (this.keyed ? this.collectionEntries() : this.iterator).next();
     if (step === null || typeof step !== 'object') throw new TypeError('Iterator result is not an object');
     this.done = !!step.done;
     this.value = this.done ? undefined : step.value;
+    if (this.keyed && !this.done) this.visited.push(this.keyed === 'map' ? step.value[0] : step.value);
     this.phase = this.done ? 'done' : 'body';
     // The step of an async iteration is awaited before the loop ends.
     if (this.done && !this.async) this.release();

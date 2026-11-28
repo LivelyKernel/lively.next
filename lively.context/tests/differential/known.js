@@ -17,8 +17,8 @@ const MICROTASKS = readme('Limits / Stepping and resuming', 'stepping and resumi
 const NEW_TARGET = readme('Appendix / this, new.target and strictness', 'arrow functions in resumed or restored frames read new.target as undefined');
 const REFLECTION = readme('Appendix / Reflection', 'a closure of debugged code returns its source as written, the same closure of a module without interception its compiled source');
 const PLAIN_CALL_THIS = readme('Appendix / this, new.target and strictness', 'a plainly called top-level function receives globalThis as this, compiled module code passes the recorder');
-const NATIVE_ITERATOR_SAVE = readme('Limits / Saved computations', 'a save leaves out an active native iterator with a warning, so a loop over it ' +
-  'fails after a restore');
+const NATIVE_ITERATOR_SAVE = readme('Limits / Saved computations', 'a save leaves out an active native iterator other than the iteration of ' +
+  'an array, a string, a typed array, a Map or a Set with a warning, so a loop over it fails after a restore');
 const LOCAL_CLASS_SAVE = readme('Appendix / Saving', 'an instance of a class defined in a function restores as a plain Object');
 const ACCESSOR_SAVE = readme('Appendix / Saving', 'accessor properties restore as data properties');
 const NO_MODULE_REFERENCE = readme('Limits / Classes', 'a debugger with a frame in a method of a class defined in a function cannot be saved');
@@ -130,7 +130,6 @@ export const known = {
   'morphs*/setterThroughSuper stops': SUPER_ACCESSOR,
   'morphs*/buttonClick,handlerStopsViaSignal roundtrip rtStepInto roundtripSave': NATIVE_CALLBACK_CLOSURES,
   'morphs*/listSelectSwitch,generatorConsumer roundtrip rtStepInto roundtripSave': NATIVE_ITERATOR_SAVE,
-  'morphs@interpreted/registryLoop roundtrip': NATIVE_ITERATOR_SAVE,
   'morphs*/timerMethod roundtrip rtStepInto roundtripSave': UNHELD_FUNCTIONS,
   'morphs*/privateCounter roundtrip rtStepInto roundtripSave': COPIES,
   'morphs@toggled/errorInHandlerCaught noStop': CAUGHT_OUTSIDE,
@@ -172,5 +171,6 @@ export const known = {
   'loops,loops@interpreted/labelledContinue noStop': LABELLED_CONTINUE,
   'loops@interpreted/labelledIndexedContinue,labelledWhileContinue noStop': LABELLED_CONTINUE,
   'retries@toggledDebug/nextAll retryClose': RETRY,
-  'retries@toggledDebug/selfStopThenSum proceed stepOver': EXCEPTION_STOP
+  'retries@toggledDebug/selfStopThenSum proceed stepOver': EXCEPTION_STOP,
+  'collectionloops*/mapIteratorLoop,nativeGeneratorLoop roundtrip rtTwice rtStepOver': NATIVE_ITERATOR_SAVE
 };
