@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, propertyCopy, continueCopy, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation, callersCatch, runningCallers, withCallingFrame, passExceptionsOn } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, propertyCopy, continueCopy, evaluateInGlobalScope, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation, callersCatch, runningCallers, withCallingFrame, passExceptionsOn } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, addRecorderBindings, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule, interpretedArrayMethod } from './stackReification.js';
 
@@ -2066,11 +2066,12 @@ export class Function {
     this.source = undefined;
 
     if (!optFunc && node.type == 'FunctionExpression' && node.source) {
-      try { optFunc = eval('(' + node.source + ')'); }
+      // A native copy of the function provides its prototype and source; it is compiled in the global scope.
+      try { optFunc = evaluateInGlobalScope(node.source); }
       catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
         // Method/accessor slices omit the function keyword; valid source keeps its formatting.
-        optFunc = eval('(' + escodegen.generate(node) + ')');
+        optFunc = evaluateInGlobalScope(escodegen.generate(node));
       }
     }
     this.prepareFunction(optFunc);

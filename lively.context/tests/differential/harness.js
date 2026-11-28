@@ -60,7 +60,9 @@ const fixtures = {
   varfuncs: { module: ['noStop', 'proceed', 'stepInto'], toggled: ['noStop'] },
   patterns: { ...saving(entries, 'rtStepOver'), interpreted: [...entries.interpreted, 'stepOver', 'stepOut'], toggled: ['noStop'],
     toggledDebug: ['proceed', 'stepOver', 'roundtrip'] },
-  getters: { ...saving(exceptionStops, 'rtStepOver'), toggled: ['noStop'] }
+  getters: { ...saving(exceptionStops, 'rtStepOver'), toggled: ['noStop'] },
+  globalscope: { module: ['noStop', 'proceed', 'stepOver', 'roundtrip'], interpreted: ['noStop'], run: ['noStop', 'proceed'],
+    toggled: ['noStop'], toggledDebug: ['proceed'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));

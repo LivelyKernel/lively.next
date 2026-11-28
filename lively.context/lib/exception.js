@@ -706,6 +706,17 @@ export function __lvConstruct(func, args, text) {
 
 Object.assign(Global, { __lvCall, __lvMethod, __lvConstruct });
 
+/**
+ * The value of the expression `source`, evaluated in the global scope with the properties of `bindings` as its only
+ * other variables: the names that it neither declares nor binds are globals, also for sloppy assignments, and it is
+ * strict code only with directives of its own, as a script is. The debugger compiles generated code with it, so that
+ * the code does not see the variables of the code that compiles it.
+ */
+export function evaluateInGlobalScope(source, bindings = {}) {
+  const names = Object.keys(bindings);
+  return globalThis.Function(...names, 'return (' + source + '\n);')(...names.map(name => bindings[name]));
+}
+
 /** The source of the function `ast` as written: that of a method or accessor starts at its property (see inferFunctionNames). */
 export function writtenSource(ast) { return ast.methodSource || ast.source || escodegen.generate(ast); }
 

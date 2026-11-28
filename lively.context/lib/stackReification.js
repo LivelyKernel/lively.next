@@ -2,7 +2,7 @@
 import { arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope, exceptionStops, GeneratorReturn, FrameAbandon } from "./interpreter.js";
-import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation, passExceptionsOn } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, evaluateInGlobalScope, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation, passExceptionsOn } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 import { runsNatively, inferFunctionNames } from "./rewriter.js";
 
@@ -742,6 +742,28 @@ export class RewrittenClosure extends Closure {
 
   getRewrittenSource() {
       return this.ast && escodegen.generate(this.ast);
+  }
+
+  /**
+   * The function of `funcSource` with the variables of the var mapping, as Closure creates it, compiled in the global
+   * scope (see evaluateInGlobalScope): the names that the function neither declares nor receives are globals, as in
+   * the module of the original function, rather than variables of lively.lang, which compiles the functions of other
+   * closures.
+   */
+  recreateFuncFromSource(funcSource) {
+      const bindings = {};
+      for (const name of Object.keys(this.varMapping)) if (name !== 'this') bindings[name] = this.varMapping[name];
+      if (this.firstParameter(funcSource) === '$super')
+          funcSource = '(function superWrapperForClosure() { return (' + funcSource + ').apply(this, [$super.bind(this)].concat(Array.from(arguments))); })';
+      let func;
+      try { func = evaluateInGlobalScope(funcSource, bindings); } catch (error) {
+          const message = 'Cannot create function ' + error + ' src: ' + funcSource;
+          console.error(message);
+          throw new Error(message);
+      }
+      this.addFuncProperties(func);
+      this.originalFunc = func;
+      return func;
   }
 
   getOriginalFunc() {

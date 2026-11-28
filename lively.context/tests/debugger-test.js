@@ -916,7 +916,13 @@ const semantics = {
     ' function child() { debugger; log.push("child"); } function caller() { try { child(); } finally { log.push("finally"); } }' +
     ' caller(); return log;',
   'function declarations of a loop body in the iterations after a stop': 'const out = []; for (let i = 0; i < 3; i++) {' +
-    ' const k = i * 10; function f() { return k; } if (i === 1) debugger; out.push(f()); } return out;'
+    ' const k = i * 10; function f() { return k; } if (i === 1) debugger; out.push(f()); } return out;',
+  // The names of variables of lively.lang's function compiler and of minified bundles, which a compiled function must not see.
+  'names that the function neither declares nor receives, which are globals': 'return [' + ['src', 'evalJS', 'Closure', 'once',
+    'delay', ...'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(name => 'typeof ' + name).join(', ') + '];',
+  'sloppy assignments to undeclared names, which create globals': 'for (src = 0; src < 2; src++); lvAssignedName = 3;' +
+    ' const outcome = [typeof globalThis.src, globalThis.src, globalThis.lvAssignedName]; delete globalThis.src;' +
+    ' delete globalThis.lvAssignedName; return outcome;'
 };
 
 describe('native semantics of rewritten, interpreted and resumed frames', function () {
