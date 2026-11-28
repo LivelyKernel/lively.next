@@ -467,12 +467,25 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
     return run(func, astRegistry, args, bindings);
 }
 
-/** Add the module bindings that `ast` references to the closure `bindings` of a module function. */
+/**
+ * Add the module bindings that `ast` references to the closure `bindings` of a module function, also the variables
+ * that the module declares under the names of globals that lively.ast knows, such as `escape` or `performance`. A
+ * module compiled without debugging keeps its variables named like some globals out of its recorder: a function of
+ * such a module that the module intercepts (see setDebuggingEnabled) and that uses one throws, once the module has
+ * been evaluated, and runs natively.
+ */
 export function addRecorderBindings(bindings, ast) {
     const recorder = bindings.__lvVarRecorder;
     if (!recorder) return;
-    defineRecorderBindings(bindings, recorder, freeVariableNames(removeToplevelRecorderRefs(ast))
-        .filter(name => !Object.prototype.hasOwnProperty.call(bindings, name) && name in recorder));
+    const module = recorder.__currentLivelyModule, declared = moduleDeclarations(recorder, module?._source).names;
+    const names = freeVariableNames(removeToplevelRecorderRefs(ast), declared).filter(name => !Object.prototype.hasOwnProperty.call(bindings, name));
+    const held = name => { const descriptor = Object.getOwnPropertyDescriptor(recorder, name); return !!descriptor && !descriptor.get; };
+    const unreachable = module?.debuggingEnabled && !module.isEvalutionInProgress() ? names.filter(name => declared.has(name) && !held(name)) : [];
+    if (unreachable.length) {
+        throw new Error(`The module variables ${unreachable.join(', ')} of ${module.id} are named like globals that the module's compiled ` +
+            'code keeps out of its recorder; reload the module to debug the functions that use them');
+    }
+    defineRecorderBindings(bindings, recorder, names.filter(name => name in recorder));
 }
 
 const renamedExports = new WeakMap();
@@ -630,25 +643,35 @@ export async function prepareCapturedFunction(func, names) {
     return interpreted;
 }
 
-const declaredFunctionIds = new WeakMap();
+const declarationsOfRecorders = new WeakMap();
 /**
- * Whether the function at the lively-object-meta `meta` is the top-level function declaration `name` of its module
- * source, a source of the module whose recorder is `recorder`. The module parses the source with lively.ast or, for
- * syntax such as JSX or class static blocks, with the parser of its transpiler (see parseForDebugging); the
- * declarations of the last source read for each recorder are kept.
+ * The top-level declarations of `source`, a source of the module whose recorder is `recorder`: the identifiers of its
+ * function declarations, also exported ones, and the names of all its top-level variables, also imports. The module
+ * parses the source with lively.ast or, for syntax such as JSX or class static blocks, with the parser of its
+ * transpiler (see parseForDebugging); the declarations of the two sources read last are kept for each recorder.
  */
-function declaresFunction(recorder, meta, name) {
-    if (typeof meta?.moduleSource !== 'string') return false;
-    let entry = declaredFunctionIds.get(recorder);
-    if (entry?.source !== meta.moduleSource) {
+function moduleDeclarations(recorder, source) {
+    if (typeof source !== 'string') return {functionIds: [], names: new Set()};
+    let sources = declarationsOfRecorders.get(recorder);
+    if (!sources) declarationsOfRecorders.set(recorder, sources = new Map());
+    let declarations = sources.get(source);
+    if (!declarations) {
         const module = recorderModule(recorder);
         let program;
-        try { program = module?.parseForDebugging ? module.parseForDebugging(meta.moduleSource) : parse(meta.moduleSource); } catch (error) { /* unparsed source */ }
-        const ids = ((program?.program || program)?.body || []).map(node => node.type.startsWith('Export') ? node.declaration : node)
-            .flatMap(node => node?.type === 'FunctionDeclaration' && node.id ? [node.id] : []);
-        declaredFunctionIds.set(recorder, entry = {source: meta.moduleSource, ids});
+        try { program = module?.parseForDebugging ? module.parseForDebugging(source) : parse(source); } catch (error) { /* unparsed source */ }
+        const statements = ((program?.program || program)?.body || []).map(node => node.type.startsWith('Export') ? node.declaration : node).filter(Boolean);
+        const ids = statements.flatMap(node => node.type === 'ImportDeclaration' ? node.specifiers.map(specifier => specifier.local)
+            : node.type === 'VariableDeclaration' ? query.helpers.declIds(node.declarations.map(declarator => declarator.id)) : node.id ? [node.id] : []);
+        declarations = {functionIds: statements.flatMap(node => node.type === 'FunctionDeclaration' && node.id ? [node.id] : []), names: new Set(ids.map(id => id.name))};
+        sources.set(source, declarations);
+        if (sources.size > 2) sources.delete(sources.keys().next().value);
     }
-    return entry.ids.some(id => id.name === name && meta.start <= id.start && id.end <= meta.end);
+    return declarations;
+}
+
+/** Whether the function at the lively-object-meta `meta` is the top-level function declaration `name` of its module source. */
+function declaresFunction(recorder, meta, name) {
+    return moduleDeclarations(recorder, meta?.moduleSource).functionIds.some(id => id.name === name && meta.start <= id.start && id.end <= meta.end);
 }
 
 /**

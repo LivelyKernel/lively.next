@@ -48,6 +48,7 @@ const fixtures = {
   ownname: { module: entries.module, interpreted: entries.interpreted, toggled: ['noStop'] },
   params: { module: ['noStop', 'proceed', 'stepOver', 'stepInto'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
   ownnamesyntax: { module: ['noStop', 'proceed', 'stepOver'], interpreted: ['noStop'], toggled: ['noStop'] },
+  globalnames: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed'] },
   realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
@@ -86,14 +87,10 @@ function parseFixture (source) {
 /** The variables that the top level of the fixture `source` declares. */
 function moduleVariables (source) {
   try { return query.topLevelDeclsAndRefs(parse(source)).declaredNames; } catch (error) { /* syntax that lively.ast does not read */ }
-  const program = parseFixture(source);
-  const names = pattern => pattern?.type === 'Identifier' ? [pattern.name] : pattern?.type === 'AssignmentPattern' ? names(pattern.left)
-    : pattern?.type === 'RestElement' ? names(pattern.argument) : pattern?.type === 'ArrayPattern' ? pattern.elements.flatMap(names)
-      : pattern?.type === 'ObjectPattern' ? pattern.properties.flatMap(property => names(property.value || property.argument)) : [];
-  return program.body.flatMap(node => {
+  return parseFixture(source).body.flatMap(node => {
     const declaration = node.type.startsWith('Export') ? node.declaration : node;
     if (declaration?.type === 'ImportDeclaration') return declaration.specifiers.map(specifier => specifier.local.name);
-    if (declaration?.type === 'VariableDeclaration') return declaration.declarations.flatMap(declarator => names(declarator.id));
+    if (declaration?.type === 'VariableDeclaration') return query.helpers.declIds(declaration.declarations.map(({ id }) => id)).map(id => id.name);
     return declaration?.id ? [declaration.id.name] : [];
   });
 }

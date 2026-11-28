@@ -34,12 +34,12 @@ function frameFunction(state) { return findInFrameStates(state, state => frameFu
 export const capturedBindingMappings = debuggerState.capturedBindingMappings ||= new WeakSet();
 /**
  * The distinct names of the free variables of the function `ast`, also those that only default values and computed
- * keys of patterns read, without the globals that lively.ast knows. A function declaration binds its own name, as
- * a function expression does.
+ * keys of patterns read, without the globals that lively.ast knows, unless `variables`, a set of the variables of the
+ * function's module, has them. A function declaration binds its own name, as a function expression does.
  */
-export function freeVariableNames(ast) {
+export function freeVariableNames(ast, variables) {
   const names = freeIdentifiers(ast.type === 'FunctionDeclaration' ? {...ast, type: 'FunctionExpression'} : ast).map(id => id.name);
-  return [...new Set(names)].filter(name => !query.knownGlobals.includes(name));
+  return [...new Set(names)].filter(name => !query.knownGlobals.includes(name) || variables?.has(name));
 }
 const lexicalBindings = debuggerState.lexicalBindings ||= new WeakMap();
 const capturedScopes = debuggerState.capturedScopes ||= new WeakMap();

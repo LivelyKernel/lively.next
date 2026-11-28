@@ -11,3 +11,5 @@ export default function defaultHelper (x) { return 'd' + x; }
 let crypto = 'dep-crypto';
 export function globalNames () { return crypto; }
 export class Event { constructor (type) { this.type = 'dep:' + type; } }
+// An export named like a global that compiled module code keeps out of the module recorder.
+export function unescape (s) { return 'dep unescape ' + s; }

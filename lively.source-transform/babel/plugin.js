@@ -1384,6 +1384,13 @@ export function livelyPreTranspile (api, options) {
           options.footer += `\nSystemJS.get("@lively-env").evaluationEnd("${module.id}");`;
           // also check for the mocha test!
           if (!isMochaTest(path.scope)) options.dontTransform?.push(...Object.keys(path.scope.globals));
+          // A module compiled for debugging records its variables also where they are named like globals: the
+          // debugger reads them from the recorder. Compiled code reaches the module system through the recorder's
+          // System, and the code that the debugger rewrites reads undefined.
+          if (module.debuggingEnabled && options.dontTransform) {
+            const kept = [varRecorderName, sourceAccessorName, '_moduleExport', '_moduleImport', 'System', 'undefined'];
+            options.dontTransform = options.dontTransform.filter(name => kept.includes(name) || !Object.hasOwn(path.scope.bindings, name));
+          }
         }
 
         evalCodeTransform(path, state, options);
