@@ -2,6 +2,7 @@
 import { expect } from 'mocha-es6';
 import { resource } from 'lively.resources';
 import { promise } from 'lively.lang';
+import * as modules from 'lively.modules';
 import { localInterface, serverInterfaceFor } from 'lively-system-interface';
 import { browse } from '../../js/browser/ui.cp.js';
 import { BrowserModel, PackageTreeData } from '../../js/browser/index.js';
@@ -221,5 +222,16 @@ describe('system browser package list', () => {
     };
     expect(await BrowserModel.prototype.selectPackageNamed.call(browserModel, 'selected')).equals(pkg);
     expect(steps).deep.equals(['select selected', 'expand']);
+  });
+});
+
+describe('system browser modules', () => {
+  it('load in any order: the browser UI is in no import cycle', function () {
+    // A world that loads modules from source evaluates the browser UI after every module that it imports, also when
+    // another module, such as the debugger UI, imports the browser model (browser/index.js) first.
+    const ui = modules.module('lively.ide/js/browser/ui.cp.js');
+    // The modules of a bundle have no import records.
+    if (!ui.directRequirements().length) this.skip();
+    expect(ui.requirements().map(m => m.id)).not.include(ui.id);
   });
 });

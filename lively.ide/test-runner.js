@@ -14,7 +14,6 @@ import { resource } from 'lively.resources/index.js';
 import { packagesConfig } from 'lively.modules/src/packages/package.js';
 import { localInterface } from 'lively-system-interface';
 import * as jsDiff from 'diff';
-import { browserForFile } from './js/browser/ui.cp.js';
 
 export function testsFromSource (sourceOrAst) {
   // Traverses the ast and constructs the nested mocha suites and tests as a list like
@@ -314,7 +313,12 @@ export default class TestRunner extends HTMLMorph {
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 
-  findBrowserForFile (file) {
+  /**
+   * The System Browser of `file`, or a new one. The browser UI loads on demand: the System Browser's model
+   * (browser/index.js) imports this module, and the browser UI imports that model.
+   */
+  async findBrowserForFile (file) {
+    const { browserForFile } = await System.import('lively.ide/js/browser/ui.cp.js');
     return browserForFile(file) || $world.execCommand('open browser');
   }
 
