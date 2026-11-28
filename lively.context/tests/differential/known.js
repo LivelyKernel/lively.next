@@ -10,16 +10,17 @@ const ASYNC = readme('Native callers', 'an async function owns its suspension: i
 const REFLECT_CONSTRUCT = readme('Native callers', 'with Reflect.construct, a stop in the constructor gives the promise of the instance');
 const UNSUPPORTED = readme('Interception', 'a function with syntax the debugger does not run (class syntax, direct eval, arguments aliasing a parameter) runs natively and warns, and run() refuses it; ' +
   'the class it creates gives a new in native code the promise of a stopping constructor (Native callers)');
-const OBJECT_SUPER = readme('Appendix / Compiled source and methods', 'an object method with super runs natively without a warning');
+const OBJECT_SUPER = 'an object method with super runs natively without a warning';
 const PARAMETER_CLOSURES = readme('Appendix / Closures without cells', 'a closure in a parameter list that uses the parameters gets no cells, so Step Into it needs the desktop scope reader') +
   '; in a restored frame, it reads a var of the body named like its parameter';
 const MICROTASKS = readme('Limits / Stepping and resuming', 'stepping and resuming add microtasks, so promise chains interleave differently');
-const NEW_TARGET = readme('Appendix / this, new.target and strictness', 'arrow functions in resumed or restored frames read new.target as undefined');
-const REFLECTION = readme('Appendix / Reflection', 'a closure of debugged code returns its source as written, the same closure of a module without interception its compiled source');
-const PLAIN_CALL_THIS = readme('Appendix / this, new.target and strictness', 'a plainly called top-level function receives globalThis as this, compiled module code passes the recorder');
+const NEW_TARGET = 'arrow functions in resumed or restored frames read new.target as undefined';
+const REFLECTION = 'toString of a closure of debugged code returns its source as written, from which lively.bindings recreates converters; the same closure of a module ' +
+  'without interception returns its compiled source';
+const PLAIN_CALL_THIS = 'a plainly called top-level function receives globalThis as this in debugged code, while compiled module code passes the recorder';
 const NATIVE_ITERATOR_SAVE = readme('Limits / Saved computations', 'a save leaves out an active native iterator other than the iteration of ' +
   'an array, a string, a typed array, a Map or a Set with a warning, so a loop over it fails after a restore');
-const LOCAL_CLASS_SAVE = readme('Appendix / Saving', 'an instance of a class defined in a function restores as a plain Object');
+const LOCAL_CLASS_SAVE = 'an instance of a class defined in a function restores as a plain Object';
 const ACCESSOR_SAVE = readme('Appendix / Saving', 'accessor properties restore as data properties');
 const NO_MODULE_REFERENCE = readme('Limits / Classes', 'a debugger with a frame in a method of a class defined in a function cannot be saved');
 const CLASS_EXPRESSION = readme('Limits / Classes', 'an anonymous class expression counts as a class without module reference, so a debugger stopped in its method cannot be saved');
@@ -27,16 +28,16 @@ const SUPER_OPTIONAL = 'super.m?.() of a debugged class method throws where m is
 const COMPOUND_EXPORT = 'compiled module code exports the right-hand side of x += … to importers, debugged code the new value';
 const UNHELD_FUNCTIONS = readme('Limits / Saved values', 'functions that no module holds restore undefined with a warning');
 const PATTERN_CLOSE = 'Step Into an array-pattern assignment whose setter throws repeats the iterator\'s return() every step';
-const COMPOUND_STEP = readme('Limits / Stepping and resuming', 'Step Into a call in x += f() reads x after the call');
-const RUN_CALLBACKS = readme('Appendix / Native callers', 'under run(), callbacks that native code calls later (Promise.then, setTimeout) skip their stops without a warning');
+const COMPOUND_STEP = 'after Step Into a call in x += f(), the assignment reads x again and sees what the call assigned';
+const RUN_CALLBACKS = 'the callbacks of a run() computation that native code calls later (Promise.then, setTimeout) run past their stops without a warning';
 const SYMBOL_KEYS = readme('Appendix / Saving', 'save and restore drop the symbol-keyed properties of plain objects in frames');
-const BIGINT_SAVE = readme('Appendix / Saving', 'a stopped function containing a BigInt literal cannot be resumed after a save');
+const BIGINT_SAVE = 'a stopped function containing a BigInt literal cannot resume after a save and restore';
 const ACCESSOR_READS = readme('Appendix / Saving', 'saving a debugger reads the accessors of plain objects its frames hold: a getter with a stop opens a debugger ' +
   'during the save, and the saved value is left out');
 const SUPER_ACCESSOR = readme('Appendix / Native callers', 'the class system calls the getters and setters that debugged code reaches through super: a stop in them ' +
   'gives the expression the promise of its result');
-const READ_BEFORE_CALL = readme('Limits / Stepping and resuming', 'an expression that reads a variable before a call, as in [n, f(), n] or n + f(), ' +
-  'reads it again after a stop in that call, which sees what the call assigned');
+const READ_BEFORE_CALL = 'an expression that reads a variable before a call, as in [n, f(), n], n + f(), a template literal or call arguments, reads it again after ' +
+  'a stop in that call, also the stop of Step Into, and sees what the call assigned';
 const NATIVE_CALLBACK_CLOSURES = readme('Limits / Saved values', 'the closures that callbacks of native callers create, such as of Array.from, ' +
   'flatMap, replace or Map#forEach, restore as null in arrays, without a warning');
 const SORT_COMPARATOR = 'the sort that debugged code calls compares other pairs of elements than the engine\'s sort, so a comparator with side effects sees other calls';
@@ -55,20 +56,20 @@ const FINALLY_REPLACES = readme('Limits / Exceptions and finally blocks', 'a fin
 const PROMISES = readme('Limits / Saved values', 'Promises restore as undefined');
 const DESKTOP_READER = readme('Desktop scope reader', 'Step Into a class method of a module without interception that uses module variables, ' +
   'such as Closure of lively.lang or Group of lively.bindings, needs the reader and fails with Missing closure bindings');
-const RESTORED_CONNECTIONS = readme('Limits / Saved values; Appendix / Saving', 'a restored frame holds copies of the objects that it held; loading the copies ' +
-  'of objects that a lively.bindings connection joins fires the connection once with undefined');
+const RESTORED_CONNECTIONS = readme('Limits / Saved values', 'a restored frame holds copies of the objects that it held') + '; loading the copies ' +
+  'of objects that a lively.bindings connection of a signal joins fires the connection once with undefined';
 const OWN_NAME_IDENTITY = 'inside a named function expression of an intercepted module, its own name is the function that the debugger ' +
   'compiles, not the function that the module holds';
-const STEP_ITERATORS = readme('Appendix / Stepping', 'a step that passes an exception to a caller or out of the computation ' +
-  'leaves open the for…of iterators that the exception leaves: a generator\'s finally block and an iterator\'s return() do not run, Proceed runs them');
-const LABELLED_CONTINUE = readme('Appendix / Stepping', 'in a function that the debugger interprets, a continue without label inside a labelled loop ends the function with ' +
-  'undefined, also without a stop; continue with the label of the loop continues it');
-const RETRY = readme('Interception', 'at an exception stop, Retry evaluates the throwing expression again: the next() of a generator that threw ' +
-  'answers that it is done');
-const READER_BINDINGS = readme('Desktop scope reader', 'a call of a closure with a debugger statement whose variables only the reader supplies ' +
+const STEP_ITERATORS = 'a step that passes an exception to a caller or out of the computation leaves open the for…of iterators that the exception leaves: ' +
+  'a generator\'s finally block and an iterator\'s return() do not run, Proceed runs them';
+const LABELLED_CONTINUE = 'in a function that the debugger interprets, a continue without label inside a labelled loop ends the function with ' +
+  'undefined, also without a stop; continue with the label of the loop continues it';
+const RETRY = readme('Interception', 'at an exception stop, Retry evaluates the throwing expression again') + '; the next() of a generator that threw ' +
+  'answers that it is done';
+const READER_BINDINGS = readme('Desktop scope reader; Appendix / Native callers', 'a call of a closure with a debugger statement whose variables only the reader supplies ' +
   'fails without the reader with Missing closure bindings, also when native code iterates a generator that the debugger interprets');
-const TOP_LEVEL_ARROW = readme('Appendix / this, new.target and strictness', 'a top-level arrow function of an intercepted module, which the debugger compiles ' +
-  'from its own source, reads an undefined this as globalThis');
+const TOP_LEVEL_ARROW = 'a top-level arrow function of an intercepted module, which the debugger compiles from its own source, reads an undefined this as globalThis ' +
+  'where it runs rewritten';
 
 export const known = {
   'flow/stopInGenerator,stopInDelegatedGenerator stops': NATIVE_ITERATION,
