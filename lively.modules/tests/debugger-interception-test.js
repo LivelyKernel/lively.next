@@ -351,6 +351,45 @@ describe('module debugger interception', function () {
     });
   }
 
+  // A module, loaded without interception, holds functions in top-level variables: arrow functions, function
+  // expressions, also a named and an async one, an anonymous default arrow function, the method of an object
+  // literal, a variable that a function of the module assigns, and a variable whose arrow function code outside the
+  // module replaced. After the module toggle, the functions of the other variables and of the default export stop
+  // at their debugger statements or exceptions, called directly and by an importer; the method and the functions of
+  // the assigned variables run natively, named in one warning.
+  for (const stop of [true, false]) {
+    it(`records the functions of top-level variables and default exports with the module toggle, stopping at ${stop ? 'debugger statements' : 'exceptions'}`, async () => {
+      S.debuggerInterception = false;
+      const body = stop ? 'if (x) debugger; return x + 1;' : 'if (x < 0) throw failure; return x + 1;';
+      const exports = await load('export const failure = new Error("negative");' +
+        ` export const arrow = x => { ${body} }; export const expr = function (x) { ${body} };` +
+        ` export const named = function own(x) { ${body} }; export const later = async x => { ${body} };` +
+        ` export default x => { ${body} }; export const api = { load(x) { ${body} } };` +
+        ` export let handler = x => { ${body} }; export function setHandler(h) { handler = h; } export const replaced = x => { ${body} };`);
+      const importer = await load('import call, { arrow } from "./task.js"; export const calls = [x => call(x), x => arrow(x)];', {name: dir + 'caller.js'});
+      const mod = module(S, id);
+      mod.define('replaced', x => { if (x < 0) throw exports.failure; return x + 2; });
+      await mod.setDebuggingEnabled(true);
+      const intercepted = Object.keys(exports).filter(name => exports[name]?.[Symbol.for('lively-debug-interception')]);
+      expect(intercepted.sort()).deep.equals(['arrow', 'default', 'expr', 'later', 'named', 'setHandler']);
+      const recorded = [exports.arrow, exports.expr, exports.named, exports.later, exports.default, ...importer.calls];
+      for (const call of recorded) {
+        if (stop) { await expectStop(call(2), 3); continue; }
+        const pending = call(-1);
+        await ticks(() => stops.length);
+        expect([stops.length, stops[0]?.continuation.exception]).deep.equals([1, exports.failure]);
+        stops.shift().callbacks.onCancel();
+        expect(await pending).equals(undefined);
+      }
+      const native = [exports.api.load, exports.handler, exports.replaced];
+      if (stop) expect([...native.map(call => call(2)), stops.length]).deep.equals([3, 3, 4, 0]);
+      else for (const call of native) expect(() => call(-1), call.name).throws(exports.failure);
+      const named = warnings.filter(([text]) => /until the module is reloaded/.test(text));
+      expect(named.length).equals(1);
+      expect(named[0][0]).includes(id).and.includes('api.load, handler, replaced');
+    });
+  }
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';
@@ -476,7 +515,9 @@ describe('module debugger interception', function () {
       expect(toggled.debuggingEnabled).equals(false);
       await withJsx(() => toggled.setDebuggingEnabled(true));
       const intercepted = !!Toggled.prototype.render[Symbol.for('lively-debug-interception')];
-      expect([intercepted, new Toggled().render(false).tag, warnings.length]).deep.equals([true, 'div', loadWarnings]);
+      expect([intercepted, new Toggled().render(false).tag, warnings.length]).deep.equals([true, 'div', loadWarnings + 1]);
+      // The arrow function of the object literal `React` runs natively; the toggle names it.
+      expect(warnings.at(-1)[0]).includes('React.createElement');
       await expectStop(new Toggled().render(true), {tag: 'div', children: ['x']});
     });
   });

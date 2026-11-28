@@ -1,5 +1,5 @@
 import { arr, obj, graph, string } from 'lively.lang';
-import { parse, parseFunction, parseMethod, escodegen, fuzzyParse, query } from 'lively.ast';
+import { parse, parseFunction, parseMethod, escodegen, fuzzyParse, query, walk } from 'lively.ast';
 import { computeRequireMap } from './dependencies.js';
 import { moduleSourceChange } from './change.js';
 import { scheduleModuleExportsChange, runScheduledExportChanges, updateModuleExport } from './import-export.js';
@@ -156,6 +156,46 @@ const debugRecordedDefinitions = new WeakMap();
 
 // The exports that a module source declares, per top-level scope of the source (see sourceExports).
 const exportsOfScopes = new WeakMap();
+
+// The functions that the top-level declarations of a module source define, per top-level scope of the source.
+const functionsOfScopes = new WeakMap();
+const isFunctionExpression = node => node?.type === 'ArrowFunctionExpression' || node?.type === 'FunctionExpression';
+/**
+ * The functions that the top-level declarations of the module source of `scope` (see sourceExports) write:
+ * `functions` maps each variable declared with an arrow function or a function expression to that node, or to null
+ * when the variable is declared more than once or assigned elsewhere in the source, and each function declaration
+ * to null; `methods` maps each variable declared with an object literal to the `[key, kind]` of its methods,
+ * accessors and function-valued properties with written keys.
+ */
+function topLevelFunctions (scope) {
+  if (functionsOfScopes.has(scope)) return functionsOfScopes.get(scope);
+  const functions = new Map(), methods = new Map(), assigned = new Set();
+  const assign = target => { for (const { name } of query.helpers.declIds([target])) assigned.add(name); };
+  try {
+    walk.full(scope.node, node => {
+      if (node.type === 'AssignmentExpression') assign(node.left);
+      else if (node.type === 'UpdateExpression') assign(node.argument);
+      else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left.type !== 'VariableDeclaration') assign(node.left);
+    });
+  } catch (error) { assigned.add(undefined); }
+  const declare = (name, node) => functions.set(name, functions.has(name) || assigned.has(name) || assigned.has(undefined) ? null : node);
+  for (const statement of scope.node.body) {
+    const declaration = statement.type.startsWith('Export') && statement.declaration || statement;
+    if (declaration.type === 'FunctionDeclaration' && declaration.id) declare(declaration.id.name, null);
+    if (declaration.type !== 'VariableDeclaration') continue;
+    for (const { id, init } of declaration.declarations) {
+      if (id.type !== 'Identifier') continue;
+      if (isFunctionExpression(init)) declare(id.name, init);
+      else if (init?.type === 'ObjectExpression') {
+        methods.set(id.name, init.properties.filter(property => property.type === 'Property' && !property.computed &&
+          (property.kind !== 'init' || isFunctionExpression(property.value))).map(({ key, kind }) => [key.name ?? String(key.value), kind]));
+      }
+    }
+  }
+  const result = { functions, methods };
+  functionsOfScopes.set(scope, result);
+  return result;
+}
 
 const resolvedCompilerReferences = new Map();
 /**
@@ -618,10 +658,15 @@ class ModuleInterface {
     return true;
   }
 
+  /** The top-level scope of the module's source (see query.topLevelDeclsAndRefs of lively.ast), read once per source. */
+  sourceScope () {
+    return this._scope || (this._scope = query.topLevelDeclsAndRefs(fuzzyParse(this._source)).scope);
+  }
+
   /** The exports that the module's source declares (see query.exports of lively.ast), read once per source. */
   sourceExports () {
     if (!this._source) return [];
-    const scope = this._scope || (this._scope = query.topLevelDeclsAndRefs(fuzzyParse(this._source)).scope);
+    const scope = this.sourceScope();
     if (!exportsOfScopes.has(scope)) exportsOfScopes.set(scope, query.exports(scope));
     return exportsOfScopes.get(scope);
   }
@@ -821,6 +866,14 @@ class ModuleInterface {
     installModuleDebugger(this.System);
   }
 
+  /**
+   * Enables (`true`) or disables debugging of the loaded module without evaluating it again. Enabling records for
+   * debugging the module's classes and the functions of its function declarations, of its default export and of its
+   * top-level variables declared with an arrow function or a function expression that only their declaration
+   * assigns, as compiled code for debugging records them. Other functions of its top-level declarations, such as the
+   * methods of object literals or functions that code outside the module assigned, run natively and are named in one
+   * warning.
+   */
   async setDebuggingEnabled (enabled) {
     if (typeof enabled !== 'boolean') throw new TypeError('Expected a boolean debugger interception setting');
     if (!enabled) {
@@ -830,7 +883,9 @@ class ModuleInterface {
     await this.ensureModuleDebugger();
     const source = await this.source();
     // Every class and function is read, and its methods checked to be redefinable, before the first one changes.
-    const changes = [], exports = this.record()?.exports ?? {};
+    const changes = [], exports = this.record()?.exports ?? {}, native = [];
+    const { functions, methods } = source ? topLevelFunctions(this.sourceScope()) : { functions: new Map(), methods: new Map() };
+    const intercepted = value => typeof value === 'function' && !!value[Symbol.for('lively-debug-interception')];
     for (const [name, value] of Object.entries(this.recorder)) {
       if (typeof value !== 'function') continue;
       let meta = value[Symbol.for('lively-object-meta')];
@@ -838,7 +893,13 @@ class ModuleInterface {
       const declaration = !meta && this.sourceExports()
         .find(({ local, type, exported }) => local === name && type === 'function' && exports[exported] === value)?.decl;
       if (declaration) meta = { start: declaration.start, end: declaration.end, moduleSource: source };
-      if (!meta || meta.moduleSource !== source) continue;
+      // The function of a variable's declaration, which the module stored when it evaluated that source.
+      const node = !meta && functions.get(name);
+      if (node && this._evaluatedFunctions?.get(value) === name) meta = { start: node.start, end: node.end, moduleSource: source };
+      if (!meta || meta.moduleSource !== source) {
+        if (functions.has(name) && !intercepted(value)) native.push(name);
+        continue;
+      }
       if (meta.kind === 'class' || value[Symbol.for('__LivelyClassName__')]) changes.push(...this.debugClassChanges(value, meta));
       else {
         changes.push(() => {
@@ -852,10 +913,23 @@ class ModuleInterface {
         });
       }
     }
+    for (const [name, properties] of methods) {
+      const object = this.recorder[name];
+      if (!object || typeof object !== 'object') continue;
+      const keys = new Set(properties.filter(([key, kind]) => {
+        const func = Object.getOwnPropertyDescriptor(object, key)?.[kind === 'init' ? 'value' : kind];
+        return typeof func === 'function' && !intercepted(func);
+      }).map(([key]) => key));
+      if (keys.size) native.push(name + '.' + (keys.size > 1 ? '{' + [...keys].join(', ') + '}' : [...keys][0]));
+    }
     this._debuggingEnabled = true;
     for (const change of changes) change();
     this.scheduleDebuggedExports();
     runScheduledExportChanges(this.System, this.id);
+    if (native.length) {
+      console.warn(`[lively.modules] Functions of ${this.id} that the module toggle does not record run without ` +
+        `debugger interception until the module is reloaded: ${native.sort().join(', ')}`);
+    }
     return this.debuggingEnabled;
   }
 
@@ -1159,6 +1233,12 @@ class ModuleInterface {
     if (this.debuggingEnabled && typeof value === 'function' && meta?.kind === 'class') this.recordDebugClass(value, meta);
 
     if (typeof value === 'function') delete value[Symbol.for('lively-local-closure')];
+    // The functions without definition meta that the module's evaluation stores first under a variable, such as the
+    // arrow functions of its variable declarations, which the module toggle records (see setDebuggingEnabled).
+    if (typeof value === 'function' && !value[metaSym] && this.isEvalutionInProgress()) {
+      const evaluated = this._evaluatedFunctions ||= new WeakMap();
+      if (!evaluated.has(value)) evaluated.set(value, varName);
+    }
 
     // storing local module state
     recorder[varName] = value;
@@ -1199,7 +1279,7 @@ class ModuleInterface {
       if (fromModule || !isPending && !Object.hasOwn(record.exports, exported)) continue;
       const current = isPending ? pending[exported] : record.exports[exported];
       let value = local ? this.recorder[local] : current;
-      if (!local && type === 'function' && typeof value === 'function' && !intercepted(value)) {
+      if (!local && (type === 'function' || isFunctionExpression(decl)) && typeof value === 'function' && !intercepted(value)) {
         value = this.recordDebugClosure(value, {}, decl.start, decl.end, this._source, 'default', undefined, undefined, undefined, true);
       }
       if (value !== current && intercepted(value)) scheduleModuleExportsChange(this.System, this.id, exported, value, true);

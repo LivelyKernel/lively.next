@@ -101,11 +101,16 @@ receiver); `runWithCapturedBindings` supplies the missing ones itself.
 - The System Browser's module menu entry **Toggle module debugger interception**, or `await
   module(id).setDebuggingEnabled(true)` (`module` from `lively.modules`), enables interception
   explicitly, also without a `debugger;` statement. It wraps the current definitions without
-  rerunning the module; a class whose methods use variables of a block or a function around it runs
-  natively and warns until the module is reloaded. Turned off, the module's functions run natively
-  again; closures created while it was on skip their stops, or run past them with a one-time warning
-  within a captured computation, and their exceptions reach their callers unchanged. While it is on,
-  the debugger reaches the module's variables and stops at exceptions:
+  rerunning the module: its classes and the functions of its function declarations, of its default
+  export and of its top-level variables declared with an arrow function or a function expression
+  that only their declaration assigns. Until the module is reloaded, the other functions that the
+  module created run natively, and so does a class whose methods use variables of a block or a
+  function around it; one warning names the class, another the functions of top-level declarations
+  among them, such as the methods of an object literal (`export const api = { load () {…} }`) and
+  a variable that a function of the module or a workspace assigns. Turned off, the module's
+  functions run natively again; closures created while it was on skip their stops, or run past them
+  with a one-time warning within a captured computation, and their exceptions reach their callers
+  unchanged. While it is on, the debugger reaches the module's variables and stops at exceptions:
   - An Error that leaves a captured computation to code outside debugged code, such as an event
     handler, a timer, a workspace doit, a `then` callback (whose promise chain or `await` sees no
     rejection) or a closure that the module created before the toggle, opens the debugger, also
@@ -322,11 +327,11 @@ test cases that show them. In brief, with rare cases that it does not test:
   that the module holds: in `const g = function inner () {…}`, `inner === g` is false.
 - **`this`, `new.target` and strictness.** A plainly called top-level function (`f()`) receives
   `globalThis` as `this` in debugged code, the recorder in compiled code; a top-level arrow function
-  of a module that its `debugger;` statement intercepts reads `this` as `globalThis` where it runs
-  rewritten. Arrow functions in resumed or restored frames read `new.target` as `undefined`. A
-  function that the debugger compiles from its own source (the function that `run` receives, one
-  created outside debugged code that Step Into enters and the functions nested in it, a closure of a
-  natively running function of an intercepted module) is strict only with its own `'use strict'`.
+  of an intercepted module reads `this` as `globalThis` where it runs rewritten. Arrow functions in
+  resumed or restored frames read `new.target` as `undefined`. A function that the debugger compiles
+  from its own source (the function that `run` receives, one created outside debugged code that Step
+  Into enters and the functions nested in it, a closure of a natively running function of an
+  intercepted module) is strict only with its own `'use strict'`.
 - **Modules.** While lively.modules holds no source of a module, debugged code that assigns a
   variable named like another variable's renamed export (`export { other as name }`) also updates
   that export. Compiled module code keeps variables named like some globals out of the recorder
