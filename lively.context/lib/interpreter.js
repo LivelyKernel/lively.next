@@ -61,22 +61,51 @@ function savedArguments(pool, args) {
   return wrapper;
 }
 
-const serializedExtraBindings = debuggerState.serializedExtraBindings ||= new WeakMap();
+const savedVariableForms = debuggerState.savedVariableForms ||= new WeakMap();
 /**
- * The saved form of the `entries` of the scope mapping `mapping` that are no binding cells, such as its var and
- * parameter bindings: one object for `mapping`, which restores one mapping for the scopes that share `mapping`, as
- * the scope of a frame and the lexical scope of a closure created in it do. Its revision changes with its entries.
+ * The saved form of the variables `entries` (names and values) of `owner`, a scope mapping or the binding cells of
+ * one: one object for `owner`, which restores one mapping for the scopes that share `owner`, as the scope of a frame
+ * and the lexical scope of a closure created in it do. It holds each value under the name of its variable with a
+ * colon before it: lively.serializer2 takes the properties id and _rev of an object that it saves as its snapshot id
+ * and revision and reads others, such as isMorph and constructor, and none of their names starts with a colon. Its
+ * revision changes with its entries.
  */
-function savedExtraBindings(mapping, entries) {
-  let saved = serializedExtraBindings.get(mapping);
-  if (!saved) serializedExtraBindings.set(mapping, saved = {});
-  const names = Object.keys(saved).filter(name => name !== '_rev');
-  if (names.length !== entries.length || entries.some(([name, value]) => !Object.prototype.hasOwnProperty.call(saved, name) || saved[name] !== value)) {
-    for (const name of names) delete saved[name];
-    Object.assign(saved, Object.fromEntries(entries));
+function savedVariables(owner, entries) {
+  let saved = savedVariableForms.get(owner);
+  if (!saved) savedVariableForms.set(owner, saved = {});
+  const keys = Object.keys(saved).filter(key => key !== '_rev');
+  if (keys.length !== entries.length || entries.some(([name, value]) => !Object.prototype.hasOwnProperty.call(saved, ':' + name) || saved[':' + name] !== value)) {
+    for (const key of keys) delete saved[key];
+    for (const [name, value] of entries) saved[':' + name] = value;
     saved._rev = (saved._rev || 0) + 1;
   }
   return saved;
+}
+
+/**
+ * The restored saved form `saved` of variables (see savedVariables), with each variable under its own name: the
+ * object of the variables. Snapshots saved before 2026-11-28 hold the variables under their own names, which stay.
+ */
+function restoredVariables(saved) {
+  for (const key of Object.keys(saved)) {
+    if (!key.startsWith(':')) continue;
+    const value = saved[key];
+    delete saved[key];
+    Object.defineProperty(saved, key.slice(1), {value, writable: true, enumerable: true, configurable: true});
+  }
+  return saved;
+}
+
+/**
+ * Whether a saved scope holds the variables of its mapping `mapping` in their saved form (see savedVariables): those
+ * of a plain object, such as the mappings of frames and blocks, but not of the global object or of a mapping that a
+ * snapshot refers to by an expression, such as the helpers of the Array replacements. A scope saves an object of
+ * another class, such as a morph that a with statement uses as scope, as it is; the plain object of a with statement
+ * restores as a copy.
+ */
+function savesVariablesOf(mapping) {
+  const prototype = Object.getPrototypeOf(mapping);
+  return mapping !== Global && (prototype === Object.prototype || prototype === null) && typeof mapping[Symbol.for('lively-serialize-closure')] !== 'function';
 }
 
 /** Whether the nodes `nodes`, such as the parameters of a function, contain a function or class expression. */
@@ -2708,7 +2737,7 @@ export class Scope {
     const cells = bindingCells(this.mapping);
     for (const [name, value] of this.savedBindingValues(cells)) warnUnsavedFunction(pool, 'the variable ' + name, value);
     if (cells) {
-      addFn('serializedBindingCells', cells);
+      addFn('serializedBindingCells', savedVariables(cells, Object.entries(cells)));
       const moduleNames = this.mapping[Symbol.for('lively-debug-module-bindings')] || [];
       const recorder = this.mapping.__lvVarRecorder, moduleId = recorder && recorderModule(recorder)?.shortName();
       if (moduleId && moduleNames.length) {
@@ -2718,9 +2747,11 @@ export class Scope {
           __expr__: name, bindings: {[moduleId]: [name]}
         }));
       }
-      addFn('serializedExtraBindings', savedExtraBindings(this.mapping, Object.keys(this.mapping)
+      addFn('serializedExtraBindings', savedVariables(this.mapping, Object.keys(this.mapping)
         .filter(name => !Object.prototype.hasOwnProperty.call(cells, name) && !moduleNames.includes(name)).map(name => [name, this.mapping[name]])));
     }
+    else if (savesVariablesOf(this.mapping))
+      addFn('serializedExtraBindings', savedVariables(this.mapping, Object.getOwnPropertyNames(this.mapping).map(name => [name, this.mapping[name]])));
     else addFn('mapping', this.mapping);
   }
 
@@ -2744,9 +2775,10 @@ export class Scope {
   __deserialize__() { this.restoredClosures = []; }
 
   __after_deserialize__() {
-    if (this.serializedBindingCells) {
-      // The scopes of one mapping restore the same mapping (see savedExtraBindings), each with the cells restored so far.
-      this.mapping = restoreBindingCells(this.serializedExtraBindings || {}, this.serializedBindingCells);
+    if (this.serializedBindingCells || this.serializedExtraBindings) {
+      // The scopes of one mapping restore the same mapping (see savedVariables), each with the cells restored so far.
+      this.mapping = restoredVariables(this.serializedExtraBindings || {});
+      if (this.serializedBindingCells) restoreBindingCells(this.mapping, restoredVariables(this.serializedBindingCells));
       delete this.serializedBindingCells;
       delete this.serializedExtraBindings;
       if (this.serializedModuleId) {

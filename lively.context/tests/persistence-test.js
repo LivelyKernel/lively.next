@@ -139,6 +139,22 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restores frame variables and parameters named like the properties that lively.serializer2 reads, such as id, _rev and isMorph', () => {
+    const item = {id: 'm1', name: 'item'};
+    for (const [source, args] of [['function task(item) { const id = item.id; debugger; return [id, item.name]; }', [item]],
+      ['function task(item) { const {id, name} = item; debugger; return [id, name]; }', [item]],
+      ['function task(id, item) { debugger; return [id, item.name, item.id === id]; }', [item.id, item]],
+      ['function task(item) { var id = item.id, other = item; debugger; return [id, other.name, other === item]; }', [item]],
+      ['function task(id) { debugger; return Object.keys(id); }', [{a: 1}]],
+      ['function task(_rev) { let count = _rev + 1; debugger; return [_rev, count]; }', [2]],
+      ['function task() { const _rev = 3; for (const x of [1]) {} debugger; return _rev; }', []],
+      ['function task(isMorph) { const flag = () => isMorph; let id = 0; debugger; id++; return [isMorph, flag(), id]; }', [true]]]) {
+      let result = run(fn(source), null, args, {});
+      for (let stops = 0; result?.isContinuation && stops < 5; stops++) result = generations(result, () => {}).resume();
+      expect(result, source).deep.equals(fn(source)(...args));
+    }
+  });
+
   it('keeps the cooked and raw strings of template objects frozen when a continuation is saved', () => {
     const source = 'function task() { const seen = [], tag = (s, ...v) => { seen.push(s); debugger; return s.raw.join("|") + v.join(","); };' +
       ' const f = x => tag`a${x}\\nb`; return [f(1), f(2), Object.isFrozen(seen[0]), Object.isFrozen(seen[0].raw), seen[0][1]]; }';

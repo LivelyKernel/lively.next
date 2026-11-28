@@ -366,11 +366,11 @@ test cases that show them. In brief, with rare cases that it does not test:
   resuming reads the outer property again, Step Into at every step. Resuming after a stop in a catch
   parameter default or getter (`catch ({ b = d() })`) throws a ReferenceError.
 - **Saving.** Not saved: timers, sockets, OS handles, symbol-keyed properties, properties whose
-  getter throws, the frozen or sealed state of objects and frame variables named `_rev` (reading one
-  throws a ReferenceError after a restore). Accessor properties restore as data properties (a getter
-  that stops, or with interception enabled explicitly one that throws, opens a debugger during the
-  save, and its value is left out); template objects restore as copies like arrays, undefined array
-  elements as `null`, instances of classes defined in functions as plain `Object`s. Dates, regular
+  getter throws and the frozen or sealed state of objects. Accessor properties restore as data
+  properties (a getter that stops, or with interception enabled explicitly one that throws, opens a
+  debugger during the save, and its value is left out); template objects restore as copies like
+  arrays, undefined array elements as `null`, instances of classes defined in functions as plain
+  `Object`s. Dates, regular
   expressions (with `lastIndex`), Number, String and Boolean objects, ArrayBuffers, DataViews and
   typed arrays are saved by value in every snapshot, without their own properties; references to one
   instance share it, while views of one ArrayBuffer restore with buffers of their own. A frame saves
