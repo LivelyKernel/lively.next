@@ -166,6 +166,26 @@ function hasSimpleParams(node) {
     return node.params.every(param => param.type === 'Identifier' || param.type === 'RestElement' && param.argument.type === 'Identifier');
 }
 
+/**
+ * Whether the finally block `block` can end with a return, a labeled break or continue, or a break or continue of a
+ * loop or switch around the try statement: such an end replaces an exception that reaches the block.
+ */
+export function completesAbruptly(block) {
+  let found = false;
+  const visit = (node, inLoop, inSwitch) => {
+    if (found || !node || typeof node.type !== 'string' || /Function|Class/.test(node.type)) return;
+    if (node.type === 'ReturnStatement' || node.type === 'BreakStatement' && (node.label || !inLoop && !inSwitch) ||
+        node.type === 'ContinueStatement' && (node.label || !inLoop)) return found = true;
+    const loop = inLoop || loopStatementTypes.includes(node.type), switches = inSwitch || node.type === 'SwitchStatement';
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(child => visit(child, loop, switches));
+      else if (value && typeof value.type === 'string') visit(value, loop, switches);
+    }
+  };
+  visit(block, false, false);
+  return found;
+}
+
 /** Whether evaluating the rewritten `node` assigns `__lvLastNode`; closures that it creates do not run. */
 function recordsProgress(node) {
     if (!node || typeof node !== 'object') return false;
@@ -2766,7 +2786,15 @@ export class RewriteVisitor extends BaseVisitor {
       // While a finally block runs, the computed values of the frame hold the completion that it delays, which a return,
       // break or continue (see completedTryStatements) or the exception records, as the interpreter records it: a stop
       // in the finally block, or in a function that it calls, resumes the frame with that completion.
-      const key = n.finalizer && '__finally_' + n.astIndex, pending = key && {finally: key};
+      // The try statement receives the exceptions of its block when it has a catch clause, and those of its block and
+      // catch clause when its finally block can replace them (see completesAbruptly): while they run, an exception
+      // that leaves a try statement of their callees does not stop (see __lvExceptionStops). Otherwise an exception
+      // that leaves the block or catch clause of a try statement with a finally block, and that stops, leaves its
+      // finally blocks dormant and the frame at the throw, as the interpreter keeps an interpreted frame there.
+      const key = n.finalizer && '__finally_' + n.astIndex, replaces = !!n.finalizer && completesAbruptly(n.finalizer);
+      const caught = (rewriter.jumpTargets || []).some(target => target.catches);
+      const blockTarget = {...key && {finally: key}, catches: !!n.handler || replaces}, handlerTarget = {...key && {finally: key}, catches: replaces};
+      const stops = n.finalizer && !replaces && !caught ? parse('if (__lvExceptionStops(e)) { __lvSuspended = true; throw e; }').body : [];
       const rethrow = () => [...(key ? [rewriter.newNode('ExpressionStatement', {expression: completionRecord([key], '({hasError: true, error: e && e.isUnwindException ? e.error : e})')})] : []),
           rewriter.newNode('ThrowStatement', {argument: rewriter.newNode('Identifier', {name: 'e'})})];
       const rethrowingHandler = () => {
@@ -2774,10 +2802,13 @@ export class RewriteVisitor extends BaseVisitor {
               param: rewriter.newNode('Identifier', { name: 'e' }),
               body: rewriter.newNode('BlockStatement', { body: [] })
           }), rewriter);
-          handler.body.body.push(...rethrow());
+          handler.body.body.push(...stops, ...rethrow());
           return handler;
       };
-      var block = withJumpTarget(rewriter, pending, () => this.accept(n.block, rewriter)),
+      // `__lvCatching(1); try { block } finally { __lvCatching(-1); }`
+      const catchingRegion = block => rewriter.newNode('BlockStatement', {body: [...parse('__lvCatching(1);').body,
+          rewriter.newNode('TryStatement', {block, handler: null, finalizer: rewriter.newNode('BlockStatement', {body: parse('__lvCatching(-1);').body})})]});
+      var block = withJumpTarget(rewriter, blockTarget, () => this.accept(n.block, rewriter)),
           handler = n.handler,
           finalizer = n.finalizer,
           guardedHandlers;
@@ -2788,7 +2819,8 @@ export class RewriteVisitor extends BaseVisitor {
           }, this);
       }
       if (handler) {
-          handler = withJumpTarget(rewriter, pending, () => this.accept(handler, rewriter));
+          block = catchingRegion(block);
+          handler = withJumpTarget(rewriter, handlerTarget, () => this.accept(handler, rewriter));
           handler.body.body.unshift(...parse('__closeIteratorsAfterCatch(' + handler.param.name + ');').body);
       } else handler = rethrowingHandler();
 
@@ -2799,6 +2831,7 @@ export class RewriteVisitor extends BaseVisitor {
               handler = rethrowingHandler();
               guardedHandlers = undefined;
           }
+          if (replaces) block = catchingRegion(block);
           const record = '__lvComputed[' + JSON.stringify(key) + ']';
           block.body.unshift(...parse('delete ' + record + ';').body);
           finalizer = rewriter.newNode('BlockStatement', { body: [

@@ -2,7 +2,7 @@
 import { Path, arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope, exceptionStops } from "./interpreter.js";
-import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation, passExceptionsOn } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 import { runsNatively, inferFunctionNames } from "./rewriter.js";
 
@@ -380,13 +380,14 @@ export function callAtNativeBoundary(invoke, async = false, conversion = false, 
   if (instrumentedCodeRuns() && !conversion && !(async && direct)) return invoke();
   // A conversion and a call by native iteration or parameter initialization cannot wait for the debugger: they run past their stops.
   const runtime = conversion || nativeCallerCannotWait() ? null : undefined;
-  // Without a debugger for its stops, the exceptions of the computation reach the native caller as they are.
-  return withComputation(newComputation(runtime === null || !debuggerState.nativeBoundaryRuntime), () => withNativeCaller(null, () => {
+  // The exceptions of what the boundary runs reach the native caller as they are (see passExceptionsOn); without a
+  // debugger for its stops, so do those of the computation after a stop.
+  return withComputation(newComputation(runtime === null || !debuggerState.nativeBoundaryRuntime), () => passExceptionsOn(() => withNativeCaller(null, () => {
     if (async) return new Promise((resolve, reject) => {
       try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error, runtime)); } catch (error) { reject(error); } }
     });
     try { return invoke(); } catch (error) { return settleAtNativeBoundary(error, runtime); }
-  }));
+  })));
 }
 
 /**

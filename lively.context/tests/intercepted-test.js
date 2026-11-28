@@ -318,6 +318,69 @@ describe('intercepted module semantics', function () {
     } finally { await moduleEnv(closuresId).unload(); await resource(closuresId).remove(); }
   });
 
+  /** A class whose methods clean up in finally blocks around calls and statements that throw. */
+  const workerSource = 'export class Worker {\n' +
+    '  constructor () { this.active = 0; this.cleanups = 0; this.broken = true; }\n' +
+    '  step (x) { if (this.broken) throw new Error("broken " + x); return x * 2; }\n' +
+    '  run (x) { this.active++; try { return this.step(x); } finally { this.active--; this.cleanups++; } }\n' +
+    '  outer (x) { try { return "outer " + this.run(x); } finally { this.cleanups += 10; } }\n' +
+    '  after (x) { let r; try { r = this.step(x); } finally { this.cleanups++; } return "after " + r; }\n' +
+    '  ownThrow (x) { this.active++; try { if (this.broken) throw new Error("own " + x); return x * 2; } finally { this.active--; this.cleanups++; } }\n' +
+    '  callMissing (x) { this.active++; try { return this.convert(x); } finally { this.active--; this.cleanups++; } }\n' +
+    '  caught (x) { try { return this.run(x); } catch (e) { return "caught " + e.message + " " + this.cleanups; } }\n' +
+    '  replaced (x) { try { return this.run(x); } finally { return "replaced " + this.cleanups; } }\n' +
+    '  promised (x) { return new Promise(resolve => resolve(this.run(x))).catch(e => "rejected " + this.cleanups); }\n' +
+    '  stopThenCaught (x) { debugger; try { return this.run(x); } catch (e) { return "caught " + this.cleanups; } }\n' +
+    '}\n';
+  /** Runs `body` with the Worker class of a module whose interception is enabled after loading. */
+  const withWorker = async body => {
+    const id = 'local://intercepted-finally/worker.js';
+    await resource(id).write(workerSource);
+    try {
+      const { Worker } = await System.import(id);
+      await moduleEnv(id).setDebuggingEnabled(true);
+      return await body(Worker);
+    } finally { await moduleEnv(id).unload(); await resource(id).remove(); }
+  };
+
+  it('stops at an exception of a rewritten frame before the finally blocks around it run, and continues from the throw', () => withWorker(async Worker => {
+    const results = {}, pcOf = continuation => continuation.frames().map(frame => frame.getPC().type);
+    // Proceed evaluates the throw statement again and stops again.
+    let worker = new Worker(), pending = worker.ownThrow(3), stop = await nextStop();
+    const again = await stop.continuation.resume();
+    results.ownThrow = [pcOf(stop.continuation), worker.active, worker.cleanups, again.exception?.message, worker.cleanups];
+    stop.callbacks.onCancel();
+    await pending;
+    // Retry runs the failed call again once the missing method exists.
+    worker = new Worker(); pending = worker.callMissing(3); stop = await nextStop();
+    results.callMissing = [pcOf(stop.continuation), worker.active, worker.cleanups];
+    worker.convert = x => x * 2;
+    stop.callbacks.onComplete(await stop.continuation.resume());
+    results.callMissing.push(await pending, worker.active, worker.cleanups);
+    // Return from the throwing callee continues its callers, whose finally blocks run.
+    for (const method of ['run', 'outer', 'after']) {
+      worker = new Worker(); pending = worker[method](3); stop = await nextStop();
+      results[method] = [pcOf(stop.continuation), worker.cleanups];
+      stop.callbacks.onComplete(await (await stop.continuation.returnFrom(21)).resume());
+      results[method].push(await pending, worker.active, worker.cleanups);
+    }
+    expect(results, JSON.stringify(results)).deep.equals({
+      ownThrow: [['ThrowStatement'], 1, 0, 'own 3', 0],
+      callMissing: [['CallExpression'], 1, 0, 6, 0, 1],
+      run: [['NewExpression', 'CallExpression'], 0, 21, 0, 1],
+      outer: [['NewExpression', 'CallExpression', 'CallExpression'], 0, 'outer 21', 0, 11],
+      after: [['NewExpression', 'CallExpression'], 0, 'after 21', 0, 1]
+    });
+  }));
+
+  it('runs the finally blocks of rewritten frames for exceptions that a caller receives, also an interpreted caller', () => withWorker(async Worker => {
+    const results = [new Worker().caught(3), new Worker().replaced(3), await new Worker().promised(3)];
+    expect(stops, 'no exception stops').length(0);
+    const pending = new Worker().stopThenCaught(3);
+    await finish(await nextStop());
+    expect([...results, await pending]).deep.equals(['caught broken 3 1', 'replaced 1', 'rejected 1', 'caught 1']);
+  }));
+
   it('updates the importers of the exported variables that intercepted functions assign, also after a stop and in a restored frame', async () => {
     const counterId = 'local://intercepted-exports/counter.js', readerId = 'local://intercepted-exports/reader.js';
     await resource(counterId).write('let other = 1; export let count = 0, total = 0; export { other as renamed };\n' +

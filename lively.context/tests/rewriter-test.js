@@ -192,6 +192,22 @@ function finallyWrapper(stmts) {
     '}\n';
 }
 
+// the block of a try statement whose catch clause, or whose finally block that replaces the exception, receives the exceptions of what it runs
+function catchingRegion(stmts) {
+  return '__lvCatching(1);\n' +
+    'try {\n' + stmts + '} finally {\n' +
+    '__lvCatching(-1);\n' +
+    '}\n';
+}
+
+// an exception that leaves a try statement with a finally block, which the frame does not receive, stops there or runs the finally block
+function exceptionStop() {
+  return 'if (__lvExceptionStops(e)) {\n' +
+    '__lvSuspended = true;\n' +
+    'throw e;\n' +
+    '}\n';
+}
+
 function exceptionRecord() {
   // the completion of an exception that leaves the try block or the catch clause
   return "__lvCompletion(__lvComputed, ['__finally___/[0-9]+/__'], {\n" +
@@ -595,7 +611,7 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { },
           'try {\n' +
-          'throw ' + pcAdvance() + ', ' + prefixResult(lvCall('void 0', 'Error', [], 'Error')) + ';\n' +
+          catchingRegion('throw ' + pcAdvance() + ', ' + prefixResult(lvCall('void 0', 'Error', [], 'Error')) + ';\n') +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
           catchOutro(1) +
@@ -616,6 +632,7 @@ describe('rewriting', function() {
           debuggerThrow() +
           '} catch (e) {\n' +
           catchIntro(1,'e', false) +
+          exceptionStop() +
           exceptionRecord() +
           'throw e;\n' +
           '} finally {\n' +
@@ -635,7 +652,7 @@ describe('rewriting', function() {
           'try {\n' +
           'delete ' + completionRecord + ';\n' +
           'try {\n' +
-          debuggerThrow() +
+          catchingRegion(debuggerThrow()) +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
           '1;\n' +
@@ -643,6 +660,7 @@ describe('rewriting', function() {
           '}\n' +
           '} catch (e) {\n' +
           catchIntro(1, 'e', false) +
+          exceptionStop() +
           exceptionRecord() +
           'throw e;\n' +
           '} finally {\n' +
@@ -660,7 +678,7 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { },
           'try {\n' +
-          debuggerThrow() +
+          catchingRegion(debuggerThrow()) +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
           storeResult(closureWrapper(1, '', [], {},

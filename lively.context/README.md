@@ -264,16 +264,16 @@ function they pass and rejects a call once the window shows another document.
 - **Stepping and resuming.** Resuming adds microtasks, so the interleaving with unrelated promise
   chains can differ from native execution; the effects of each chain keep their order. Closures that
   an interpreted (resumed or stepped) frame creates stay interpreted, also generators and functions
-  with a `for…of` loop. In such frames, an exception that opens the debugger (see Interception; any
-  Error of a `run` computation) and that no `catch` handles stops before the `finally` blocks around
-  it run, unless one of them can end with `return`, `break` or `continue`, which replaces the
-  exception; rewritten frames run them before the debugger opens. Other exceptions run the `finally`
-  blocks as natively and leave the computation, also after Proceed or a step: the debugger closes
-  and rejects the promise of its result with the exception. An expression that reads a variable
-  before a call, as in `[n, f(), n]`, `n + f()`, a template literal, call arguments or `x += f()`,
-  reads it again after a stop in that call, also the stop of Step Into, and sees what the call
-  assigned. The debugger does not step into native code, nor into a generator object that a native
-  generator function created before stepping; Step Into the call that creates it.
+  with a `for…of` loop. An exception that opens the debugger (see Interception; any Error of a `run`
+  computation) and that no `catch` handles stops before the `finally` blocks around it run, unless
+  one of them can end with `return`, `break` or `continue`, which replaces the exception. Other
+  exceptions run the `finally` blocks as natively and leave the computation, also after Proceed or a
+  step: the debugger closes and rejects the promise of its result with the exception. An expression
+  that reads a variable before a call, as in `[n, f(), n]`, `n + f()`, a template literal, call
+  arguments or `x += f()`, reads it again after a stop in that call, also the stop of Step Into, and
+  sees what the call assigned. The debugger does not step into native code, nor into a generator
+  object that a native generator function created before stepping; Step Into the call that creates
+  it.
 - **Stops that cannot wait.** What these native callers call runs past its stops, natively or with a
   one-time warning: conversions to primitives for operators and template literals (`valueOf`,
   `toString` and `Symbol.toPrimitive` that debugged code does not call directly), parameter default

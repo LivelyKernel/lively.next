@@ -1,5 +1,5 @@
 /*global global, module*/
-import { Scope, Frame, Function as AcornFunction, serializeManagedFunction, scopeOfFrameState, defineClosureSaving } from "./interpreter.js";
+import { Scope, Frame, Function as AcornFunction, serializeManagedFunction, scopeOfFrameState, defineClosureSaving, stopsBeforeFinally } from "./interpreter.js";
 import { getCurrentASTRegistry, inferFunctionNames } from "lively.context";
 import { custom, query, escodegen, parseFunction, parseMethod, ReplaceVisitor, withMozillaAstDo } from "lively.ast";
 import { addRecorderBindings, callAtNativeBoundary, isRecorderName } from './stackReification.js';
@@ -75,10 +75,77 @@ export function suspendComputation(computation, suspended = true) {
 /** Whether a debugger holds a continuation of `computation` (see suspendComputation). */
 export function isSuspendedComputation(computation) { return !!computation && suspendedComputations.has(computation); }
 
+const runningCode = debuggerState.runningCode ||= new WeakMap();
+/**
+ * What runs of the current computation around the code that runs now, or undefined outside a computation: the number
+ * of try statements of rewritten code and of boundaries that receive the exceptions of that code (`catching`, see
+ * __lvCatching and passExceptionsOn), the interpreted frames that call it (`frames`, see withCallingFrame) and the
+ * number of running functions of modules whose interception is enabled explicitly (`enabledFrames`, see
+ * withDebugModule).
+ */
+export function runningCallers(computation = debuggerState.computation) {
+  if (!computation) return undefined;
+  let callers = runningCode.get(computation);
+  if (!callers) runningCode.set(computation, callers = {catching: 0, frames: [], enabledFrames: 0});
+  return callers;
+}
+
+/**
+ * Enter (`delta` 1) or leave (-1) a try statement of rewritten code whose block, or whose block and catch clause,
+ * receive the exceptions of the code that they run (see visitTryStatement in rewriter.js).
+ */
+export function __lvCatching(delta) {
+  const callers = runningCallers();
+  if (callers) callers.catching += delta;
+}
+
+/** Run `body`, whose exceptions a boundary of the computation passes on to its caller instead of stopping at them. */
+export function passExceptionsOn(body) {
+  __lvCatching(1);
+  try { return body(); } finally { __lvCatching(-1); }
+}
+
+/** Run `body`, the call that the interpreted `frame` makes at its `callSite` to code that the interpreter does not run. */
+export function withCallingFrame(frame, body) {
+  const callers = frame && runningCallers();
+  if (!callers) return body();
+  callers.frames.push(frame);
+  try { return body(); } finally { callers.frames.pop(); }
+}
+
+/** Whether a try statement of the code of the computation that runs around the code that runs now receives its exceptions. */
+export function callersCatch() {
+  const callers = runningCallers();
+  return !!callers && (callers.catching > 0 || callers.frames.some(frame => frame.catchesExceptionAt(frame.callSite)));
+}
+
+/**
+ * Whether the exception `e` that leaves a try statement of rewritten code, which its frame does not receive, stops the
+ * computation before its finally block runs (see stopsBeforeFinally in interpreter.js): the frame then keeps its finally
+ * blocks dormant and its position at the throw, as an interpreted frame does. Outside a computation it does not stop.
+ */
+export function __lvExceptionStops(e) {
+  const unwind = e?.isUnwindException ? e : undefined, error = unwind ? unwind.error : e;
+  return !!currentComputation() && !isControlSignal(error) && stopsBeforeFinally(error, unwind);
+}
+
+/**
+ * Run `invoke`, a call of a function of `module`. While a function of a module whose interception is enabled
+ * explicitly runs, it counts among the frames of its computation, and so it does for an exception that leaves it (see
+ * exceptionStops in interpreter.js).
+ */
 export function withDebugModule(module, invoke) {
-  const previous = debuggerState.executingDebugModule;
+  const previous = debuggerState.executingDebugModule, callers = module?._debuggingEnabled ? runningCallers() : undefined;
   debuggerState.executingDebugModule = module;
-  try { return invoke(); } finally { debuggerState.executingDebugModule = previous; }
+  if (callers) callers.enabledFrames++;
+  try { return invoke(); } catch (error) {
+    const unwind = error?.isUnwindException ? error : error?.unwindException;
+    if (callers && unwind) unwind.leftEnabledModule = true;
+    throw error;
+  } finally {
+    debuggerState.executingDebugModule = previous;
+    if (callers) callers.enabledFrames--;
+  }
 }
 
 const readableSources = debuggerState.readableSources ||= new WeakMap();
@@ -380,7 +447,7 @@ export function __closeIteratorsAfterCatch(error) {
   delete error.iteratorsToClose;
 }
 
-Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializationTarget, __cloneLexicalScope, __captureLexicalScope, __scopeForUnwind, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, __lvCompletion });
+Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializationTarget, __cloneLexicalScope, __captureLexicalScope, __scopeForUnwind, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, __lvCompletion, __lvCatching, __lvExceptionStops });
 
 // Native boundaries: an instrumented function that native, uninstrumented code calls inside a
 // captured computation is the boundary of that computation. Instrumented calls record the

@@ -41,6 +41,7 @@ const fixtures = {
   binds: saving({ module: entries.module, toggled: ['noStop'] }, 'rtStepInto'),
   tryfin: exceptionStops,
   tryfin2: exceptionStops,
+  tryfin3: { module: ['noStop', 'proceed', 'stepOver'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed', 'stepOver'] },
   asyncs: { module: ['noStop'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
   asyncstops: exceptionStops,
   ownname: { module: entries.module, interpreted: entries.interpreted, toggled: ['noStop'] },

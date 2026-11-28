@@ -1,12 +1,12 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation, callersCatch, runningCallers, withCallingFrame, passExceptionsOn } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, addRecorderBindings, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule, interpretedArrayMethod } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations, annexBFunctions, isStrictFunction } from './lexical-captures.js';
 import { unsavedClass } from '../../lively.modules/src/runtime-closure.js';
-import { unsupportedSyntax, inferFunctionNames, containsSyntax } from './rewriter.js';
+import { unsupportedSyntax, inferFunctionNames, containsSyntax, completesAbruptly } from './rewriter.js';
 
 let Global = getGlobal();
 // The state that every copy of the debugger modules shares (see debuggerState in exception.js).
@@ -243,44 +243,44 @@ function deleteMember(object, key, strict) {
 /** The function declarations among the statements `nodes`, which a block binds at its start. */
 function functionDeclarations(nodes) { return nodes.filter(node => node.type === 'FunctionDeclaration'); }
 
-const loopTypes = ['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement'];
-/**
- * Whether the finally block `block` can end with a return, a labeled break or continue, or a break or continue of a
- * loop or switch around the try statement: such an end replaces an exception that reaches the block.
- */
-function completesAbruptly(block) {
-  let found = false;
-  const visit = (node, inLoop, inSwitch) => {
-    if (found || !node || typeof node.type !== 'string' || /Function|Class/.test(node.type)) return;
-    if (node.type === 'ReturnStatement' || node.type === 'BreakStatement' && (node.label || !inLoop && !inSwitch) ||
-        node.type === 'ContinueStatement' && (node.label || !inLoop)) return found = true;
-    const loop = inLoop || loopTypes.includes(node.type), switches = inSwitch || node.type === 'SwitchStatement';
-    for (const value of Object.values(node)) {
-      if (Array.isArray(value)) value.forEach(child => visit(child, loop, switches));
-      else if (value && typeof value.type === 'string') visit(value, loop, switches);
-    }
-  };
-  visit(block, false, false);
-  return found;
-}
-
 /**
  * Whether the exception `error`, which no catch clause of the frame `frame` or of its callers receives, stops the
  * computation `computation` in the debugger before the finally blocks around it run. An Error stops a computation of
  * run(). A computation that a call of the module debugger or of a function without module starts (one with `passOn`,
- * see newComputation) stops only for a caller outside debugged code (`passOn` false) and when one of the frames runs a
+ * see newComputation) stops only for a caller outside debugged code (`passOn` false) and when one of its frames runs a
  * function of a module whose interception is enabled explicitly, as the module debugger opens the debugger for it (see
- * deliver in module-debugger.js), also while a debugger holds the computation. Other exceptions pass on as natively,
- * to the caller of the computation once they leave its frames (see ThrowCompletion in stackReification.js).
+ * deliver in module-debugger.js), also while a debugger holds the computation: the frame and its callers, the frames
+ * that the exception left (its `unwind`, see withDebugModule in exception.js) and, in the running computation, the
+ * frames that run around them (see runningCallers). Other exceptions pass on as natively, to the caller of the
+ * computation once they leave its frames (see ThrowCompletion in stackReification.js).
  */
-export function exceptionStops(error, frame, computation = currentComputation()) {
+export function exceptionStops(error, frame, computation = currentComputation(), unwind) {
   if (!(error instanceof Error)) return false;
   if (typeof computation?.passOn !== 'boolean') return true;
   if (computation.passOn) return false;
+  if (unwind?.leftEnabledModule || runsEnabledModule(frame) || runsEnabledModule(unwind?.top)) return true;
+  const callers = computation === currentComputation() && runningCallers();
+  return !!callers && (callers.enabledFrames > 0 || callers.frames.some(runsEnabledModule));
+}
+
+/** Whether `frame` or one of its callers runs a function of a module whose interception is enabled explicitly. */
+function runsEnabledModule(frame) {
   for (; frame; frame = frame.getParentFrame() || frame.resumeCaller) {
     if (frame.getScope().debugModule()?._debuggingEnabled) return true;
   }
   return false;
+}
+
+/**
+ * Whether the exception `error`, which leaves `node` of the running frame `frame`, or without a frame the try statement
+ * of rewritten code that receives it (see __lvExceptionStops in exception.js), stops the computation before the finally
+ * blocks around it run: no try statement of the frame, of its callers or of the code that runs around them in the
+ * computation receives it (see canCatchAt and callersCatch), and it stops the computation (see exceptionStops).
+ * `unwind` is the UnwindException of `error`, if any.
+ */
+export function stopsBeforeFinally(error, unwind, frame, node) {
+  if (frame?.catchesExceptionAt(node) || callersCatch()) return false;
+  return exceptionStops(error, frame, currentComputation(), unwind);
 }
 
 /** The value that a logical assignment returns instead of assigning one. */
@@ -501,7 +501,7 @@ export class Interpreter {
     }
     // Async module calls must keep their own Promise/suspension boundary even
     // when their caller is being resumed by the interpreter.
-    if (!isNew && func[Symbol.for('lively-debug-async')]) return this.callAsInstrumentedCode(func, recv, argValues, () => Reflect.apply(func, recv, argValues));
+    if (!isNew && func[Symbol.for('lively-debug-async')]) return this.callAsInstrumentedCode(func, recv, argValues, () => Reflect.apply(func, recv, argValues), frame);
     var origFunc = func;
     // A wrapper of debugged code that is no function of the debugger, such as a Proxy with an apply trap, is called as it is.
     const wrapper = !isInstrumented(func) && !this.isNative(func) && (func.isInterpretableFunction === true || func.livelyDebuggingEnabled === true);
@@ -523,21 +523,24 @@ export class Interpreter {
     // An uninstrumented callee is the native caller of the instrumented functions it calls.
     if (isNew) {
       // Constructors that run natively, such as ES classes, need construct semantics and their own new.target.
-      if (!interpreted) return this.callAsInstrumentedCode(func, undefined, argValues, () => Reflect.construct(func, argValues, newTarget || func));
+      if (!interpreted) return this.callAsInstrumentedCode(func, undefined, argValues, () => Reflect.construct(func, argValues, newTarget || func), frame);
       recv = this.newObject(newTarget || origFunc);
     }
 
     var result = interpreted ? withNativeCaller(null, () => func.apply(recv, argValues))
-      : this.callAsInstrumentedCode(func, recv, argValues, () => markBoundFunction(func, recv, argValues, func.apply(recv, argValues)));
+      : this.callAsInstrumentedCode(func, recv, argValues, () => markBoundFunction(func, recv, argValues, func.apply(recv, argValues)), frame);
     if (isNew && !obj.isObject(result) && typeof result !== 'function')
       return recv;
     return result;
   }
 
-  /** Run `call` of the function `func` that interpreted code calls with `recv` and `args`. */
-  callAsInstrumentedCode(func, recv, args, call) {
+  /**
+   * Run `call` of the function `func` that the interpreted `frame` calls with `recv` and `args` at its `callSite`: the
+   * code that runs meanwhile sees the frame among its callers (see withCallingFrame).
+   */
+  callAsInstrumentedCode(func, recv, args, call, frame) {
     const previous = enterCall(func, recv, args);
-    try { return call(); } finally { leaveCall(previous); }
+    try { return withCallingFrame(frame, call); } finally { leaveCall(previous); }
   }
 
   /**
@@ -925,10 +928,10 @@ export class Interpreter {
       } catch (error) {
         const unwind = error?.isUnwindException ? error : error?.unwindException;
         // The finalizer runs before a catch clause of this frame or of a caller receives the exception, when it can
-        // replace the exception (see completesAbruptly) and when the exception does not stop (see exceptionStops);
+        // replace the exception (see completesAbruptly) and when the exception does not stop (see stopsBeforeFinally);
         // other unwinds keep the frame at the stop or throw.
         if (unwind && (isControlSignal(unwind.error) || !node.finalizer || !completesAbruptly(node.finalizer) &&
-            !frame.catchesExceptionAt(node) && exceptionStops(unwind.error, frame))) throw error;
+            stopsBeforeFinally(unwind.error, unwind, frame, node))) throw error;
         completion.error = unwind ? this.releaseCaughtUnwind(unwind, frame) : error;
         completion.hasError = true;
         frame.setScope(scope);
@@ -1837,7 +1840,8 @@ export class ManagedGenerator {
    */
   request(method, value) {
     const direct = isDirectCall(ManagedGenerator.prototype[method]);
-    const execute = () => {
+    // The request passes the exceptions of the generator on to its caller.
+    const execute = () => passExceptionsOn(() => {
       try { return this.advance(method, value); }
       catch (error) {
         if (error?.isUnwindException && !isControlSignal(error.error)) { this.state = 'done'; throw error.release(); }
@@ -1846,7 +1850,7 @@ export class ManagedGenerator {
         if (direct) throw error;
         return settleAtNativeBoundary(error, null);
       }
-    };
+    });
     if (!this.async) return execute();
     const result = (this.queue || Promise.resolve()).then(async () => {
       if (method === 'return') value = await value;

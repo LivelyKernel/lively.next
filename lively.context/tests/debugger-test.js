@@ -346,6 +346,16 @@ const scenarios = [
     ' log.push("catch"); } return log;', 'resume', {is: ['finally', 'catch']}],
   ['keeps an uncaught exception at its throw without running the finally block', {log: []},
     'debugger; try { null.missing; } finally { log.push("finally"); } return log;', 'resume', {exception: TypeError, env: {log: []}}],
+  // An Error that leaves a try statement of a rewritten frame stops before its finally block, at the throw.
+  ['stops at an exception of a rewritten frame before its finally block and retries the failed call after a repair', {this: {cleanups: 0}},
+    'try { return this.convert(3); } finally { this.cleanups++; } return 0;', {exception: TypeError, pc: 'CallExpression', receiver: {cleanups: 0}},
+    (c, env) => { env.this.convert = x => x * 2; }, 'resume', {is: 6, receiver: {cleanups: 1}}],
+  ['stops again at a throw statement of a rewritten frame inside a try statement with a finally block', {log: []},
+    'try { throw new Error("own"); } finally { log.push("finally"); } return 0;', {exception: Error, env: {log: []}}, 'resume',
+    {isContinuation: true, exception: Error, env: {log: []}}],
+  ['continues the caller of a rewritten frame that an exception stopped with the value that Return supplies, running its finally block', {log: []},
+    'function step() { throw new Error("broken"); } let r; try { r = step(); } finally { log.push("finally"); } return "after " + r;',
+    {frames: 2, env: {log: []}}, ['returnFrom', 21], 'resume', {is: 'after 21', env: {log: ['finally']}}],
   // A stop in a finally block of rewritten code, or in a function that it calls, while the try statement completes.
   ['returns the value that a try statement returns after a stop in its finally block', {log: []},
     'const f = x => { try { return x * 2; } finally { debugger; log.push("f"); } }; return [f(1), f(2)];',
