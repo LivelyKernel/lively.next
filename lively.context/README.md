@@ -110,16 +110,18 @@ receiver); `runWithCapturedBindings` supplies the missing ones itself.
   `removeEventListener` with a variable does not remove a listener that it held before the toggle.
   Turned off, the module's functions run natively again; closures created while it was on skip their
   stops, or run past them with a one-time warning within a captured computation, and their
-  exceptions reach their callers unchanged. While it is on, the debugger reaches the module's
-  variables and stops at exceptions:
-  - An Error that leaves a captured computation to code outside debugged code, such as an event
-    handler, a timer, a workspace doit, a `then` callback (whose promise chain or `await` sees no
-    rejection), a closure that the module created before the toggle or a natively running async
-    function after its first `await`, opens the debugger, also where that code catches it; that code
-    receives the promise of the debugger's result.
-  - An exception passes as natively, without a debugger, through a natively running function of the
-    module, to a native caller that debugged code called, such as a built-in, and to debugged code
-    that calls the function directly, also an async function.
+  exceptions reach their callers unchanged.
+- While interception is enabled explicitly, the debugger reaches the module's variables and stops at
+  exceptions. An Error that leaves a captured computation to code outside debugged code, such as an
+  event handler, a timer, a workspace doit, a `then` callback (whose promise chain or `await` sees
+  no rejection), a closure that the module created before the toggle or a natively running async
+  function after its first `await`, opens the debugger, also where that code catches it; that code
+  receives the promise of the debugger's result. So an async function with a `for…of` loop and
+  without a `debugger;` statement of its own stops at each failing call that it awaits after its
+  first `await`, and closing the debugger gives that `await` `undefined`: a `catch` around it does
+  not run. An exception passes as natively, without a debugger, through a natively running function
+  of the module, to a native caller that debugged code called, such as a built-in, and to debugged
+  code that calls the function directly, also an async function.
 - At an exception stop, Proceed, Retry and Step Over evaluate the throwing expression again, also in
   a later iteration of a loop: a `throw` statement stops again, a failed call succeeds once Edit
   Method has added the missing method, and the `next()` of a generator that threw answers that it is
@@ -132,8 +134,10 @@ receiver); `runWithCapturedBindings` supplies the missing ones itself.
   for 2 and 3, `for (const item of [1, 2, 3]) total += this.price(item)` gives `'2[object
   Promise][object Promise]'` with two debuggers, an indexed `for` loop or `reduce` `12` with one.
 - Rewritten code records scopes and expression results: computation-heavy code runs two to three
-  orders of magnitude slower. Remove `debugger;` statements after debugging; Lively's package
-  sources outside tests, examples and docs have none (`debugger-boot-test.mjs` checks this).
+  orders of magnitude slower, and in Node a recursion overflows the stack after about 625 rewritten
+  or 263 interpreted calls, 15 to 20 times sooner than natively. Remove `debugger;` statements after
+  debugging; Lively's package sources outside tests, examples and docs have none
+  (`debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements; references to native
   functions taken before it was enabled stay native. A function with syntax that the debugger does
   not run, such as class syntax, `super`, `import()`, `import.meta` or a direct `eval`, runs
@@ -169,12 +173,11 @@ A function that a native caller calls and that stops opens a debugger window and
 of the debugger's result; the native caller continues with it (`find` takes it as a match,
 `Map#forEach` visits the next entry), and closing the debugger, which abandons the computation,
 resolves it to `undefined`. When the function returns a promise, also without being async, the
-promise of the debugger's result settles as that promise does: it rejects where that one rejects. If
-the window cannot open, the module debugger logs a warning with the error, the computation runs on
-as without the debugger, also past an exception stop, and the promise receives its result or
-exception. While an action runs, such as a Proceed that waits for an `await`, the debugger ignores
-other actions; closed meanwhile, it still delivers the completion, or `undefined` after a new stop
-or a failure.
+promise of the debugger's result settles as that one does. If the window cannot open, the module
+debugger logs a warning with the error, the computation runs on as without the debugger, also past
+an exception stop, and the promise receives its result or exception. While an action runs, such as a
+Proceed that waits for an `await`, the debugger ignores other actions; closed meanwhile, it still
+delivers the completion, or `undefined` after a new stop or a failure.
 
 ## Retained runtime closures
 
@@ -199,25 +202,29 @@ The lively.next desktop app reads the bindings of a native closure without retai
 livelyDesktop.debugger.captureFunctionBindings(fn, names)` reads the function's `[[Scopes]]` and
 returns an object of the page realm, whose objects keep their identity and whose primitives are
 copies: assigning them does not change the native binding. `runWithCapturedBindings` and Step Into
-use it for missing bindings. Interpreted code that calls a native closure with a `debugger;`
-statement whose variables only the reader supplies waits for the reader: its native caller receives
-a promise. Without the reader the call fails (`Missing closure bindings: …`), and such a getter or
-setter fails also with it (`Cannot read properties of undefined`). A synchronous generator that the
-debugger interprets cannot wait for the reader when native code requests its next value, as `next()`
-of native code, a spread, `Array.from`, a destructuring or a natively running `for…of` loop do: the
-request fails with `Missing closure bindings: …` also with the reader, and the generator ends. The
-top-level functions and the methods of top-level classes of intercepted modules need no reader: a
-name that one of them uses and that its module does not declare is a global, which the debugger
-looks up when the code reads it, as natively (`typeof` of an absent global is `'undefined'`, a call
-of an undeclared function throws a ReferenceError). Step Into a top-level function of a module
-without interception needs no reader either: the debugger runs its written source with the module's
-variables and the globals. A fast-loaded world (the default) runs Lively's packages from freezer
-bundles (`fastLoad=false` loads the modules); the debugger reads the source of a bundled module from
-its file and runs it with the bundle's recorder and the module's imports. The class methods and
-closures of modules without interception run from their compiled source without a current line,
-read-only in a bundle; Step Into one that uses module variables, such as `remove`, `copy` or
-`bringToFront` of a Morph, needs the reader and fails without it with `Missing closure bindings: …`,
-naming the variables or their module.
+use it for missing bindings.
+
+The top-level functions and the methods of top-level classes of intercepted modules need no reader:
+a name that one of them uses and that its module does not declare is a global, which the debugger
+looks up when the code reads it, as natively. Step Into a top-level function of a module without
+interception needs no reader either: the debugger runs its written source with the module's
+variables and the globals. Interpreted code that calls a native closure with a `debugger;` statement
+whose variables only the reader supplies, such as a closure of a module without interception or of
+code that `new Function` compiled, waits for the reader: its native caller receives a promise.
+Without the reader the call fails (`Missing closure bindings: …`), and such a getter or setter fails
+also with it (`Cannot read properties of undefined`). The callers that cannot wait for a stop (Stops
+that cannot wait) do not wait for the reader either, also where it is available: the request of a
+synchronous generator that the debugger interprets fails with `Missing closure bindings: …` and ends
+the generator, a conversion of rewritten code receives a promise (`${obj}` throws `Cannot convert
+object to primitive value`), and a parameter default of an interpreted function throws a TypeError.
+
+A fast-loaded world (the default) runs Lively's packages from freezer bundles (`fastLoad=false`
+loads the modules); the debugger reads the source of a bundled module from its file and runs it with
+the bundle's recorder and the module's imports. The class methods and closures of modules without
+interception run from their compiled source without a current line, read-only in a bundle; Step Into
+one that uses module variables, such as `remove`, `copy` or `bringToFront` of a Morph, needs the
+reader and fails without it with `Missing closure bindings: …`, naming the variables or their
+module.
 
 `LIVELY_APP_FUNCTION_SCOPES=0` disables the reader. It uses NW.js's in-process `chrome.debugger`
 API, opens no network debugging endpoint and exists only on the app's own pages.
@@ -236,16 +243,18 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   names their path. A restored frame holds copies of the objects it held, an array a copy for each
   reference, while its module, static class fields and the native caller of the stop keep the
   originals: a recursion that collects into an array that it passes down (`collect(child, out)`)
-  returns after a restore only what it collected before the save. Objects other than morphs keep
-  their `id` and `_rev` and stay apart with equal ids. An object that the world holds too restores as
-  one object with the world's; world loading sets its `id` to `null`, as in every world snapshot,
-  unless the save meets it in the frame first. World loading gives a morph a new id, so a frame
-  variable that holds a morph's id (`const id = item.id`) differs from `item.id` after a restore.
+  returns after a restore only what it collected before the save.
+- **Saved ids.** Objects other than morphs keep their `id` and `_rev` and stay apart from objects
+  and morphs with equal ids. An object that the world holds too restores as one object with the
+  world's; world loading sets its `id` to `null`, as in every world snapshot, unless the save meets
+  it in the frame first. World loading gives a morph a new id, so a frame variable that holds a
+  morph's id (`const id = item.id`) differs from `item.id` after a restore.
 - **Saved computations.** A world saved while an `await` is pending restores it as a checkpoint
   without its operation: Proceed asks for the awaited result; a frame saved after Step Out of a call
   that returned a Promise makes the call again after a restore. Array, string, typed array, Map and
-  Set iteration can be saved mid-loop: a loop over a Map or a Set continues after the last entry that
-  it visited and that the collection still holds. A save leaves out another active native iterator
+  Set iteration can be saved mid-loop: a loop over a Map or a Set continues after the last entry
+  that it visited and that the collection still holds, so one that deleted and added that entry
+  again skips the entries that it has not visited. A save leaves out another active native iterator
   (a generator object, an iterator such as `map.entries()`) with a warning, so a loop over it throws
   after a restore (`The restored for…of loop cannot continue …`), and a `yield*` that delegates to
   it starts the delegation again.
@@ -265,7 +274,8 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   while the module has no top-level function declarations or classes, and fails after any saved edit
   otherwise. After Restart Frame or Step Into a `super` call, the scope list shows uninitialized
   `let` and `const` bindings as ReferenceErrors; the source pane shows no current-line marker while
-  it holds an unsaved draft.
+  it holds an unsaved draft. A Save Module whose evaluation throws writes the file all the same, so
+  the next save of another edit asks whether to overwrite changes made outside the debugger.
 - **Workspaces.** The first doit of a JavaScript workspace imports the workspace module and so runs
   the whole workspace text (#1841); when that text contains `debugger;`, the module is intercepted
   and this run stops there, before the doit runs its code a second time. A `debugger;` statement of
@@ -286,14 +296,13 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   it run, unless one of them can end with `return`, `break` or `continue`, which replaces the
   exception. Closing the debugger runs the pending `finally` blocks of every frame, innermost first,
   without stopping: a stop in them runs past with a warning, and an exception that one throws goes
-  to the world's error log. Return does so for the frames above its frame, logging such exceptions
-  to the console, and runs the `finally` blocks of its own frame as a `return` at its position does,
-  stopping again before an exception that one throws leaves the frame. Exceptions that open no
-  debugger run the `finally` blocks as natively and leave the computation, also after Proceed or a
-  step: the debugger logs the exception as the world logs an uncaught error of an event handler
-  (`Step Over: the computation threw TypeError: …`), also where the caller catches it, closes, and
-  rejects the promise of its result with it; a restored debugger, which has no caller, logs it as
-  well.
+  to the world's error log. Return does so for the frames above its frame and logs such exceptions
+  to the console. It runs the `finally` blocks of its own frame as a `return` at its position does
+  and stops again before an exception that one throws leaves the frame. After Proceed or a step, an
+  exception that opens no debugger runs the `finally` blocks as natively and leaves the computation.
+  The debugger then logs it as the world logs an uncaught error of an event handler (`Step Over: the
+  computation threw TypeError: …`), also where the caller catches it, rejects the promise of its
+  result with it and closes. A restored debugger, which has no caller, logs it as well.
 - **Stops that cannot wait.** What these native callers call runs past its stops, natively or with a
   one-time warning: conversions to primitives for operators and template literals (`valueOf`,
   `toString` and `Symbol.toPrimitive` that debugged code does not call directly), parameter default
@@ -302,8 +311,7 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   native generator calls. A synchronous generator that the debugger interprets runs past its stops
   to its next `yield` when other code than a `next()` call of debugged code or an interpreted
   `for…of` loop requests its next value: a spread, `Array.from`, a destructuring or a natively
-  running `for…of` loop; where it would wait for the desktop scope reader, the request fails and the
-  generator ends (Desktop scope reader).
+  running `for…of` loop. None of them waits for the desktop scope reader (Desktop scope reader).
 
 ## Appendix: edge cases
 
@@ -360,29 +368,35 @@ test:
   `TextEncoder`, `Request`, `Response`): Step Into a function of a module without interception that
   uses one reads the global. A module compiled for debugging records them, except `System`, which
   debugged code reads as the module system, and `undefined`, whose functions run natively and warn;
-  after the toggle, functions that use one run natively and warn until the module is reloaded. The
-  toggle counts a function that the module's evaluation assigns after a top-level `await`, while a
-  workspace doit runs in the module (to the toggle, a doit whose `onEndEval` throws never ends), as
-  the doit's: it runs natively, and the warning names it. One that code other than a doit defines in
-  the module (`module(id).define`) during its top-level `await` counts as the module's own, and the
-  toggle runs its declaration's source. While interception applies, a `fastLoad=false` world
-  downloads a module whose source or id mentions the word `debugger` at every load.
+  after the toggle, functions that use one run natively and warn until the module is reloaded. If
+  the module's evaluation assigns a function after a top-level `await` while a workspace doit runs
+  in the module, the toggle counts the function as the doit's (a doit whose `onEndEval` throws never
+  ends for the toggle): it runs natively, and the warning names it. A function that other code
+  defines in the module (`module(id).define`) during its top-level `await` counts as the module's
+  own, and the toggle runs its declaration's source. After a save whose evaluation throws before it
+  assigns a top-level arrow function or function expression, the toggle runs the function's new
+  source in place of the earlier function that the variable still holds. While interception applies,
+  a `fastLoad=false` world downloads a module whose source or id mentions the word `debugger` at
+  every load.
 - **Stepping.** A stopping setter of debugged code that a destructuring target assigns (`[o.p] =
   items`, in an intercepted module also `({ a: o.p } = src)`) runs and stops again at each Proceed
   or step. A step that passes an exception to a caller or out of the computation leaves open the
   `for…of` iterators that the exception leaves (a generator's `finally` block and an iterator's
-  `return()` do not run); Proceed closes them. In rewritten code, a stop in what a parameter pattern
-  reads, such as a getter or the body of a native generator that an array pattern iterates, ends the
-  pattern: after resuming, the function's body does not run and its caller receives the value of the
-  stopped call; a stopping getter that an object spread reads in a literal with accessors of its own
-  runs twice; after a stop under a nested pattern with a computed key (`const { [k]: { s } } = o`),
-  resuming reads the outer property again, Step Into at every step. Resuming after an `await` or a
-  stop in a default value of an array pattern iterates the pattern's value again, so with a one-shot
-  iterator such as a generator the elements from that default on receive later values or `undefined`
-  (`const [a, b = await f(), c] = gen()`). Resuming after a stop in a catch parameter default or
-  getter (`catch ({ b = d() })`) throws a ReferenceError. In a function that the debugger
-  interprets, a `continue` without label inside a labelled loop ends the function with `undefined`,
-  also without a stop; `continue` with the loop's label continues it.
+  `return()` do not run); Proceed closes them. An interpreted `for…of` loop whose head pattern
+  throws (`const { name }` for a `null` element) leaves its iterator open as well; a rejected
+  `await` in its head pattern, or an exception there after a stop, ends the loop without an error
+  (`for (const { name, data = await load(name) } of items)`). In rewritten code, a stop in what a
+  parameter pattern reads, such as a getter or the body of a native generator that an array pattern
+  iterates, ends the pattern: after resuming, the function's body does not run and its caller
+  receives the value of the stopped call; a stopping getter that an object spread reads in a literal
+  with accessors of its own runs twice; after a stop under a nested pattern with a computed key
+  (`const { [k]: { s } } = o`), resuming reads the outer property again, Step Into at every step.
+  Resuming after an `await` or a stop in a default value of an array pattern iterates the pattern's
+  value again, so with a one-shot iterator such as a generator the elements from that default on
+  receive later values or `undefined` (`const [a, b = await f(), c] = gen()`). Resuming after a stop
+  in a catch parameter default or getter (`catch ({ b = d() })`) throws a ReferenceError. In a
+  function that the debugger interprets, a `continue` without label inside a labelled loop ends the
+  function with `undefined`, also without a stop; `continue` with the loop's label continues it.
 - **Saving.** Not saved: timers, sockets, OS handles, symbol-keyed properties, properties whose
   getter throws and the frozen or sealed state of objects. Accessor properties restore as data
   properties (a getter that stops, or with interception enabled explicitly one that throws, opens a
