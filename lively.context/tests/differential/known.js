@@ -61,6 +61,8 @@ const OWN_NAME_IDENTITY = readme('Appendix / Reflection', 'inside a named functi
   'function that the debugger compiles, not the function that the module holds');
 const STEP_ITERATORS = readme('Limits / Stepping and resuming', 'a step that passes an exception to a caller or out of the computation ' +
   'leaves open the for…of iterators that the exception leaves: a generator\'s finally block and an iterator\'s return() do not run, Proceed runs them');
+const LABELLED_CONTINUE = 'in a function that the debugger interprets, a continue without label inside a labelled loop ends the function with ' +
+  'undefined, also without a stop; continue with the label of the loop continues it';
 const TOP_LEVEL_ARROW = readme('Appendix / this, new.target and strictness', 'a top-level arrow function of an intercepted module, which the debugger compiles ' +
   'from its own source, reads an undefined this as globalThis');
 
@@ -162,5 +164,8 @@ export const known = {
   'realbind*/connectArrowInMethod stops': UNSUPPORTED,
   'patterns*/restPattern,spreadObject roundtrip rtStepOver': ACCESSOR_READS,
   'getters*/spreadAfterStop roundtrip rtStepOver': ACCESSOR_SAVE,
-  'getters@toggled/forOfDestructureAfterAwait noStop': CAUGHT_OUTSIDE
+  'getters@toggled/forOfDestructureAfterAwait noStop': CAUGHT_OUTSIDE,
+  'innerloops*/walk,walkIndexed stops': NATIVE_CALLER,
+  'loops,loops@interpreted/labelledContinue noStop': LABELLED_CONTINUE,
+  'loops@interpreted/labelledIndexedContinue,labelledWhileContinue noStop': LABELLED_CONTINUE
 };

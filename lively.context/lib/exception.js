@@ -355,11 +355,20 @@ export class RecordedIterator {
     if (iterable !== undefined && (!this.indexed || async && !this.fromSync)) this.iterator = iterable[async && !this.fromSync ? Symbol.asyncIterator : Symbol.iterator]();
   }
 
-  get __dont_serialize__() { return ['iterator']; }
+  get __dont_serialize__() { return ['iterator', 'computed', 'key']; }
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     if (this.iterator?.isManagedGenerator) addFn('iterator', this.iterator);
     else if (!this.indexed && !this.done) throw new Error('Cannot save a suspended native iterator. Use an array/string or finish the loop before saving.');
+  }
+
+  /**
+   * Drop the record of the iteration from the computed values of its frame (see __forOf): the native for…of loop of
+   * rewritten code that iterates it has reached its end or closes it. The interpreter drops the record of its loops
+   * itself (see visitForOfStatement in interpreter.js).
+   */
+  release() {
+    if (this.computed?.[this.key] === this) delete this.computed[this.key];
   }
 
   next() {
@@ -377,6 +386,8 @@ export class RecordedIterator {
     this.done = !!step.done;
     this.value = this.done ? undefined : step.value;
     this.phase = this.done ? 'done' : 'body';
+    // The step of an async iteration is awaited before the loop ends.
+    if (this.done && !this.async) this.release();
     return {value: this.value, done: this.done};
   }
 
@@ -398,16 +409,18 @@ export class RecordedIterator {
   return() {
     if (this.suspended) { this.suspended = false; return {}; }
     this.done = true;
+    this.release();
     return this.iterator?.return ? this.iterator.return() : {};
   }
 
   [Symbol.iterator]() { return this; }
 }
 
+/** The iteration of `iterable` by the for…of loop at `astIndex`, recorded at `'__forOf_' + astIndex` of the computed values `computed` of its frame. */
 export function __forOf(iterable, computed, astIndex, async = false) {
-  const state = new RecordedIterator(iterable, async);
-  computed['__forOf_' + astIndex] = state;
-  return state;
+  const state = new RecordedIterator(iterable, async), key = '__forOf_' + astIndex;
+  Object.assign(state, {computed, key});
+  return computed[key] = state;
 }
 
 /** Record at `astIndex` of `computed` the iteration of a for-in loop over `object`: the keys it visits and the current index. */

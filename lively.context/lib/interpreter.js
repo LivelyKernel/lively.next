@@ -702,7 +702,7 @@ export class Interpreter {
       }, true);
     }
 
-    var frame = state.currentFrame, pendingThrow;
+    var frame = state.currentFrame, pendingThrow, resumed = false;
 
     if (!this.wantsInterpretation(node, frame)) return;
 
@@ -711,7 +711,7 @@ export class Interpreter {
       const enclosesPC = node !== pc && node.start <= pc.start && node.end >= pc.end;
       if (frame.isPCStatement(node)) frame.resumeReachedPCStatement();
       if (frame.resumesAt(node)) {
-        if (node.type === 'ForOfStatement') state.resumingIterator = node.astIndex;
+        resumed = true;
         frame.resumesNow();
         if (this.breakOnResume) {
           this.breakOnResume = false;
@@ -732,6 +732,8 @@ export class Interpreter {
         frame.func.node.type === 'ArrowFunctionExpression' && frame.func.node.body === node && node.type !== 'BlockStatement')) {
       if (node.type == 'DebuggerStatement')
         frame.alreadyComputed[node.astIndex] = undefined;
+      // The loop runs from its start when the frame resumes (see visitForOfStatement).
+      if (node.type === 'ForOfStatement') delete frame.alreadyComputed['__forOf_' + node.astIndex];
       this.breakAtStatement = false;
       this.breakAtCall = false;
       throw throwableBreak();
@@ -739,6 +741,8 @@ export class Interpreter {
 
     try {
       if (pendingThrow) throw pendingThrow.error;
+      // A for…of loop or a delegating yield at which the frame resumes continues the iteration that it recorded.
+      if (resumed && (node.type === 'ForOfStatement' || node.type === 'YieldExpression' && node.delegate)) state.resumedIteration = node;
       // A new iteration may suspend before overwriting its previous result.
       const recorded = node.astIndex != null && (node.type.endsWith('Expression') || node.type === 'TemplateLiteral');
       if (recorded) delete frame.alreadyComputed[node.astIndex];
@@ -1209,15 +1213,24 @@ export class Interpreter {
     delete frame.alreadyComputed['__forInKeys_' + node.astIndex];
   }
 
+  /**
+   * The loop records its iteration at `'__forOf_' + astIndex` of the frame while it runs (see __forOf). A frame that
+   * resumes in the head pattern or the body of the loop, or at the loop itself, where an iterator request of the loop
+   * suspended it, continues that iteration; a step that halts before the loop drops a record left by an earlier run
+   * (see accept). Otherwise, as when the frame resumes in the iterable expression, the loop starts an iteration of its
+   * own, and it drops its record when it ends.
+   */
   visitForOfStatement(node, state) {
-    const frame = state.currentFrame, key = '__forOf_' + node.astIndex;
-    const resuming = frame.isResuming() || state.resumingIterator === node.astIndex;
-    delete state.resumingIterator;
-    let iterator = frame.alreadyComputed[key];
-    if (!resuming || !iterator) {
+    const frame = state.currentFrame, key = '__forOf_' + node.astIndex, pc = frame.getPC();
+    const holdsPC = part => !!pc && part.start <= pc.start && pc.end <= part.end;
+    const resumedAtLoop = state.resumedIteration === node;
+    delete state.resumedIteration;
+    let iterator = (resumedAtLoop || holdsPC(node.left) || holdsPC(node.body)) && frame.alreadyComputed[key];
+    if (!iterator) {
+      delete frame.alreadyComputed[key];
       this.accept(node.right, state);
       iterator = __forOf(state.result, frame.alreadyComputed, node.astIndex, !!node.await);
-    } else if (frame.getPC() && node.body.start <= frame.getPC().start && frame.getPC().end <= node.body.end) iterator.entered = true;
+    } else if (holdsPC(node.body)) iterator.entered = true;
     frame.throwAwaitRejection(iterator.completion);
     const declaration = node.left.type === 'VariableDeclaration' ? node.left : null;
     const left = declaration ? declaration.declarations[0].id : node.left;
@@ -1282,6 +1295,7 @@ export class Interpreter {
         iterator.phase = 'close';
       } else iterator.phase = 'next';
     }
+    delete frame.alreadyComputed[key];
     if (iterator.completion) {
       state.result = iterator.completion.value;
       frame.returnTriggered = iterator.completion.returning;
@@ -1800,11 +1814,12 @@ export class Interpreter {
   }
 
   visitYieldExpression(node, state) {
-    const frame = state.currentFrame;
+    const frame = state.currentFrame, resumed = state.resumedIteration === node;
+    delete state.resumedIteration;
     frame.throwAwaitRejection();
     const request = frame.generatorRequest;
     delete frame.generatorRequest;
-    if (node.delegate) return this.visitDelegatedYield(node, state, request);
+    if (node.delegate) return this.visitDelegatedYield(node, state, request, resumed);
     if (request && request.method !== 'next') {
       if (request.method === 'throw') throw new GeneratorThrow(request.value);
       throw new GeneratorReturn(request.value);
@@ -1821,10 +1836,16 @@ export class Interpreter {
     throw new UnwindException({reason: 'yield', value: state.result, astIndex: node.astIndex, toString() { return 'Yield'; }}, true);
   }
 
-  visitDelegatedYield(node, state, request = {method: 'next', value: undefined}) {
+  /**
+   * The delegation of `yield*` records its iterator at `'__delegate_' + astIndex` of the frame while it runs. A
+   * generator that resumes at the yield (`resumed`) continues the delegation; otherwise, as after a delegation that an
+   * exception ended, the yield delegates anew.
+   */
+  visitDelegatedYield(node, state, request = {method: 'next', value: undefined}, resumed = false) {
     const frame = state.currentFrame, key = '__delegate_' + node.astIndex;
-    let iterator = frame.alreadyComputed[key];
+    let iterator = resumed && frame.alreadyComputed[key];
     if (!iterator) {
+      delete frame.alreadyComputed[key];
       this.accept(node.argument, state);
       iterator = frame.alreadyComputed[key] = __forOf(state.result, {}, node.astIndex, !!frame.func.node.async);
     }

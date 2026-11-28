@@ -647,6 +647,41 @@ describe('suspended computations', function () {
     expect([c, [...new Set(stops)]]).deep.equals([[1, 2], ['task']]);
   });
 
+  it('runs every later run of an inner for-of loop after a stop, steps or a save in an earlier run of it', () => {
+    for (const source of [
+      'const out = []; for (const a of [1, 2, 3]) for (const b of [1, 2, 3]) { if (a === 2 && b === 3) debugger; out.push(a * 10 + b); } return out;',
+      'const out = []; for (let a = 1; a <= 2; a++) { for (const b of [1, 2]) { if (a === 1 && b === 2) debugger; out.push(a * 10 + b); }' +
+        ' out.push("end " + a); } return out;',
+      'const out = [], kids = n => { if (n === 2) debugger; return [n, n * 10]; }; for (const a of [1, 2, 3]) for (const k of kids(a)) out.push(k);' +
+        ' return out;',
+      'const out = [], items = r => [{get v() { if (r === 1) throw new Error("head"); return r; }}]; for (const r of [1, 2]) {' +
+        ' try { for (const {v} of items(r)) out.push(v); } catch (error) { out.push(error.message); } if (r === 1) debugger; } return out;'
+    ]) {
+      for (const action of ['resume', 'stepOver', 'stepInto', 'restore']) {
+        let c = run(fn(source));
+        for (let steps = 0; c?.isContinuation && !c.exception && steps < 200; steps++) c = action === 'restore' ? restore(c).resume() : c[action]();
+        expect(c?.isContinuation ? 'stopped: ' + c.exception : c, action + ' ' + source).deep.equals(fn(source)());
+      }
+    }
+  });
+
+  it('delegates anew in a later run of a yield* whose earlier delegation an exception ended', () => {
+    for (const handler of ['yield "caught";', 'debugger; yield "caught";']) {
+      const source = 'function task() { function* inner(r) { if (r === 1) throw new Error("x"); yield r; } function* values() {' +
+        ` for (const r of [1, 2]) { try { yield* inner(r); } catch (e) { ${handler} } } } const out = []; for (const v of values()) out.push(v);` +
+        ' const it = values(); for (let step = it.next(); !step.done; step = it.next()) out.push(step.value); return out; }';
+      let c = run(fn(source));
+      for (let stops = 0; c?.isContinuation && !c.exception && stops < 10; stops++) c = c.resume();
+      expect(c?.isContinuation ? 'stopped: ' + c.exception : c.returnValue ?? c, source).deep.equals(fn(source)());
+    }
+  });
+
+  it('iterates the awaited iterable of an inner for-of loop in every iteration of an outer for-of loop', async () => {
+    const source = 'async function task() { const out = []; for (const id of ["x", "y", "z"]) for (const item of await Promise.resolve([id + "a", id + "b"]))' +
+      ' out.push(item); return out; }';
+    expect(await (await run(fn(source))).returnValue).deep.equals(await fn(source)());
+  });
+
   it('steps into the next method of a for-of iterator and continues the loop with its results', () => {
     let c = run(fn('const source = {[Symbol.iterator]() { let i = 0; return {next() { i++; return {value: i, done: i > 2}; }}; }};' +
       ' debugger; const out = []; for (const v of source) out.push(v); return out;'));
