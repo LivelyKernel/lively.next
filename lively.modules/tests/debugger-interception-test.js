@@ -418,6 +418,62 @@ describe('module debugger interception', function () {
     expect(named[0][0]).includes(id).and.includes('reloaded: assigned, decl, inner');
   });
 
+  // A module, loaded without interception, holds arrow functions in exported variables. As the System Browser saves
+  // it, an edited source whose top-level code throws is evaluated in place and then loaded by a reload that keeps the
+  // module's environment, and the fixed source is evaluated in place, loaded by such a reload and saved once more:
+  // after each of them, no evaluation of the module's source is in progress. A workspace doit then assigns another
+  // function to one variable, and code outside the module to the other. After the module toggle, the module calls the
+  // functions they assigned, one warning names the two, and the arrow function that the last evaluation in place
+  // created and nothing assigns stops at its debugger statement.
+  it('keeps the functions that a doit or outside code assigned after evaluations of the module threw', async () => {
+    S.debuggerInterception = false;
+    const source = 'export let g = () => "decl g"; export let h = () => "decl h";' +
+      ' export function callAll() { return [g(), h()]; } export const kept = x => { if (x) debugger; return x + 1; };';
+    await load(source);
+    const mod = module(S, id), errors = [], reload = () => mod.reload({ reloadDeps: false, resetEnv: false });
+    await mod.changeSource(source + ' notDefinedAnywhere();').catch(error => errors.push(error));
+    expect(mod.isEvaluatingOwnSource(), 'after the evaluation in place').equals(false);
+    await reload().catch(error => errors.push(error));
+    expect(mod.isEvaluatingOwnSource(), 'after the reload').equals(false);
+    expect([errors.length, module(S, id) === mod]).deep.equals([2, true]);
+    for (const error of errors) expect(String(error)).includes('notDefinedAnywhere');
+    await mod.changeSource(source);
+    await reload();
+    const reloaded = mod.recorder.kept;
+    await mod.changeSource(source);
+    expect([mod.isEvaluatingOwnSource(), module(S, id) === mod, mod.recorder.kept === reloaded], 'after the fixed source')
+      .deep.equals([false, true, false]);
+    const doit = await runEval('g = () => "workspace g"; 1', { System: S, targetModule: id });
+    expect(doit.isError, String(doit.value)).equals(false);
+    mod.define('h', () => 'outside h');
+    await mod.setDebuggingEnabled(true);
+    const exports = S.get(id);
+    expect([exports.callAll(), stops.length]).deep.equals([['workspace g', 'outside h'], 0]);
+    await expectStop(exports.kept(2), 3);
+    const named = warnings.filter(([text]) => /until the module is reloaded/.test(text));
+    expect(named.length).equals(1);
+    expect(named[0][0]).includes(id).and.includes('reloaded: g, h');
+  });
+
+  // A module, loaded without interception, holds an arrow function in an exported variable and then awaits at its top
+  // level a promise that a workspace doit in the module resolves after assigning another function to the variable.
+  // After the evaluation and the module toggle, the module calls the doit's function, and the warning names it.
+  it('keeps the function that a doit assigned while the evaluation of the module awaited', async () => {
+    S.debuggerInterception = false;
+    await resource(id).write('export let g = () => "decl g"; export function callG() { return g(); }' +
+      ' export let resume; await new Promise(resolve => { resume = resolve; });');
+    const mod = module(S, id), loading = S.import(id);
+    for (let i = 0; i < 1000 && typeof mod.recorder.resume !== 'function'; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    const doit = await runEval('g = () => "workspace g"; resume(); 1', { System: S, targetModule: id });
+    expect(doit.isError, String(doit.value)).equals(false);
+    const exports = await loading;
+    await mod.setDebuggingEnabled(true);
+    expect([exports.callG(), stops.length]).deep.equals(['workspace g', 0]);
+    const named = warnings.filter(([text]) => /until the module is reloaded/.test(text));
+    expect(named.length).equals(1);
+    expect(named[0][0]).includes(id).and.match(/reloaded: g$/);
+  });
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';

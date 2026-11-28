@@ -786,7 +786,14 @@ function register_ownExports (proceed, ...args) {
     const exports = System.REGISTER_INTERNAL.records[context?.id]?.linkRecord?.moduleObj;
     // SystemJS otherwise skips exports equal to inherited Object.prototype values.
     if (exports) Object.setPrototypeOf(exports, null);
-    return declare.call(this, exporter, context);
+    const declared = declare.call(this, exporter, context);
+    // A loaded module tracks the evaluations of its source, also those whose top-level code throws (see
+    // ModuleInterface>>evaluateOwnSource).
+    const mod = System.get('@lively-env')?.loadedModules[context?.id], execute = declared?.execute;
+    if (mod && typeof execute === 'function') {
+      declared.execute = function () { return mod.evaluateOwnSource(() => execute.apply(this, arguments)); };
+    }
+    return declared;
   });
 }
 

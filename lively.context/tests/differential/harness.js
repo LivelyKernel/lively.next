@@ -60,6 +60,7 @@ const fixtures = {
   defaults: { module: [...entries.module, 'openFails'], interpreted: ['noStop', 'proceed'], toggled: ['noStop'], toggledDebug: ['proceed', 'roundtrip', 'openFails'] },
   varfuncs: { module: ['noStop', 'proceed', 'stepInto'], toggled: ['noStop'] },
   doits: { module: ['noStop', 'proceed'], interpreted: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed'] },
+  throwndoits: { module: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed'] },
   patterns: { ...saving(entries, 'rtStepOver'), interpreted: [...entries.interpreted, 'stepOver', 'stepOut'], toggled: ['noStop'],
     toggledDebug: ['proceed', 'stepOver', 'roundtrip'] },
   getters: { ...saving(exceptionStops, 'rtStepOver'), toggled: ['noStop'] },
@@ -265,6 +266,7 @@ export async function load () {
       const id = root + variant + '/' + name + '.js';
       let exports;
       try { exports = await System.import(id); } catch (error) { throw new Error(`Loading ${id} failed: ${error.message}`); }
+      if (exports.throwingEdit) await evaluateThrowingEdit(id, exports.throwingEdit);
       modules[variant][name] = exports.scenarios;
       // The source that a fixture exports as `doit` runs in each copy of the module as a workspace doit, before its toggle.
       const doit = exports.doit && await runEval(exports.doit, { System, targetModule: id });
@@ -281,6 +283,17 @@ export async function load () {
     });
   }
   return { modules, scenarios };
+}
+
+/**
+ * Evaluates the loaded module `id` in place with `statement` appended to its source, which then throws at its top
+ * level, and then with its own source again.
+ */
+async function evaluateThrowingEdit (id, statement) {
+  const mod = System.get('@lively-env').moduleEnv(id), source = await mod.source();
+  const threw = await mod.changeSource(source + '\n' + statement).then(() => false, () => true);
+  if (!threw) throw new Error(`The evaluation of ${id} with ${statement} did not throw`);
+  await mod.changeSource(source);
 }
 
 export async function unload () {

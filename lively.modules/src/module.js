@@ -260,6 +260,9 @@ class ModuleInterface {
 
     this._evaluationsInProgress = 0;
     this._doitsInProgress = 0;
+    // The evaluations of the module's source that run and that await at its top level (see evaluateOwnSource).
+    this._ownEvaluationsRunning = 0;
+    this._ownEvaluationsAwaiting = 0;
     this._evalId = 1;
 
     this.createdAt = this.lastModifiedAt = new Date();
@@ -1338,9 +1341,28 @@ class ModuleInterface {
     return this._evaluationsInProgress > 0;
   }
 
-  /** Whether an evaluation of the module's own source is in progress, besides the doits (see evaluationStart). */
+  /**
+   * Runs `execute`, the function of the module's registration that evaluates its compiled source, and answers its
+   * result. The evaluation runs until `execute` returns or throws; where the module awaits at its top level, it then
+   * awaits until the promise that `execute` answers settles. The evaluationEnd that the compiled source calls at its
+   * end does not run where its top-level code throws.
+   */
+  evaluateOwnSource (execute) {
+    this._ownEvaluationsRunning++;
+    let result;
+    try { result = execute(); } finally { this._ownEvaluationsRunning--; }
+    if (typeof result?.then !== 'function') return result;
+    this._ownEvaluationsAwaiting++;
+    return Promise.resolve(result).finally(() => this._ownEvaluationsAwaiting--);
+  }
+
+  /**
+   * Whether the running code is the module's evaluation of its own source (see evaluateOwnSource): an evaluation runs,
+   * or one awaits at the module's top level while no doit runs in the module (see evaluationStart), whose code could
+   * run in the meantime.
+   */
   isEvaluatingOwnSource () {
-    return this._evaluationsInProgress > this._doitsInProgress;
+    return this._ownEvaluationsRunning > 0 || (this._ownEvaluationsAwaiting > 0 && this._doitsInProgress === 0);
   }
 
   env () { return this; }

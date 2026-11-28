@@ -352,7 +352,9 @@ test cases that show them. In brief, with rare cases that it does not test:
   after the toggle, functions that use one run natively and warn, naming an SWC-compiled class
   method `value`, until the module is reloaded. Debugged code updates the importers of an exported
   variable that `++`, `--`, `+=`, a destructuring or a `for…of` target changes; compiled module code
-  leaves them at the old value, for `x += y` at `y`.
+  leaves them at the old value, for `x += y` at `y`. The module toggle treats a function that the
+  module's evaluation stores after a top-level `await` while a workspace doit in the module runs as
+  the doit's: it runs natively, and the warning names it.
 - **Stepping.** A stopping setter of debugged code that a destructuring target assigns
   (`[o.p] = items`, in an intercepted module also `({ a: o.p } = src)`) runs and stops again at each
   Proceed or step; Step Into `[o.p] = items` with a throwing setter enters it at every step and
