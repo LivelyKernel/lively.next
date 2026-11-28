@@ -829,10 +829,29 @@ const conversionMethods = ['valueOf', 'toString', '[Symbol.toPrimitive]'];
  */
 export function isImplicitConversion(func) { return callOf(func).conversion; }
 
-/** Whether instrumented code calls the instrumented `func` directly (consuming the direct call), and whether the call is an implicit conversion. */
+/**
+ * Run `body`, which calls or constructs `func`, the compiled function that the module debugger invokes for a call of a
+ * module function, such as the rewritten function that a module wraps as well or the boundary of its native callers:
+ * the call of `func` continues that `call`, `{direct, passOn}`, which instrumented code makes directly or not and whose
+ * exceptions reach its caller as they are or not (see callOf).
+ */
+export function continueCall(func, call, body) {
+  debuggerState.continuedCall = {func, call};
+  try { return body(); } finally { debuggerState.continuedCall = null; }
+}
+
+/**
+ * How instrumented code calls the instrumented `func`: whether it calls it directly (consuming the direct call), the
+ * call of a module function that the call of `func` continues (see continueCall), and whether the call is an implicit
+ * conversion. A continued call is a conversion only where the call that it continues is not direct: the compiled
+ * function of a class method has the name of the method, while the module function that the class holds has a name of
+ * its own. Every call that this classifies consumes the continued call.
+ */
 export function callOf(func) {
+  const continued = debuggerState.continuedCall?.func === func ? debuggerState.continuedCall.call : null;
+  debuggerState.continuedCall = null;
   const direct = isDirectCall(func);
-  return {direct, conversion: !direct && conversionMethods.includes(func.name)};
+  return {direct, continued, conversion: !direct && !continued?.direct && conversionMethods.includes(func.name)};
 }
 
 /**

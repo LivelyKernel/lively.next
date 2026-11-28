@@ -11,6 +11,20 @@ class Model {
   weight (i) { if (i === 3) debugger; return i * 10; }
 }
 const stopper = v => { debugger; return v; };
+// Conversion methods of module classes and of module-level object literals.
+class Tag {
+  constructor (log, name) { this.log = log; this.name = name; }
+  toString () { this.log.push('tag ' + this.name); debugger; return '#' + this.name; }
+  valueOf () { this.log.push('value ' + this.name); debugger; return this.name.length; }
+}
+class SubTag extends Tag { show () { this.log.push('show'); return this.toString() + '!'; } }
+class Price {
+  constructor (log, amount) { this.log = log; this.amount = amount; }
+  format () { this.log.push('format'); debugger; return this.amount.toFixed(2); }
+  toString () { this.log.push('toString'); return this.format(); }
+}
+const literal = { toString (log) { log.push('literal'); debugger; return 'L'; } };
+const primitive = { [Symbol.toPrimitive] (hint) { debugger; return hint === 'number' ? 7 : 'P' + hint; } };
 
 export const scenarios = {
   // Array methods with debug replacements
@@ -58,6 +72,14 @@ export const scenarios = {
     const o = { valueOf () { debugger; return 3; }, toString () { debugger; return 'o'; } };
     return [o + 1, `${o}`, o * 2];
   },
+  // conversion methods of module classes and module-level objects that debugged code calls directly, and conversions
+  directToString: log => new Tag(log, 'a').toString(),
+  directValueOf: log => new Tag(log, 'bc').valueOf() + 1,
+  thisToStringInSubclass: log => new SubTag(log, 'd').show(),
+  toStringCallsStoppingMethod: log => new Price(log, 5).toString(),
+  literalToString: log => literal.toString(log),
+  directToPrimitive: log => [primitive[Symbol.toPrimitive]('number') + 1, primitive[Symbol.toPrimitive]('string')],
+  moduleConversions: log => { const t = new Tag(log, 'e'); return [`${t}`, String(t), t + 1, `${new Price(log, 2)}`]; },
   // generators consumed by native code
   generatorArrayFrom: log => { function * g () { yield 1; debugger; yield 2; } return Array.from(g()); },
   generatorInForOfOfNativeFunction: log => {

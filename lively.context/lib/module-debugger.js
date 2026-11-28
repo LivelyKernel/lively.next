@@ -1,6 +1,6 @@
 import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, callOf, writtenToString, adoptConstructor, withComputation, newComputation } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, callOf, continueCall, writtenToString, adoptConstructor, withComputation, newComputation } from './exception.js';
 
 const constructorKey = Symbol.for('lively-debug-constructor'), superclassKey = Symbol.for('lively-instance-superclass'),
   initializerKey = Symbol.for('lively-instance-initialize');
@@ -26,9 +26,7 @@ export function installModuleDebugger (System, { open } = {}) {
     if (open) env.moduleDebugger.open = open;
     return env.moduleDebugger;
   }
-  // The module function that a call of a module function invokes as its compiled function, such as the rewritten
-  // function that the module wraps as well, and whether the exceptions of that call reach its caller (see call).
-  let preparing = false, forwarded = null;
+  let preparing = false;
   const runtime = env.moduleDebugger = System['__lively.modules__moduleDebugger'] = {
     open: open || (async (continuation, callbacks) => {
       const debuggerModule = 'lively.ide/js/debugger/ui.cp.js';
@@ -124,18 +122,16 @@ export function installModuleDebugger (System, { open } = {}) {
       const call = (receiver, args, newTarget) => {
         if (preparing || !module.debuggingEnabled) return runWithoutDebugger(receiver, args, newTarget, isAsync(func));
         // A conversion and a call by native iteration or parameter initialization cannot wait for the debugger.
-        const {direct, conversion} = callOf(proxy), outer = forwarded?.func === proxy ? forwarded : null;
-        forwarded = null;
+        const {direct, conversion, continued} = callOf(proxy);
         if (conversion || nativeCallerCannotWait()) return runWithoutDebugger(receiver, args, newTarget, false);
         // The exceptions of a computation that the call starts reach a caller in debugged code as they are: a native
         // caller that debugged code called, such as a natively running function or a built-in, and debugged code that
         // calls the function directly, as an async function (see deliver). The call of the compiled function of another
-        // module function continues that call.
-        const passOn = outer ? outer.passOn : !!nativeCaller() || direct;
+        // module function continues that call (see continueCall).
+        const classified = continued || {direct, passOn: !!nativeCaller() || direct}, {passOn} = classified;
         const compiled = prepare();
         if (native) return runNatively(receiver, args, newTarget);
-        const invoke = () => withDebugModule(module, () => {
-          forwarded = {func: compiled, passOn};
+        const invoke = () => withDebugModule(module, () => continueCall(compiled, classified, () => {
           try {
             const result = newTarget ? Reflect.construct(compiled, args, newTarget) : Reflect.apply(compiled, receiver, args);
             if (result?.isManagedGenerator) result.debuggerRuntime = runtime;
@@ -147,8 +143,8 @@ export function installModuleDebugger (System, { open } = {}) {
               if (info) info.newTarget = newTarget;
             }
             throw error;
-          } finally { forwarded = null; }
-        });
+          }
+        }));
         const async = isAsync(compiled);
         // A call from instrumented code continues the captured computation.
         if (debugSupportEnabled() && !async && !nativeCaller()) return invoke();

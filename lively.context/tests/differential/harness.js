@@ -37,7 +37,7 @@ const fixtures = {
   flow: { ...entries, module: [...entries.module, 'openFails'] },
   forms: entries,
   classes: toggled,
-  natives: saving(toggled, 'rtStepInto'),
+  natives: { ...saving(toggled, 'rtStepInto'), toggledDebug: ['proceed'] },
   modules: saving(toggled, 'rtStepInto'),
   saving: { module: ['save'] },
   closures: saving(entries, 'rtStepOver', 'rtTwice', 'roundtripSave'),
