@@ -202,7 +202,8 @@ const resolvedCompilerReferences = new Map();
  * The compiled function `source` of `module`, in which the references to the variables of the compiled module code
  * that hold its recorder and its source reach them through the module in the recorder, as in the definitions that
  * assign module variables: the debugger resolves the recorder only as the object of a named member, such as
- * `__lvVarRecorder.x`. The source, the module's evaluated source (see evaluatedSource), is read as the `moduleSource`
+ * `__lvVarRecorder.x`. The recorder is the module's evaluation recorder (see evaluationRecorder). The source, the
+ * module's evaluated source (see evaluatedSource), is read as the `moduleSource`
  * of the location of a definition; the closures that the compiled code records name it for the debugger, which reads
  * these records.
  */
@@ -214,7 +215,7 @@ function compilerReferencesResolved (source, { recorderName, sourceAccessorName 
   const identifier = name => ({ type: 'Identifier', name });
   const member = (object, property) => ({ type: 'MemberExpression', computed: false, object, property: identifier(property) });
   const module = () => member(identifier(recorderName), '__currentLivelyModule');
-  const evaluatedSource = () => ({ type: 'CallExpression', callee: member(module(), 'evaluatedSource'), arguments: [] });
+  const call = name => ({ type: 'CallExpression', callee: member(module(), name), arguments: [] });
   const named = (node, key) => !node.computed && (node.type === 'MemberExpression' || key === 'key');
   const ast = parseFunction(source);
   for (const nodes = [ast]; nodes.length;) {
@@ -223,8 +224,8 @@ function compilerReferencesResolved (source, { recorderName, sourceAccessorName 
       const children = Array.isArray(value) ? value : [value];
       children.forEach((child, i) => {
         if (child?.type !== 'Identifier' || named(node, key)) return;
-        const resolved = child.name === recorderName ? member(module(), 'recorder')
-          : child.name === sourceAccessorName && node.type === 'Property' && node.key.name === 'moduleSource' ? evaluatedSource() : undefined;
+        const resolved = child.name === recorderName ? call('evaluationRecorder')
+          : child.name === sourceAccessorName && node.type === 'Property' && node.key.name === 'moduleSource' ? call('evaluatedSource') : undefined;
         if (!resolved) return;
         if (Array.isArray(value)) value[i] = resolved; else node[key] = resolved;
       });
@@ -421,9 +422,11 @@ class ModuleInterface {
    * Detach the module's environment from this interface, which a new interface of the module then replaces (see
    * module): its recorder and observers, and the source of its last evaluation with what the debugger read from it
    * (see evaluatedSource, sourceScope, debugClassPlan and define). The subscription of the interface to
-   * lively.modules/modulechanged keeps the replaced interface reachable.
+   * lively.modules/modulechanged keeps the replaced interface reachable. The code of the replaced evaluation keeps
+   * using its recorder, which the interface refers to weakly (see evaluationRecorder).
    */
   unloadEnv () {
+    if (this._recorder) this._detachedRecorder = new WeakRef(this._recorder);
     this._recorder = null;
     this._observersOfTopLevelState = [];
     this._evaluatedSource = this._sourceScope = this._debugClassPlans = this._evaluatedFunctions = null;
@@ -722,6 +725,14 @@ class ModuleInterface {
   get recorder () {
     if (this._recorder) return this._recorder;
     return this.prepareRecorder();
+  }
+
+  /**
+   * The recorder of the code that the module's last evaluation compiled: the module's recorder or, for an interface
+   * that a reload replaced (see unloadEnv), the recorder that the code of its evaluation uses while that code holds it.
+   */
+  evaluationRecorder () {
+    return this._recorder || this._detachedRecorder?.deref() || this.recorder;
   }
 
   prepareRecorder () {
@@ -1075,7 +1086,7 @@ class ModuleInterface {
     }
     const classCells = {...bindings, __lively_class__: declaringClassCell(klass)};
     // Methods refer to their class by its name, as the methods of a native class do.
-    if (plan.name && !Object.hasOwn(classCells, plan.name) && this.recorder[plan.name] !== klass) classCells[plan.name] = declaringClassCell(klass);
+    if (plan.name && !Object.hasOwn(classCells, plan.name) && this.evaluationRecorder()[plan.name] !== klass) classCells[plan.name] = declaringClassCell(klass);
     for (const { method, computed: computedKey, key, kind, unsupported, privateNames } of warnings.length ? [] : plan.methods) {
       // The source does not name the property of a computed key.
       if (computedKey) { computed.push(computedKey); continue; }
@@ -1171,14 +1182,17 @@ class ModuleInterface {
       Object.defineProperty(func, Symbol.for('lively-debug-function-source'), {value: func.toString(), configurable: true});
       cells.__lively_class__ = declaringClassCell(declaringClass);
     }
-    const mod = this;
+    // The module variables of `func` are those of the evaluation that creates it, also after a reload replaced this
+    // interface: the recorder of that evaluation (see evaluationRecorder) and, for the debugger, its module source.
+    const mod = this, recorder = this.evaluationRecorder();
     Object.defineProperties(func, {
       [Symbol.for('lively-local-closure')]: {value: !moduleBinding, configurable: true},
       [Symbol.for('lively-debug-bindings')]: {configurable: true, get() {
         const bindings = {};
         for (const [name, cell] of Object.entries(cells)) defineBindingCell(bindings, name, cell, {checked: false, configurable: true});
         Object.defineProperty(bindings, Symbol.for('lively-debug-binding-cells'), {value: cells, configurable: true});
-        Object.defineProperty(bindings, '__lvVarRecorder', {value: mod.recorder});
+        Object.defineProperty(bindings, '__lvVarRecorder', {value: recorder});
+        Object.defineProperty(bindings, Symbol.for('lively-debug-module-source'), {value: moduleSource});
         if (mod.debuggingEnabled) Object.defineProperty(bindings, Symbol.for('lively-debug-module'), {value: mod});
         Object.defineProperty(func, Symbol.for('lively-debug-bindings'), {value: bindings, configurable: true});
         return bindings;

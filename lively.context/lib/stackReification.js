@@ -482,7 +482,8 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
 /**
  * Add the module bindings that `ast` references to the closure `bindings` of a module function, also the variables
  * that the module's evaluated source (see evaluatedSource of lively.modules) declares under the names of globals that
- * lively.ast knows, such as `escape` or `performance`. A
+ * lively.ast knows, such as `escape` or `performance`. For a recorder that a reload detached from its module (see
+ * detachedRecorder), these are the variables that the module source of the recorded function declares. A
  * module compiled without debugging keeps its variables named like some globals out of its recorder: a function of
  * such a module that the module intercepts (see setDebuggingEnabled) and that uses one throws, also in a workspace
  * doit in the module, and runs natively. While the module evaluates its own source (see isEvaluatingOwnSource of
@@ -491,7 +492,9 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
 export function addRecorderBindings(bindings, ast) {
     const recorder = bindings.__lvVarRecorder;
     if (!recorder) return;
-    const module = recorder.__currentLivelyModule, declared = moduleDeclarations(recorder, module?.evaluatedSource()).names;
+    const module = recorder.__currentLivelyModule;
+    const source = detachedRecorder(recorder) ? bindings[Symbol.for('lively-debug-module-source')] : module?.evaluatedSource();
+    const declared = moduleDeclarations(recorder, source).names;
     const names = freeVariableNames(removeToplevelRecorderRefs(ast), declared).filter(name => !Object.prototype.hasOwnProperty.call(bindings, name));
     const held = name => { const descriptor = Object.getOwnPropertyDescriptor(recorder, name); return !!descriptor && !descriptor.get; };
     const unreachable = module?.debuggingEnabled && !module.isEvaluatingOwnSource() ? names.filter(name => declared.has(name) && !held(name)) : [];
@@ -508,16 +511,27 @@ function exportsOtherVariableAs(module, name) {
 }
 
 /**
+ * Whether `recorder`, a recorder of compiled module code, is one that a reload detached from its module (see unloadEnv
+ * of lively.modules): the module interface that it names holds another recorder or none. The code of the replaced
+ * evaluation keeps using it.
+ */
+function detachedRecorder(recorder) {
+    const module = recorder.__currentLivelyModule;
+    return !!module && module._recorder !== recorder;
+}
+
+/**
  * Define `names` on `bindings` as live views of the module `recorder`, listed under lively-debug-module-bindings.
  * An assignment has the effects of an assignment of the module's compiled code (see assignVariable in lively.modules):
- * the module updates the export of an exported variable for its importers.
+ * the module updates the export of an exported variable for its importers. A recorder that a reload detached from its
+ * module (see detachedRecorder) holds the assigned value, and the module's exports stay.
  */
 export function defineRecorderBindings(bindings, recorder, names) {
     const namesKey = Symbol.for('lively-debug-module-bindings'), module = recorder.__currentLivelyModule;
     if (!bindings[namesKey]) Object.defineProperty(bindings, namesKey, {value: []});
     for (const name of names) {
         defineBindingCell(bindings, name, {get value() { return recorder[name]; }, set value(value) {
-            if (module) module.assignVariable(name, value, exportsOtherVariableAs(module, name));
+            if (module && !detachedRecorder(recorder)) module.assignVariable(name, value, exportsOtherVariableAs(module, name));
             else recorder[name] = value;
         }}, {checked: false, configurable: true});
         bindings[namesKey].push(name);

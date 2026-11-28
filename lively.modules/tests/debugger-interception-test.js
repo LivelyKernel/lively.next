@@ -5,6 +5,7 @@ import { runEval } from 'lively.vm';
 import { prepareSystem } from './helpers.js';
 import module from '../src/module.js';
 import { removeSystem, prepareSystem as reinitializeSystem } from '../src/system.js';
+import { registerPackage, importPackage, reloadPackage } from '../src/packages/package.js';
 import { installModuleDebugger } from '../../lively.context/lib/module-debugger.js';
 import { runWithCapturedBindings } from '../../lively.context/lib/stackReification.js';
 import { getCurrentASTRegistry, setCurrentASTRegistry } from '../../lively.context/lib/rewriter.js';
@@ -563,6 +564,50 @@ describe('module debugger interception', function () {
     expect([replaced.includes(module(S, id)), new Set(replaced).size, ...replaced.map(held)]).deep.equals([false, 3, [], [], []]);
     await expectStop(S.get(id).task(true), 3);
   });
+
+  // The main module of a package, compiled for debugging, imports a function and declares a constant, a counter and a
+  // function. It exports a class with a getter and a method, a function, a function that counts, and a function that
+  // runs natively (direct eval) and creates a closure. An instance and the functions from before a reload that gives
+  // the module a new interface are used after the reload: a package reload, as lively.project runs after a save; a
+  // hard reload of the imported module, as in the System Browser, which reloads its importers; a reload with the
+  // default options. They run with the variables of the evaluation that created them, without a stop, also the closure
+  // created after the reload, and stop at their debugger statements, where Proceed answers the same values. The new
+  // module has its own variables.
+  const reloads = {
+    'a package reload': ({ pkg }) => reloadPackage(S, pkg),
+    'a hard reload of an imported module': ({ dep }) => module(S, dep).reload({ reloadDeps: true, resetEnv: true }),
+    'a reload with the default options': ({ main }) => module(S, main).reload()
+  };
+  for (const [reload, run] of Object.entries(reloads)) {
+    it(`runs the functions and instances from before ${reload} with the variables of their evaluation`, async () => {
+      const pkg = dir + 'pkg', main = pkg + '/index.js', dep = pkg + '/dep.js';
+      const source = n => `import { join } from './dep.js';
+        const SCALE = ${n};
+        let calls = 0;
+        function scaled (x) { return join(x, x * SCALE); }
+        export class Shape {
+          get area () { return SCALE * 10; }
+          moved (pause) { if (pause) debugger; return scaled(1); }
+        }
+        export function helper (x, pause) { if (pause) debugger; return scaled(x); }
+        export function count () { return calls += 1; }
+        export function maker () { eval(''); return x => scaled(x); }`;
+      await resource(pkg + '/package.json').write(JSON.stringify({ name: 'pkg', version: '0.1.0', main: 'index.js' }));
+      await resource(dep).write('export function join (a, b) { return a + ":" + b; }');
+      await resource(main).write(source(2));
+      await registerPackage(S, pkg);
+      const old = await importPackage(S, pkg), replaced = module(S, main), shape = new old.Shape();
+      await resource(main).write(source(3));
+      await run({ pkg, main, dep });
+      const late = old.maker(), current = S.get(main);
+      expect([module(S, main) !== replaced, shape.area, shape.moved(false), old.helper(1), old.count(), old.count(), late(4), stops.length])
+        .deep.equals([true, 20, '1:2', '1:2', 1, 2, '4:8', 0]);
+      await expectStop(old.helper(5, true), '5:10');
+      await expectStop(shape.moved(true), '1:2');
+      expect([new current.Shape().area, current.helper(1), current.count()]).deep.equals([30, '1:3', 1]);
+      expect(warnings.map(([message]) => String(message).replace(/ in .*/, ''))).deep.equals(['Could not enable Lively debugger for maker']);
+    });
+  }
 
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
