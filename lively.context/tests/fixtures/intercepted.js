@@ -428,6 +428,8 @@ export function iteratedPrices (log) {
   log.push('after');
   return [spread, first, second, Math.max(...pricesOf([2], log))];
 }
+/** Yields what `f` gives for each of `items`, from a generator with a stop of its own, which the debugger interprets. */
+export function* scaledValues (items, f) { if (items.never) debugger; for (const item of items) yield f(item); }
 /** Iterates a generator method of an object literal, which rewritten code creates as a native closure. */
 export function generatorMethod () { const o = {*values () { yield this === o; yield 2; }}; return [...o.values()]; }
 /**

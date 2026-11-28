@@ -109,8 +109,9 @@ const debuggedSummary = ({ result, stops, windows, thenable, warnings }) => clip
       const problems = [];
       for (const report of Object.values(results)) {
         if (!report.key.startsWith(suite + '/') || !report.key.endsWith(' ' + action)) continue;
+        // A case that makes no progress fails also where known.js lists it.
         const same = !report.hung && matches(action, report), reason = reasonFor(report.key);
-        if (!same && !reason) {
+        if (report.hung || !same && !reason) {
           problems.push(report.hung ? `${report.key} makes no progress for ${HANG / 1000} s`
             : `${report.key}\n  native   ${nativeSummary(report.native)}\n  debugged ${debuggedSummary(report.debugged)}`);
         }

@@ -2012,7 +2012,9 @@ export class ManagedGenerator {
   /**
    * Instrumented code that calls next, throw or return continues its computation in the generator. Another
    * caller, such as the iteration of a spread or native code, cannot wait for a stop: the generator runs to its
-   * next yield, and an async generator stops through the debugger of its module or of native boundaries.
+   * next yield, and an async generator stops through the debugger of its module or of native boundaries. A
+   * synchronous generator that would wait for the desktop scope reader ends with an exception (see
+   * continuePastStops).
    */
   request(method, value) {
     const direct = isDirectCall(ManagedGenerator.prototype[method]);
@@ -2024,7 +2026,8 @@ export class ManagedGenerator {
         // An async generator settles its awaits and stops by itself; its requests are promises.
         if (this.async) return settleAtNativeBoundary(error, this.debuggerRuntime);
         if (direct) throw error;
-        return settleAtNativeBoundary(error, null);
+        // A caller that cannot take a promise ends the generator with the exception of a computation that would wait.
+        try { return settleAtNativeBoundary(error, null, true); } catch (exception) { this.state = 'done'; throw exception; }
       }
     });
     if (!this.async) return execute();

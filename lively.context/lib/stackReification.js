@@ -386,9 +386,9 @@ export function callAtNativeBoundary(invoke, async = false, conversion = false, 
 
 /**
  * The result for the native caller of a function whose computation unwound with `error`: `runtime` (null:
- * none) handles a stop.
+ * none) handles a stop. A `synchronous` caller cannot receive a promise (see continuePastStops).
  */
-export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoundaryRuntime) {
+export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoundaryRuntime, synchronous = false) {
   const unwind = error?.isUnwindException ? error : error?.unwindException;
   if (!unwind) throw error;
   if (!isControlSignal(unwind.error)) {
@@ -396,26 +396,43 @@ export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoun
     __closeIteratorsAfterCatch(unwind);
     throw unwind.release();
   }
-  return runtime ? runtime.capture(unwind) : continuePastStops(Continuation.fromUnwindException(unwind));
+  return runtime ? runtime.capture(unwind) : continuePastStops(Continuation.fromUnwindException(unwind), synchronous);
 }
 
 const stopsRunPast = debuggerState.stopsRunPast ||= new WeakSet();
 /**
  * Resume the stopped `continuation` until its computation completes, for a native caller that cannot wait
  * for the debugger, such as the iteration of a spread. Warns once for each function that runs past a stop.
+ * The completion of a pending await or of a call that waits for the desktop scope reader is a promise, which a
+ * `synchronous` caller, such as the request of a synchronous generator, cannot take: there the computation ends and
+ * the caller receives an exception (see cannotWaitError).
  */
-export function continuePastStops(continuation) {
-  if (typeof continuation?.then === 'function') return continuation.then(continuePastStops);
+export function continuePastStops(continuation, synchronous = false) {
+  if (typeof continuation?.then === 'function') return continuation.then(continuation => continuePastStops(continuation));
   if (continuation?.isThrowCompletion) throw continuation.error;
   if (continuation?.isReturnCompletion) return continuation.value;
   if (!continuation?.isContinuation) return continuation;
   if (continuation.reason === 'exception') throw continuation.exception;
+  if (synchronous && ['await', 'bindings'].includes(continuation.reason)) throw cannotWaitError(continuation);
   const frames = continuation.frames(), entry = frames[frames.length - 1].func.node;
   if (!['await', 'bindings'].includes(continuation.reason) && !stopsRunPast.has(entry)) {
     stopsRunPast.add(entry);
     console.warn(`Lively debugger: ${frames[frames.length - 1].func.name() || '<anonymous>'} runs past its stop: its native caller cannot wait for the debugger`);
   }
-  return continuePastStops(continuation.resume());
+  return continuePastStops(continuation.resume({wait: !synchronous}), synchronous);
+}
+
+/**
+ * The error for a native caller that cannot wait for the pending await or for the closure bindings that the desktop
+ * scope reader reads (see continuePastStops) of the stopped `continuation`.
+ */
+function cannotWaitError(continuation) {
+  const caller = 'a native caller that cannot wait, such as the iteration of a spread,';
+  if (continuation.reason === 'await') return new Error('Lively debugger: ' + caller + ' reached a pending await');
+  const {func, names} = continuation.error, variables = names.filter(name => !isRecorderName(name));
+  if (variables.length < names.length) variables.push('the variables of its module');
+  return new Error('Missing closure bindings: ' + variables.join(', ') + ' of ' + (func.name || '<anonymous>') + ': ' + caller +
+    ' does not wait for the lively.next desktop app to read them.');
 }
 
 export function run(func, astRegistry, args, optMapping) {
@@ -1235,9 +1252,13 @@ export class Continuation {
       return result;
   }
 
-  resume() {
+  /**
+   * Continue the computation. Without `wait`, a computation that stops at a pending await or at a call that waits for
+   * the desktop scope reader answers the continuation stopped there instead of the promise of its completion.
+   */
+  resume({wait = true} = {}) {
       if (this.reason === 'bindings' || this.reason === 'await')
-          return settleAndContinue(this, continuation => continuation.resume());
+          return wait ? settleAndContinue(this, continuation => continuation.resume()) : this;
       // FIXME: outer context usually does not have original AST
       // attaching the program node would possibly be right (otherwise the pc's context is missing)
       if (!this.currentFrame.getOriginalAst())
@@ -1299,7 +1320,7 @@ export class Continuation {
           }
           const continuation = Continuation.fromUnwindException(unwind);
           continuation.onSuspend = this.onSuspend;
-          return settleAndContinue(continuation, continuation => continuation.resume());
+          return wait ? settleAndContinue(continuation, continuation => continuation.resume()) : continuation;
       }
       else
           return completion(result.val);

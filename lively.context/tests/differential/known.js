@@ -65,6 +65,8 @@ const LABELLED_CONTINUE = readme('Appendix / Stepping', 'in a function that the 
   'undefined, also without a stop; continue with the label of the loop continues it');
 const RETRY = readme('Interception', 'at an exception stop, Retry evaluates the throwing expression again: the next() of a generator that threw ' +
   'answers that it is done');
+const READER_BINDINGS = readme('Desktop scope reader', 'a call of a closure with a debugger statement whose variables only the reader supplies ' +
+  'fails without the reader with Missing closure bindings, also when native code iterates a generator that the debugger interprets');
 const TOP_LEVEL_ARROW = readme('Appendix / this, new.target and strictness', 'a top-level arrow function of an intercepted module, which the debugger compiles ' +
   'from its own source, reads an undefined this as globalThis');
 
@@ -172,5 +174,6 @@ export const known = {
   'loops@interpreted/labelledIndexedContinue,labelledWhileContinue noStop': LABELLED_CONTINUE,
   'retries@toggledDebug/nextAll retryClose': RETRY,
   'retries@toggledDebug/selfStopThenSum proceed stepOver': EXCEPTION_STOP,
-  'collectionloops*/mapIteratorLoop,nativeGeneratorLoop roundtrip rtTwice rtStepOver': NATIVE_ITERATOR_SAVE
+  'collectionloops*/mapIteratorLoop,nativeGeneratorLoop roundtrip rtTwice rtStepOver': NATIVE_ITERATOR_SAVE,
+  'readerbindings*/spreadReaderClosure,arrayFromReaderClosure,destructureReaderClosure,nativeLoopReaderClosure,debuggedLoopReaderClosure noStop': READER_BINDINGS
 };

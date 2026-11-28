@@ -202,19 +202,22 @@ copies: assigning them does not change the native binding. `runWithCapturedBindi
 use it for missing bindings. Interpreted code that calls a native closure with a `debugger;`
 statement whose variables only the reader supplies waits for the reader: its native caller receives
 a promise. Without the reader the call fails (`Missing closure bindings: …`), and such a getter or
-setter fails also with it (`Cannot read properties of undefined`). The top-level functions and the
-methods of top-level classes of intercepted modules need no reader: a name that one of them uses and
-that its module does not declare is a global, which the debugger looks up when the code reads it, as
-natively (`typeof` of an absent global is `'undefined'`, a call of an undeclared function throws a
-ReferenceError). Step Into a top-level function of a module without interception needs no reader
-either: the debugger runs its written source with the module's variables and the globals. A
-fast-loaded world (the default) runs Lively's packages from freezer bundles (`fastLoad=false` loads
-the modules); the debugger reads the source of a bundled module from its file and runs it with the
-bundle's recorder and the module's imports. The class methods and closures of modules without
-interception run from their compiled source without a current line, read-only in a bundle; Step
-Into one that uses module variables, such as `remove`, `copy` or `bringToFront` of a Morph, needs
-the reader and fails without it with `Missing closure bindings: …`, naming the variables or their
-module.
+setter fails also with it (`Cannot read properties of undefined`). A synchronous generator that the
+debugger interprets cannot wait for the reader when native code requests its next value, as `next()`
+of native code, a spread, `Array.from`, a destructuring or a natively running `for…of` loop do: the
+request fails with `Missing closure bindings: …` also with the reader, and the generator ends. The
+top-level functions and the methods of top-level classes of intercepted modules need no reader: a
+name that one of them uses and that its module does not declare is a global, which the debugger
+looks up when the code reads it, as natively (`typeof` of an absent global is `'undefined'`, a call
+of an undeclared function throws a ReferenceError). Step Into a top-level function of a module
+without interception needs no reader either: the debugger runs its written source with the module's
+variables and the globals. A fast-loaded world (the default) runs Lively's packages from freezer
+bundles (`fastLoad=false` loads the modules); the debugger reads the source of a bundled module from
+its file and runs it with the bundle's recorder and the module's imports. The class methods and
+closures of modules without interception run from their compiled source without a current line,
+read-only in a bundle; Step Into one that uses module variables, such as `remove`, `copy` or
+`bringToFront` of a Morph, needs the reader and fails without it with `Missing closure bindings: …`,
+naming the variables or their module.
 
 `LIVELY_APP_FUNCTION_SCOPES=0` disables the reader. It uses NW.js's in-process `chrome.debugger`
 API, opens no network debugging endpoint and exists only on the app's own pages.
@@ -299,7 +302,8 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   native generator calls. A synchronous generator that the debugger interprets runs past its stops
   to its next `yield` when other code than a `next()` call of debugged code or an interpreted
   `for…of` loop requests its next value: a spread, `Array.from`, a destructuring or a natively
-  running `for…of` loop.
+  running `for…of` loop; where it would wait for the desktop scope reader, the request fails and the
+  generator ends (Desktop scope reader).
 
 ## Appendix: edge cases
 

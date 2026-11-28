@@ -248,6 +248,20 @@ describe('intercepted module semantics', function () {
     expect([result, log, stops.length]).deep.equals([expected, nativeLog, 0]);
   });
 
+  it('ends a generator that native code iterates when it calls a closure whose bindings only the desktop reader supplies', () => {
+    const seen = [], scale = globalThis.Function('seen', 'return function scale (x) { if (seen.never) debugger; seen.push(x); return x * 10; }')(seen);
+    const values = fixture.scaledValues([1, 2], scale);
+    let error;
+    try { values.next(); } catch (e) { error = e; }
+    expect([/^Missing closure bindings: seen of scale\b/.test(error?.message), values.next()], 'a next() of native code fails and ends the generator')
+      .deep.equals([true, {value: undefined, done: true}]);
+    for (const iterate of [items => [...items], items => Array.from(items), items => { const [first] = items; return first; },
+      items => { const out = []; for (const item of items) out.push(item); return out; }]) {
+      expect(() => iterate(fixture.scaledValues([1, 2], scale)), String(iterate)).throws(/^Missing closure bindings: seen of scale\b/);
+    }
+    expect([seen, stops.length]).deep.equals([[], 0]);
+  });
+
   it('runs a generator method that an intercepted function creates natively without a warning', () => {
     const warn = console.warn, warnings = [];
     console.warn = (...args) => warnings.push(args);
