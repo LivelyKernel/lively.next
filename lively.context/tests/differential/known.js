@@ -59,6 +59,8 @@ const RESTORED_CONNECTIONS = readme('Limits / Saved values', 'a restored frame h
   'of objects that a lively.bindings connection joins fires the connection once with undefined');
 const OWN_NAME_IDENTITY = readme('Appendix / Reflection', 'inside a named function expression of an intercepted module, its own name is the ' +
   'function that the debugger compiles, not the function that the module holds');
+const STEP_ITERATORS = readme('Limits / Stepping and resuming', 'a step that passes an exception to a caller or out of the computation ' +
+  'leaves open the for…of iterators that the exception leaves: a generator\'s finally block and an iterator\'s return() do not run, Proceed runs them');
 const TOP_LEVEL_ARROW = readme('Appendix / this, new.target and strictness', 'a top-level arrow function of an intercepted module, which the debugger compiles ' +
   'from its own source, reads an undefined this as globalThis');
 
@@ -144,6 +146,14 @@ export const known = {
   'asyncs@toggled/lockReleasedAfterFailure noStop': CAUGHT_OUTSIDE,
   'asyncstops,asyncstops@interpreted,asyncstops@toggledDebug/stopInCallerWhileCalleeRejects roundtrip': PROMISES,
   'ownname/namedFunctionExpression noStop': OWN_NAME_IDENTITY,
+  'tryfin4/staleRecordFromThrowingFinallyThenStop roundtrip': ARRAY_COPIES,
+  'tryfin4,tryfin4@interpreted/stopInFinallyOfConstructor stops': UNSUPPORTED,
+  'tryfin4/stopInFinallyWithPendingReturnOfAsyncBeforeAwait roundtrip': UNHELD_FUNCTIONS,
+  'tryfin4/generatorWithFinallyAndReturnUnderIndexedLoop roundtrip': NATIVE_ITERATOR_SAVE,
+  'tryfin5/stopThenThrowInForOfClosesNativeGenerator,stopThenThrowInForOfOfInterpretedGenerator stepOver stepInto': STEP_ITERATORS,
+  'tryfin5/stopThenThrowInCalleeForOf stepInto': STEP_ITERATORS,
+  'tryfin5/stopThenGetterThrowsCaught roundtrip': ACCESSOR_SAVE,
+  'tryfin5/stopThenBoundThrows roundtrip': UNHELD_FUNCTIONS,
   'realbind/connectMethod,disconnectInHandler,onceConnection,handlerThrowsCaught,handlerThrowsCaughtNoLoop,langCallbacks stepInto': DESKTOP_READER,
   'realbind/connectMethod,disconnectInHandler,onceConnection,handlerThrowsCaught roundtrip': RESTORED_CONNECTIONS,
   'realbind@interpreted/connectMethod,onceConnection,handlerThrowsCaught roundtrip': RESTORED_CONNECTIONS,

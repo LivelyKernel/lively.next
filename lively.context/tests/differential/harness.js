@@ -49,6 +49,10 @@ const fixtures = {
   params: { module: ['noStop', 'proceed', 'stepOver', 'stepInto'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
   ownnamesyntax: { module: ['noStop', 'proceed', 'stepOver'], interpreted: ['noStop'], toggled: ['noStop'] },
   globalnames: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed'] },
+  tryfin4: { module: ['noStop', 'proceed', 'stepOver', 'roundtrip'], interpreted: ['noStop'] },
+  tryfin5: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: ['noStop'] },
+  tryfin6: { module: ['noStop', 'proceed', 'roundtrip'] },
+  tryfin7: { module: ['noStop', 'proceed', 'stepOver'], toggledDebug: ['proceed'] },
   realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
