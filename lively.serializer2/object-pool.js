@@ -163,11 +163,25 @@ export class ObjectPool {
 
     if (Array.isArray(obj)) return obj.map(element => this.add(element));
 
-    const idPropertyName = obj.__serialization_id_property__ || this.idPropertyName;
+    const idPropertyName = obj.__serialization_id_property__ || this.idPropertyName, plain = this.savesPlainly(obj);
     return this.ref(obj) ||
-        this.internalAddRef(
-          new ObjectRef(obj[idPropertyName] || this.uuidGen(),
-            obj, undefined, this.idPropertyName));
+        this.internalAddRef(Object.assign(
+          new ObjectRef(!plain && obj[idPropertyName] || this.uuidGen(),
+            obj, undefined, this.idPropertyName), plain && { plain }));
+  }
+
+  /**
+   * Whether the pool saves `obj` plainly: under a generated snapshot id, so that its `id` is an ordinary property, and
+   * with a snapshot that keeps an own `_rev` of `obj` in the restored object (see ownRev in ObjectRef.snapshotObject).
+   * That is a plain object, whose prototype is Object.prototype or null, inside an object marked
+   * lively-serialize-leniently, such as a record that a frame of a saved debugger holds. Elsewhere the id property of
+   * an object (see idPropertyName) is its snapshot id. The `_rev` of an object is the revision of its snapshot, which
+   * the restored object does not keep unless the object is saved plainly.
+   */
+  savesPlainly (obj) {
+    if (!this.lenientDepth) return false;
+    const prototype = Object.getPrototypeOf(obj);
+    return prototype === Object.prototype || prototype === null;
   }
 
   /**
@@ -458,6 +472,8 @@ export class ObjectRef {
       let keys = Object.getOwnPropertyNames(realObj);
       const props = {};
       const snapshot = snapshots[rev] = serializedObjMap[id] = { rev, props };
+      // The _rev of a plain object that the pool saves plainly is a property that the restored object keeps.
+      if (this.plain && Object.prototype.hasOwnProperty.call(realObj, '_rev')) snapshot.ownRev = true;
       const pluginKeys = pool.plugin_propertiesToSerialize(this, snapshot, keys);
       if (pluginKeys) keys = pluginKeys;
 
@@ -552,7 +568,7 @@ export class ObjectRef {
     newObj = pool.plugin_deserializeObject(this, snapshot, path);
 
     if (!newObj) newObj = {};
-    if (typeof newObj._rev === 'undefined' && typeof newObj === 'object') { newObj._rev = rev || 0; }
+    if (typeof newObj._rev === 'undefined' && typeof newObj === 'object' && !snapshot.ownRev) { newObj._rev = rev || 0; }
 
     this.realObj = newObj;
 

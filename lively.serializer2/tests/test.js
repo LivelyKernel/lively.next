@@ -26,6 +26,12 @@ function itSerializesInto (subject, expected) {
 
 let objPool;
 
+/** An object that the serializer saves under its _id (see __serialization_id_property__), as it saves a morph. */
+export class IdentifiedItem {
+  constructor (id, name) { this._id = id; this.name = name; }
+  get __serialization_id_property__ () { return '_id'; }
+}
+
 describe('object registration', () => {
   beforeEach(() => objPool = new ObjectPool());
 
@@ -453,6 +459,26 @@ describe('objects marked lively-serialize-leniently', () => {
 
   it('refuses a save whose path to an object without snapshot is longer than the depth limit', () => {
     quietly(() => expect(() => serialize({ frame: { [lenient]: true, chain: chainTo({}, 105) } })).throws(/Stopping serializer/));
+  });
+
+  it('saves the plain objects of a lenient object under ids of their own and restores their id and _rev properties', () => {
+    // `item` is saved under its _id, as a morph is; `entry` holds that id, `a` and `b` hold an equal id.
+    const item = new IdentifiedItem('m-1', 'item'), entry = { id: item._id, label: 'entry' }, doc = { id: 'r-1', _rev: 3, title: 't' };
+    const a = { id: 1, n: 'a' }, b = { id: 1, kind: 'b' }, bare = Object.assign(Object.create(null), { id: 'n-1', _rev: '2-x' });
+    const { id, snapshot } = serialize({ holder: { item }, frame: { [lenient]: true, entry, doc, list: [a], b, bare } });
+    expect(['r-1', '1', 'n-1'].filter(key => key in snapshot)).deep.equals([]);
+    // As lively.morphic loads a world, a loaded item gets a new id, and the id of another loaded object that equals its
+    // snapshot id becomes null.
+    const reinitializeIds = (id, ref) => ref.realObj instanceof IdentifiedItem ? 'new-' + id : null;
+    const { frame, holder } = deserialize({ id, snapshot: JSON.parse(JSON.stringify(snapshot)) }, { reinitializeIds });
+    expect([holder.item instanceof IdentifiedItem, holder.item._id, holder.item.name, frame.entry, frame.doc, frame.list, frame.b, { ...frame.bare }])
+      .deep.equals([true, 'new-m-1', 'item', { id: 'm-1', label: 'entry' }, { id: 'r-1', _rev: 3, title: 't' }, [{ id: 1, n: 'a' }],
+        { id: 1, kind: 'b' }, { id: 'n-1', _rev: '2-x' }]);
+  });
+
+  it('saves plain objects outside lenient objects under their id and their _rev as revision', () => {
+    const { snapshot } = serialize({ holder: { doc: { id: 'r-1', _rev: 3, title: 't' } } });
+    expect([snapshot['r-1'].rev, snapshot['r-1'].ownRev, Object.keys(snapshot['r-1'].props)]).deep.equals([3, undefined, ['id', '_rev', 'title']]);
   });
 
   it('leaves out every object that the failing snapshot of a value added, so that no snapshot refers to a missing one', () => {

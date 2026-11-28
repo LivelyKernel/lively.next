@@ -18,6 +18,14 @@ function interpreted (source, lexical) {
     new Scope({}));
   return Object.assign(func, lexical).asFunction();
 }
+/** An object that lively.serializer2 saves as it saves a morph: under its _id (see __serialization_id_property__). */
+export class SnapshotMorph {
+  constructor(id, name) { this._id = id; this.name = name; }
+  get id() { return this._id; }
+  get isMorph() { return true; }
+  get __serialization_id_property__() { return '_id'; }
+}
+
 /** Saves and loads `state` three times, checking each generation. */
 function generations (state, check) {
   for (let generation = 1; generation <= 3; generation++) check(state = roundTrip(state), generation);
@@ -153,6 +161,23 @@ describe('suspended continuation and closure persistence', function () {
       for (let stops = 0; result?.isContinuation && stops < 5; stops++) result = generations(result, () => {}).resume();
       expect(result, source).deep.equals(fn(source)(...args));
     }
+  });
+
+  it('restores the plain objects of frames with their id and _rev, also with equal ids and with the id of a saved morph', () => {
+    // `item` stands for a morph of the saved world: lively.morphic saves a morph under its _id and gives a loaded
+    // morph a new one, and the id of a loaded object of another kind that equals its snapshot id becomes null.
+    const item = new SnapshotMorph('m-1', 'saved item'), world = {item};
+    const reinitializeIds = (id, ref) => ref.realObj.isMorph ? 'new-' + id : null;
+    const source = 'function task(item, id) { const record = {id, _rev: 7, constructor: "rec"}, doc = {id: "r-1", _rev: 3, title: "t"};' +
+      ' const entry = {id: item.id, label: "entry"}, list = [{id: 1, n: "a"}, {id: 2, n: "b"}], other = {id: 1, kind: "other"};' +
+      ' debugger; return JSON.stringify({record, doc, entry, list, other, item: item.name}); }';
+    const continuation = run(fn(source), null, [item, 'rec-1'], {});
+    const restored = deserialize(JSON.parse(JSON.stringify(serialize({world, continuation}))), {reinitializeIds});
+    expect([restored.world.item instanceof SnapshotMorph, restored.world.item.name, restored.world.item.id])
+      .deep.equals([true, 'saved item', 'new-m-1']);
+    expect(JSON.parse(restored.continuation.resume())).deep.equals({record: {id: 'rec-1', _rev: 7, constructor: 'rec'},
+      doc: {id: 'r-1', _rev: 3, title: 't'}, entry: {id: 'm-1', label: 'entry'}, list: [{id: 1, n: 'a'}, {id: 2, n: 'b'}],
+      other: {id: 1, kind: 'other'}, item: 'saved item'});
   });
 
   it('keeps the cooked and raw strings of template objects frozen when a continuation is saved', () => {

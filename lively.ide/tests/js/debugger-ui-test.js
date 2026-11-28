@@ -222,6 +222,37 @@ describe('lively debugger', function () {
       } finally { runtime.open = open; relay.remove(); }
     }));
 
+  it('saves and reloads a debugger whose frame holds records with an id and _rev, also the id of a saved morph', () => withModule('records.js',
+    'export function records (item) { const doc = { id: "r-1", _rev: 3, title: "t" }, entry = { id: item.id, label: "entry" };' +
+    ' const list = [{ id: 1, n: "a" }, { id: 2, n: "b" }], other = { id: 1, kind: "other" }; debugger;' +
+    ' return [doc, entry, list, other, item.name]; }\n',
+    async ({ records }) => {
+      const item = new Morph({ name: 'saved item', fill: Color.red, position: pt(30, 40) }), runtime = installModuleDebugger(System);
+      const open = runtime.open, expected = [{ id: 'r-1', _rev: 3, title: 't' }, { id: item.id, label: 'entry' },
+        [{ id: 1, n: 'a' }, { id: 2, n: 'b' }], { id: 1, kind: 'other' }, 'saved item'];
+      let model;
+      runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
+      try {
+        const pending = records(item);
+        await promise.waitFor(5000, () => model);
+        // The morph and the window are saved together, as in a world, which gives the loaded morph a new id.
+        const holder = $world.addMorph(new Morph({ submorphs: [item, model.view.getWindow()] }));
+        const snapshot = await createMorphSnapshot(holder, { moduleManager: modules, addPackages: false });
+        const loaded = await loadMorphFromSnapshot(snapshot, { moduleManager: modules });
+        $world.addMorph(loaded);
+        const restoredItem = loaded.submorphs.find(morph => morph.name === 'saved item');
+        const restored = loaded.submorphs.find(morph => morph.isWindow).targetMorph.viewModel;
+        try {
+          expect([restoredItem?.fill.equals(Color.red), restoredItem?.position.equals(pt(30, 40)),
+            restored.continuation.currentFrame.lookup('item') === restoredItem]).deep.equals([true, true, true]);
+          expect(await restored.proceed()).deep.equals(expected);
+        } finally { restored.sourceBuffers.clear(); if (restored.view.getWindow()?.owner) await restored.closeDebugger(); loaded.remove(); }
+        expect(await model.proceed()).deep.equals(expected);
+        expect(await pending).deep.equals(expected);
+        holder.remove();
+      } finally { runtime.open = open; item.remove(); }
+    }));
+
   it('keeps original module positions when stepping into a method or nested closure', async () => {
     const counter = new LiveCounter(), moduleSource = RuntimeSourceDescriptor.for(LiveCounter).moduleSource;
     for (const [method, statement, callerStatement] of [

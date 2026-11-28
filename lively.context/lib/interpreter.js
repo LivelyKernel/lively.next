@@ -66,9 +66,9 @@ const savedVariableForms = debuggerState.savedVariableForms ||= new WeakMap();
  * The saved form of the variables `entries` (names and values) of `owner`, a scope mapping or the binding cells of
  * one: one object for `owner`, which restores one mapping for the scopes that share `owner`, as the scope of a frame
  * and the lexical scope of a closure created in it do. It holds each value under the name of its variable with a
- * colon before it: lively.serializer2 takes the properties id and _rev of an object that it saves as its snapshot id
- * and revision and reads others, such as isMorph and constructor, and none of their names starts with a colon. Its
- * revision changes with its entries.
+ * colon before it: lively.serializer2 reads properties of the objects that it saves, such as _rev, the revision of
+ * a snapshot, isMorph and constructor, and none of their names starts with a colon. Its revision changes with its
+ * entries, so that a save with the same pool saves its entries again.
  */
 function savedVariables(owner, entries) {
   let saved = savedVariableForms.get(owner);
@@ -83,10 +83,13 @@ function savedVariables(owner, entries) {
 }
 
 /**
- * The restored saved form `saved` of variables (see savedVariables), with each variable under its own name: the
- * object of the variables. Snapshots saved before 2026-11-28 hold the variables under their own names, which stay.
+ * The restored saved form `saved` of variables (see savedVariables), with each variable under its own name and
+ * without the revision of the form, which a plain object of a debugger snapshot keeps (see savesPlainly in
+ * lively.serializer2): the object of the variables. Snapshots saved before 2026-11-28 hold the variables under their
+ * own names, which stay.
  */
 function restoredVariables(saved) {
+  delete saved._rev;
   for (const key of Object.keys(saved)) {
     if (!key.startsWith(':')) continue;
     const value = saved[key];
