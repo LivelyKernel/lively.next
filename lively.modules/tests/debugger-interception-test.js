@@ -545,6 +545,25 @@ describe('module debugger interception', function () {
     for (const call of [exports.arrow, exports.decl]) await expectStop(call(1), call === exports.arrow ? 'arrow 1' : 'decl 1');
   });
 
+  // A module with a class and a debugger statement, compiled for debugging, is edited and reloaded three times: with
+  // the default options, with the options that mocha-es6 passes for a test module, and without its dependents. Each
+  // reload gives the module a new interface. The replaced interfaces hold no source of the module and nothing parsed
+  // from it, and the module stops at its debugger statement with the last source.
+  it('keeps no source or syntax tree of a debugged module in the interfaces that its reloads replace', async () => {
+    const source = n => `export class Counter { count() { return ${n}; } } export function task(pause) { if (pause) debugger; return new Counter().count(); }`;
+    const fields = ['_source', '_evaluatedSource', '_ast', '_scope', '_sourceScope', '_debugClassPlans', '_evaluatedFunctions'];
+    const held = mod => fields.filter(field => mod[field] != null), replaced = [];
+    await load(source(0));
+    expect(held(module(S, id)), 'the loaded interface').to.include.members(['_evaluatedSource', '_sourceScope', '_debugClassPlans']);
+    for (const [n, options] of [[1, undefined], [2, { reloadEnv: false }], [3, { reloadDeps: false }]]) {
+      replaced.push(module(S, id));
+      await resource(id).write(source(n));
+      await module(S, id).reload(options);
+    }
+    expect([replaced.includes(module(S, id)), new Set(replaced).size, ...replaced.map(held)]).deep.equals([false, 3, [], [], []]);
+    await expectStop(S.get(id).task(true), 3);
+  });
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';

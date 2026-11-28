@@ -417,9 +417,16 @@ class ModuleInterface {
 
   isLoaded () { return !!this.System.get(this.id); }
 
+  /**
+   * Detach the module's environment from this interface, which a new interface of the module then replaces (see
+   * module): its recorder and observers, and the source of its last evaluation with what the debugger read from it
+   * (see evaluatedSource, sourceScope, debugClassPlan and define). The subscription of the interface to
+   * lively.modules/modulechanged keeps the replaced interface reachable.
+   */
   unloadEnv () {
     this._recorder = null;
     this._observersOfTopLevelState = [];
+    this._evaluatedSource = this._sourceScope = this._debugClassPlans = this._evaluatedFunctions = null;
     // FIXME this shouldn't be necessary anymore....
     delete this.System.get('@lively-env').loadedModules[this.id];
   }
