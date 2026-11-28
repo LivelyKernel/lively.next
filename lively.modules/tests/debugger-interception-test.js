@@ -646,6 +646,60 @@ describe('module debugger interception', function () {
     });
   }
 
+  // The main module of a package, compiled for debugging, has a function that throws, one with a debugger statement,
+  // one that creates a closure with a debugger statement and a class whose method throws; the module toggle enables its
+  // interception. After one or two reloads that give the module new interfaces, the module toggle of the current
+  // interface turns interception off: the functions and the instance from before the reloads, a closure that a function
+  // from before them created after them and one that it creates while interception is off run natively, without a stop.
+  // Turned on again, all of them stop again, at exceptions as at debugger statements, except the closure created while
+  // interception was off, which runs natively.
+  for (const names of [['a package reload'], ['a hard reload of an imported module'], ['a reload with the default options'],
+    ['a package reload', 'a reload with the default options']]) {
+    it(`turns interception of the code from before ${names.join(' and ')} off and on with the module toggle`, async () => {
+      const pkg = dir + 'pkg', main = pkg + '/index.js', dep = pkg + '/dep.js';
+      const source = n => `import { join } from './dep.js';
+        const SCALE = ${n};
+        export function boom (o) { return o.missing.value * SCALE; }
+        export function pause (p) { if (p) debugger; return SCALE; }
+        export function maker () { return p => { if (p) debugger; return join(SCALE, p); }; }
+        export class Item { area () { return this.size.w * SCALE; } }`;
+      await resource(pkg + '/package.json').write(JSON.stringify({ name: 'pkg', version: '0.1.0', main: 'index.js' }));
+      await resource(dep).write('export function join (a, b) { return a + ":" + b; }');
+      await resource(main).write(source(2));
+      await registerPackage(S, pkg);
+      const old = [await importPackage(S, pkg)];
+      await module(S, main).setDebuggingEnabled(true);
+      const items = [new old[0].Item()];
+      for (const [i, name] of names.entries()) {
+        if (i) { old.push(S.get(main)); items.push(new old[i].Item()); }
+        await resource(main).write(source(i + 3));
+        await reloads[name]({ pkg, main, dep });
+      }
+      const early = old.map(ns => ns.maker());
+      expect([await module(S, main).setDebuggingEnabled(false), stops.length]).deep.equals([false, 0]);
+      const late = old.map(ns => ns.maker());
+      const outcome = call => { try { return call(); } catch (error) { return error.constructor.name; } };
+      const natively = old.map((ns, i) => [outcome(() => ns.boom({})), ns.pause(true), outcome(() => items[i].area()),
+        early[i](true), late[i](true)]);
+      expect([natively, stops.length]).deep.equals([old.map((ns, i) => ['TypeError', i + 2, 'TypeError', `${i + 2}:true`, `${i + 2}:true`]), 0]);
+      await module(S, main).setDebuggingEnabled(true);
+      for (const [i, ns] of old.entries()) {
+        await expectStop(ns.pause(true), i + 2);
+        await expectStop(early[i](true), `${i + 2}:true`);
+        await expectStop(ns.maker()(true), `${i + 2}:true`);
+        for (const call of [() => ns.boom({}), () => items[i].area()]) {
+          const pending = call();
+          await ticks(() => stops.length, 30);
+          expect([stops.length, stops[0]?.continuation.reason]).deep.equals([1, 'exception']);
+          stops.shift().callbacks.onCancel();
+          expect(await pending).equals(undefined);
+        }
+        expect([late[i](true), stops.length]).deep.equals([`${i + 2}:true`, 0]);
+      }
+      expect(warnings).deep.equals([]);
+    });
+  }
+
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {
     const options = S.babelOptions, rejected = 'compiledByBabel';

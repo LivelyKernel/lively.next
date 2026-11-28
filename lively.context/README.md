@@ -92,8 +92,14 @@ module retains runtime closures; the saved `charge` frame proceeds.
   and a function that a workspace doit assigned runs as assigned; one warning names them.
 - Turned off, the module's functions run natively again; closures created while it was on skip their
   stops, or run past them with a one-time warning within a captured computation, and pass on their
-  exceptions unchanged. The module's variables hold the wrappers until a reload:
-  `removeEventListener` with a variable does not remove a listener that it held before the toggle.
+  exceptions unchanged. Turned on again, they intercept again, except closures created while it was
+  off. The setting applies to the code of every evaluation of the module: intercepted functions,
+  methods and instances from before a reload, and the closures that they create, follow it as the
+  new module's code does. `module(id).reload()` keeps the setting, a package reload does not.
+  Without a setting, code from before a reload keeps the interception of its own evaluation, such as
+  the stops at `debugger;` statements that the module no longer has. The module's variables hold the
+  wrappers until a reload: `removeEventListener` with a variable does not remove a listener that it
+  held before the toggle.
 - While interception is enabled explicitly, the debugger reaches the module's variables and stops at
   exceptions. An Error that leaves a captured computation to code outside debugged code, such as an
   event handler, a timer, a workspace doit, a `then` callback (whose promise chain or `await` sees

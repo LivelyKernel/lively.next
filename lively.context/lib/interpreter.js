@@ -298,7 +298,7 @@ export function exceptionStops(error, frame, computation = currentComputation(),
 /** Whether `frame` or one of its callers runs a function of a module whose interception is enabled explicitly. */
 function runsEnabledModule(frame) {
   for (; frame; frame = frame.getParentFrame() || frame.resumeCaller) {
-    if (frame.getScope().debugModule()?._debuggingEnabled) return true;
+    if (frame.getScope().debugModule()?.explicitDebugging) return true;
   }
   return false;
 }

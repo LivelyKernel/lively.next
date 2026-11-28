@@ -47,7 +47,7 @@ export function installModuleDebugger (System, { open } = {}) {
       if (result?.isThrowCompletion) throw result.error;
       if (result?.isReturnCompletion) return result.value;
       if (!result?.isContinuation) return result;
-      if (result.reason === 'exception' && (passOn || !(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?._debuggingEnabled))) throw result.exception;
+      if (result.reason === 'exception' && (passOn || !(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?.explicitDebugging))) throw result.exception;
       let complete, fail;
       const promise = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
       // The debugger holds the computation until it completes or the debugger abandons it.

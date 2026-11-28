@@ -135,7 +135,7 @@ export function __lvExceptionStops(e) {
  * exceptionStops in interpreter.js).
  */
 export function withDebugModule(module, invoke) {
-  const previous = debuggerState.executingDebugModule, callers = module?._debuggingEnabled ? runningCallers() : undefined;
+  const previous = debuggerState.executingDebugModule, callers = module?.explicitDebugging ? runningCallers() : undefined;
   debuggerState.executingDebugModule = module;
   if (callers) callers.enabledFrames++;
   try { return invoke(); } catch (error) {

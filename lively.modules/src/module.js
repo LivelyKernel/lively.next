@@ -899,7 +899,17 @@ class ModuleInterface {
 
   get varDefinitionCallbackName () { return 'defVar_' + this.id; }
 
-  get debuggingEnabled () { return this._debuggingEnabled ?? this._automaticDebugging ?? false; }
+  /**
+   * The setting of setDebuggingEnabled that applies to the module's code, undefined where none does. The setting of
+   * the interface that the module has applies to the code of every evaluation of the module: an interface that a
+   * reload replaced (see unloadEnv) answers that setting, and its own where that interface has none.
+   */
+  get explicitDebugging () {
+    const current = this.System.get('@lively-env').loadedModules[this.id];
+    return (current && current !== this ? current._debuggingEnabled : undefined) ?? this._debuggingEnabled;
+  }
+
+  get debuggingEnabled () { return this.explicitDebugging ?? this._automaticDebugging ?? false; }
 
   get retainRuntimeClosures () { return this._retainRuntimeClosures ?? false; }
 
@@ -920,7 +930,8 @@ class ModuleInterface {
   }
 
   /**
-   * Enables (`true`) or disables debugging of the loaded module without evaluating it again. Enabling records for
+   * Enables (`true`) or disables debugging of the loaded module without evaluating it again, also of the code of its
+   * evaluations before a reload that was recorded for debugging (see explicitDebugging). Enabling records for
    * debugging, as compiled code for debugging records them, the classes and functions that the module's evaluation of
    * its source created for its class and function declarations, for its default export and for its top-level
    * variables declared with an arrow function or a function expression that only their declaration assigns. Other
