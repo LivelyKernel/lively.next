@@ -41,17 +41,22 @@ export function installModuleDebugger (System, { open } = {}) {
      * computation that runs through an explicitly enabled module and that a caller outside debugged code started;
      * for a caller in debugged code (`passOn`), the exception reaches the caller as it is (see capture). So does an
      * exception that ends the computation after a debugger action (see ThrowCompletion): the promise rejects with it.
+     * A thenable that the computation returns (see ReturnCompletion) settles the promise as it settles.
      * When the debugger cannot open, the computation continues as without the debugger: it runs past its stops, and
      * its exceptions, also the one it stopped at, reach the caller after the finally blocks around them ran.
      */
     deliver (result, passOn = false) {
       if (result?.isThrowCompletion) throw result.error;
+      if (result?.isReturnCompletion) return result.value;
       if (!result?.isContinuation) return result;
       if (result.reason === 'exception' && (passOn || !(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?._debuggingEnabled))) throw result.exception;
       let complete, fail;
       const promise = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
       // The debugger holds the computation until it completes or the debugger abandons it.
-      const settle = value => { result.settle(); if (value?.isThrowCompletion) fail(value.error); else complete(value); };
+      const settle = value => {
+        result.settle();
+        if (value?.isThrowCompletion) fail(value.error); else complete(value?.isReturnCompletion ? value.value : value);
+      };
       const runPast = completion => typeof completion?.then === 'function' ? completion.then(runPast)
         : completion?.isContinuation ? runPast(completion.resume()) : completion;
       const runOn = error => {

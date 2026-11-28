@@ -423,7 +423,7 @@ export class LivelyDebuggerModel extends ViewModel {
       this.refreshFromContinuation();
       return result;
     }
-    if (label && !result?.isThrowCompletion) this.view.setStatusMessage(label + ' completed: ' + printValue(result));
+    if (label && !result?.isThrowCompletion) this.view.setStatusMessage(label + ' completed: ' + printValue(result?.isReturnCompletion ? result.value : result));
     this.deliverCompletion(actionName, result);
     this.continuation = null;
     await this.closeDebugger();

@@ -1032,6 +1032,8 @@ describe('native semantics of rewritten, interpreted and resumed frames', functi
       let value = task();
       if (value?.isContinuation === false) value = value.returnValue;
       for (let resumes = 0; value?.isContinuation && resumes < 5; resumes++) value = await value.resume();
+      // The promise that the resumed task returns is its completion (see ReturnCompletion).
+      if (value?.isReturnCompletion) value = value.value;
       return JSON.stringify(await value);
     };
     const native = await outcome(() => fn(source(''))());

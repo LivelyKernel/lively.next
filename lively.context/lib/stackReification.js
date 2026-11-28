@@ -407,6 +407,7 @@ const stopsRunPast = debuggerState.stopsRunPast ||= new WeakSet();
 export function continuePastStops(continuation) {
   if (typeof continuation?.then === 'function') return continuation.then(continuePastStops);
   if (continuation?.isThrowCompletion) throw continuation.error;
+  if (continuation?.isReturnCompletion) return continuation.value;
   if (!continuation?.isContinuation) return continuation;
   if (continuation.reason === 'exception') throw continuation.exception;
   const frames = continuation.frames(), entry = frames[frames.length - 1].func.node;
@@ -436,7 +437,7 @@ export function run(func, astRegistry, args, optMapping) {
       if (continuation.reason !== 'await') return continuation.suspend();
       return continuation.resume().then(result => {
           if (result?.isThrowCompletion) throw result.error;
-          return result?.isContinuation ? result.suspend() : {isContinuation: false, returnValue: result};
+          return result?.isContinuation ? result.suspend() : {isContinuation: false, returnValue: result?.isReturnCompletion ? result.value : result};
       });
   } finally {
       disableDebugSupport(astRegistry);
@@ -852,6 +853,24 @@ export class ThrowCompletion {
   get isThrowCompletion() { return true; }
 }
 
+/**
+ * The completion of a computation whose result is a thenable, such as the promise that a function without `async`
+ * returns: a debugger action answers it instead of the thenable, which its caller would take for the pending result of
+ * the action, and the caller of the computation receives the thenable as it is (see deliver in module-debugger.js).
+ */
+export class ReturnCompletion {
+  constructor(value) { this.value = value; }
+  get isReturnCompletion() { return true; }
+}
+
+/** Whether `value` is a thenable, as a promise is. */
+function isThenable(value) {
+  try { return typeof value?.then === 'function'; } catch (error) { return false; }
+}
+
+/** The completion of a computation with the result `value` (see ReturnCompletion). */
+function completion(value) { return isThenable(value) ? new ReturnCompletion(value) : value; }
+
 /** A debugger action that cannot be applied to the suspended computation. */
 export class DebuggerActionError extends Error {
   constructor(message) {
@@ -895,7 +914,7 @@ function returnFromFrame(continuation, frame, value, iteratorResult = false) {
       frame.generator.state = 'done';
       value = {value, done: true};
   }
-  if (!parent) return value;
+  if (!parent) return completion(value);
   parent.supplyCallResult(value);
   if (frame.generator) frame.setParentFrame(null);
   return new Continuation(parent);
@@ -1163,7 +1182,8 @@ function blockBindings(node, root) {
  * A suspended computation: the interpreter frame stack captured by an unwind.
  * The debugger actions return a Continuation that is still suspended, the
  * completion value (for a frame without caller this is the frame's result),
- * or a Promise of either. `frame` defaults to the current frame.
+ * a ThrowCompletion or a ReturnCompletion, or a Promise of these. `frame`
+ * defaults to the current frame.
  */
 export class Continuation {
 
@@ -1282,7 +1302,7 @@ export class Continuation {
           return settleAndContinue(continuation, continuation => continuation.resume());
       }
       else
-          return result.val;
+          return completion(result.val);
   }
 
   stepOver({frame} = {}) { return step(this, 'stepOver', frame || this.currentFrame); }
@@ -1311,7 +1331,7 @@ export class Continuation {
       }
       result = continuationFromStepResult(result, this);
       if (result?.reason === 'await') return settleAndContinue(result, stopped => stopped.stepOut());
-      if (result?.isContinuation || !parent) return throwToCaller(result);
+      if (result?.isContinuation || !parent) return throwToCaller(completion(result));
       if (parent.getPC()?.astIndex !== undefined) parent.supplyCallResult(result);
       return new Continuation(parent);
   }

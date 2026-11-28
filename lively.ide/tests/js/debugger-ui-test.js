@@ -793,7 +793,7 @@ describe('lively debugger', function () {
   it('keeps the native caller pending when its debugger is closed during Proceed', async () => {
     let resolveAwait, model, completed = false;
     const pending = new Promise(resolve => { resolveAwait = resolve; });
-    const stopped = run(fn('function task () { debugger; return pending; }'), null, [], { pending });
+    const stopped = run(fn('async function task () { debugger; return await pending; }'), null, [], { pending });
     // The module debugger of the IDE opens the stop through `debuggerFor` while the test runs.
     const runtime = installModuleDebugger(System), open = runtime.open;
     runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
@@ -811,6 +811,21 @@ describe('lively debugger', function () {
       runtime.open = open;
       resolveAwait(42);
     }
+  });
+
+  it('completes Proceed of a function that returns a rejecting promise and gives that promise to its native caller', async () => {
+    const stopped = run(fn('function save () { debugger; return Promise.reject(new Error("cannot save")); }'));
+    const runtime = installModuleDebugger(System), open = runtime.open;
+    let model;
+    runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
+    try {
+      const caller = runtime.deliver(stopped).then(() => 'fulfilled', error => error.message);
+      while (!model) await new Promise(resolve => setTimeout(resolve, 10));
+      const failures = signalsOf(model.view, 'debuggerActionFailed');
+      const result = await model.proceed();
+      expect([result?.isReturnCompletion, failures.length, model.continuation], 'Proceed completes the computation').deep.equals([true, 0, null]);
+      expect(await caller, 'the native caller receives the rejection').equals('cannot save');
+    } finally { runtime.open = open; }
   });
 
   it('delivers the stops of computations at native callers to the module debugger of the IDE', async () => {

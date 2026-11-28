@@ -85,7 +85,8 @@ exception unwinds through `UnwindException`, which `Continuation.fromUnwindExcep
 interpreter `Frame`s (`lib/interpreter.js`). A `Continuation` has `resume()` and, with an optional
 `{frame}`, `stepOver()`, `stepInto()`, `stepOut()`, `runToLine(line)`, `returnFrom(value)`,
 `restartFrame()` and `applySavedMethod()`; each returns a suspended `Continuation`, the completion
-value, a `ThrowCompletion` whose `error` the computation throws to its caller, or a Promise of
+value, a `ThrowCompletion` whose `error` the computation throws to its caller, a `ReturnCompletion`
+whose `value` is the promise or other thenable that the computation returns, or a Promise of
 these. `abandon(report)` abandons the computation as closing its debugger does; `report` receives
 the exceptions of its `finally` blocks. `mapping` supplies closure bindings (`mapping.this` the
 receiver); `runWithCapturedBindings` supplies the missing ones itself.
@@ -166,11 +167,13 @@ step, and Step Into steps over its call.
 A function that a native caller calls and that stops opens a debugger window and returns the promise
 of the debugger's result; the native caller continues with it (`find` takes it as a match,
 `Map#forEach` visits the next entry), and closing the debugger, which abandons the computation,
-resolves it to `undefined`. If the window cannot open, the module debugger logs a warning with the
-error, the computation runs on as without the debugger, also past an exception stop, and the promise
-receives its result or exception. While an action runs, such as a Proceed that waits for an `await`,
-the debugger ignores other actions; closed meanwhile, it still delivers the completion, or
-`undefined` after a new stop or a failure.
+resolves it to `undefined`. When the function returns a promise, also without being async, the
+promise of the debugger's result settles as that promise does: it rejects where that one rejects. If
+the window cannot open, the module debugger logs a warning with the error, the computation runs on
+as without the debugger, also past an exception stop, and the promise receives its result or
+exception. While an action runs, such as a Proceed that waits for an `await`, the debugger ignores
+other actions; closed meanwhile, it still delivers the completion, or `undefined` after a new stop
+or a failure.
 
 ## Retained runtime closures
 

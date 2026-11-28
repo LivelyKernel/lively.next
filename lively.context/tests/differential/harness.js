@@ -81,7 +81,9 @@ const fixtures = {
   recursion: { module: [...entries.module, 'rtStepOver'], interpreted: entries.interpreted, toggled: ['noStop'],
     toggledDebug: ['proceed', 'stepOver', 'stepInto', 'roundtrip'] },
   absentglobals: { module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'roundtrip'], interpreted: entries.interpreted,
-    toggledDebug: ['proceed', 'stepOver', 'stepInto'] }
+    toggledDebug: ['proceed', 'stepOver', 'stepInto'] },
+  returnedpromises: { module: ['noStop', 'proceed', 'stepOver', 'stepOut', 'roundtrip'], interpreted: ['noStop', 'proceed'],
+    toggledDebug: ['proceed'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));
@@ -233,7 +235,8 @@ function startRun (func, log) {
     if (!result?.isContinuation) return result.returnValue;
     if (result.exception) throw result.exception;
     return new Promise((resolve, reject) => windows.unshift({ continuation: result, callbacks: {
-      onComplete: value => value?.isThrowCompletion ? reject(value.error) : resolve(value), onCancel: () => resolve(undefined),
+      onComplete: value => value?.isThrowCompletion ? reject(value.error) : resolve(value?.isReturnCompletion ? value.value : value),
+      onCancel: () => resolve(undefined),
       onExceptionStop: reject
     } }));
   };
