@@ -80,7 +80,7 @@ function covers (pattern, key) {
   const [scope, ...actions] = pattern.split(' '), [suiteAndScenario, action] = key.split(' ');
   const [suites, scenarios] = scope.split('/'), [suite, name] = suiteAndScenario.split('/');
   return scenarios.split(',').includes(name) &&
-    (actions.includes('*') || actions.includes(action) || actions.includes('stops') && !['noStop', 'save'].includes(action)) &&
+    (actions.includes('*') || actions.includes(action) || actions.includes('stops') && !['noStop', 'save', 'openFails'].includes(action)) &&
     suites.split(',').some(glob => new RegExp('^' + glob.replace(/[@.]/g, '\\$&').replace(/\*/g, '.*') + '$').test(suite));
 }
 const reasonFor = key => known[Object.keys(known).find(pattern => covers(pattern, key))];

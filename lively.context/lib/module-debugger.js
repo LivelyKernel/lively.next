@@ -41,6 +41,8 @@ export function installModuleDebugger (System, { open } = {}) {
      * computation that runs through an explicitly enabled module and that a caller outside debugged code started;
      * for a caller in debugged code (`passOn`), the exception reaches the caller as it is (see capture). So does an
      * exception that ends the computation after a debugger action (see ThrowCompletion): the promise rejects with it.
+     * When the debugger cannot open, the computation continues as without the debugger: it runs past its stops, and
+     * its exceptions, also the one it stopped at, reach the caller after the finally blocks around them ran.
      */
     deliver (result, passOn = false) {
       if (result?.isThrowCompletion) throw result.error;
@@ -50,8 +52,15 @@ export function installModuleDebugger (System, { open } = {}) {
       const promise = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
       // The debugger holds the computation until it completes or the debugger abandons it.
       const settle = value => { result.settle(); if (value?.isThrowCompletion) fail(value.error); else complete(value); };
-      Promise.resolve(runtime.open(result.suspend(), { onComplete: settle, onCancel: () => settle(undefined) }))
-        .catch(error => { settle(undefined); console.error('Could not open Lively debugger', error); });
+      const runPast = completion => typeof completion?.then === 'function' ? completion.then(runPast)
+        : completion?.isContinuation ? runPast(completion.resume()) : completion;
+      const runOn = error => {
+        console.warn('Lively debugger: the debugger cannot open, so the computation runs on without stopping:', error);
+        // The exceptions of a computation that passes them on do not stop it (see exceptionStops).
+        result.computation.passOn = true;
+        new Promise(resolve => resolve(runPast(result))).then(settle, error => { result.settle(); fail(error); });
+      };
+      new Promise(resolve => resolve(runtime.open(result.suspend(), { onComplete: settle, onCancel: () => settle(undefined) }))).catch(runOn);
       return promise;
     },
     /** The result for the caller of a computation that unwound with `error` (see deliver). */

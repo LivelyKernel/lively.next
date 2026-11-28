@@ -1,7 +1,7 @@
 // Cases whose debugged outcome differs from the native one, keyed '<suites>/<scenarios> <actions>': comma-separated
 // suite and scenario names, where `*` in a suite name matches any text; actions are action names, `stops` (every action
-// that drives a stop) or `*`. Each reason names the README section that describes the difference, or describes it
-// itself. A listed case that matches native fails the test, so that its entry is removed.
+// that drives a debugger window at a stop) or `*`. Each reason names the README section that describes the difference,
+// or describes it itself. A listed case that matches native fails the test, so that its entry is removed.
 const readme = (section, text) => `README ${section}: ${text}`;
 const NATIVE_ITERATION = readme('Limits / Stops that cannot wait', 'a generator that the debugger interprets runs past its stops when a spread, Array.from, a destructuring or a natively running for…of requests its values');
 const CANNOT_WAIT = readme('Limits / Stops that cannot wait', 'conversions to primitives and parameter default values cannot wait for the debugger; what they call runs past its stops');

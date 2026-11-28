@@ -17,7 +17,8 @@ import { run } from '../../lib/stackReification.js';
  * stopped computation followed by Proceed (`roundtrip`), by a second save and restore and Proceed (`rtTwice`), or by
  * Proceed and a save and restore of the result (`roundtripSave`), with a save and restore before every Step Over or
  * Step Into (`rtStepOver`, `rtStepInto`), or with Proceed also at an exception stop, which stops there again, and a
- * close of the debugger at the next one (`retryClose`).
+ * close of the debugger at the next one (`retryClose`). With `openFails`, no debugger window can open, so the
+ * computation runs on as without the debugger.
  */
 const entries = {
   module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'stepOut', 'runToLine', 'roundtrip'],
@@ -29,9 +30,9 @@ const toggled = { ...entries, toggled: ['noStop'] };
 /** `paths` whose module entry also runs `actions`, which save and restore more often and cost more time. */
 const saving = (paths, ...actions) => ({ ...paths, module: [...paths.module, ...actions] });
 // With interception enabled explicitly, exceptions that leave a computation to code outside debugged code stop.
-const exceptionStops = { ...entries, toggledDebug: ['proceed', 'stepOver', 'stepInto', 'roundtrip', 'retryClose'] };
+const exceptionStops = { ...entries, module: [...entries.module, 'openFails'], toggledDebug: ['proceed', 'stepOver', 'stepInto', 'roundtrip', 'retryClose', 'openFails'] };
 const fixtures = {
-  flow: entries,
+  flow: { ...entries, module: [...entries.module, 'openFails'] },
   forms: entries,
   classes: toggled,
   natives: saving(toggled, 'rtStepInto'),
@@ -55,7 +56,7 @@ const fixtures = {
   tryfin6: { module: ['noStop', 'proceed', 'roundtrip'] },
   tryfin7: { module: ['noStop', 'proceed', 'stepOver'], toggledDebug: ['proceed'] },
   realbind: { module: entries.module, interpreted: entries.interpreted, toggledDebug: ['proceed'] },
-  defaults: { module: entries.module, interpreted: ['noStop', 'proceed'], toggled: ['noStop'], toggledDebug: ['proceed', 'roundtrip'] }
+  defaults: { module: [...entries.module, 'openFails'], interpreted: ['noStop', 'proceed'], toggled: ['noStop'], toggledDebug: ['proceed', 'roundtrip', 'openFails'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));
@@ -289,12 +290,13 @@ export async function runSuite ({ modules, scenarios }, { fixture, entry, action
     const key = suite + '/' + name + ' ' + action;
     if (only && !only.test(key) || entry === 'run' && !selfContained || !starting(key)) continue;
     const native = await outcome(entry === 'run' ? log => compile(variants.native(source))(log) : log => modules.native[fixture][name](log), null, save);
-    // `retryClose` also drives the exception stop of a native exception that leaves the scenario.
-    if (stops && !native.hits && !(action === 'retryClose' && thrown(native))) continue;
+    // `retryClose` and `openFails` also reach the exception stop of a native exception that leaves the scenario.
+    if (stops && !native.hits && !(['retryClose', 'openFails'].includes(action) && thrown(native))) continue;
     const variant = entry === 'interpreted' ? (stops ? 'interpreted' : 'interpretedNoStop') : entry === 'toggled' ? 'toggled'
       : entry === 'toggledDebug' ? (stops ? 'toggledDebug' : 'toggled') : stops ? 'debug' : 'noStop';
     const start = entry === 'run' ? log => startRun(compile(stops ? source : variants.noStop(source)), log) : log => modules[variant][fixture][name](log);
-    report({ key, native, debugged: await outcome(start, drivers[action], save) });
+    failingOpen = action === 'openFails';
+    try { report({ key, native, debugged: await outcome(start, drivers[action], save) }); } finally { failingOpen = false; }
   }
 }
 
@@ -306,7 +308,8 @@ function thrown (native) {
 
 /**
  * Whether the debugged outcome matches the native one: the same result and log, one window for the stops of the
- * scenario (none without stops), and for Proceed, also after a restore, a stop at every debugger statement reached.
+ * scenario (none without stops or with `openFails`), and for Proceed, also after a restore, a stop at every debugger
+ * statement reached.
  * With `retryClose`, a scenario that throws natively also matches when its debugger closes at the exception stop with
  * the effects of the native run, the finally blocks included, and the call gives undefined.
  */
@@ -316,18 +319,21 @@ export function matches (action, { native, debugged }) {
     return debugged.windows === 1 && (native.result === debugged.result ||
       !!exception && debugged.result === '"<undefined>" ' + exception.log + ' (closed at the exception stop ' + exception.error + ')');
   }
-  if (native.result !== debugged.result || debugged.windows !== (['noStop', 'save'].includes(action) || !native.hits ? 0 : 1)) return false;
+  if (native.result !== debugged.result || debugged.windows !== (['noStop', 'save', 'openFails'].includes(action) || !native.hits ? 0 : 1)) return false;
   return !['proceed', 'roundtrip', 'rtTwice', 'roundtripSave'].includes(action) || native.hits === debugged.stops;
 }
 
-let runtime, open, interception;
-/** Collects the debugger windows that stops open instead of opening the debugger UI. */
+let runtime, open, interception, failingOpen = false;
+/** Collects the debugger windows that stops open instead of opening the debugger UI; with `failingOpen`, none opens. */
 export function installDebugger () {
   interception = System.debuggerInterception;
   System.debuggerInterception = true;
   runtime = installModuleDebugger(System);
   open = runtime.open;
-  runtime.open = (continuation, callbacks) => { windows.push({ continuation, callbacks }); };
+  runtime.open = async (continuation, callbacks) => {
+    if (failingOpen) throw new Error('the debugger window cannot open');
+    windows.push({ continuation, callbacks });
+  };
 }
 export function uninstallDebugger () {
   runtime.open = open;

@@ -186,7 +186,8 @@ function scopes (parsed) {
 
 function nodesAtIndex (parsed, index) {
   return withMozillaAstDo(parsed, [], function (next, node, found) {
-    if (node.start <= index && index <= node.end) { found.push(node); next(); }
+    // The visitor also passes absent child nodes, such as the id of `export default class {}`.
+    if (node && node.start <= index && index <= node.end) { found.push(node); next(); }
     return found;
   });
 }

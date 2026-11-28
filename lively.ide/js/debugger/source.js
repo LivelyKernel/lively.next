@@ -50,8 +50,8 @@ function moduleContext (owner, member) {
   }
   const method = ast && query.nodesAtIndex(parsed, ast.start).findLast(node => node.type === 'MethodDefinition' && node.end >= ast.end);
   if (method) lowerWrittenMethod(method);
-  // A bundler can rename a declared function, as `pt$2` for `pt`.
-  const name = member ? owner.name + '.' + member.name : ast?.type === 'FunctionDeclaration' ? ast.id.name : undefined;
+  // A bundler can rename a declared function, as `pt$2` for `pt`. An anonymous default export is named `default`.
+  const name = member ? owner.name + '.' + member.name : ast?.type === 'FunctionDeclaration' ? ast.id?.name || 'default' : undefined;
   return ast?.body && { source, ast, moduleName: descriptor.module.shortName(), name };
 }
 

@@ -816,4 +816,41 @@ describe('lively debugger', function () {
       expect(await proceeding).equals(42);
       expect([callbacks, model.hasUnsavedChanges()]).deep.equals([[['complete', 42]], false]);
     }, mod => mod.setDebuggingEnabled(false)));
+
+  it('opens the debugger for the anonymous default exports of modules, whose Proceed gives the native result', async () => {
+    const shapes = [
+      ['function.js', 'export default function (x) {\n  debugger;\n  return x + 1;\n}\n', exports => exports.default(1), 'default', 2],
+      ['async.js', 'export default async function (x) {\n  debugger;\n  return x + 5;\n}\n', exports => exports.default(1), 'default', 6],
+      ['class.js', 'export default class {\n  run (x) {\n    debugger;\n    return x + 100;\n  }\n}\n', exports => new exports.default().run(1), 'run', 101]
+    ];
+    for (const [name, source, call, frameName, result] of shapes) {
+      await withModule('anonymous-default-' + name, source, async exports => {
+        // The module debugger of the IDE opens the stop in a debugger window.
+        const windows = $world.getWindows(), pending = call(exports);
+        const win = await promise.waitFor(5000, () => $world.getWindows().find(win => !windows.includes(win) && win.targetMorph?.viewModel?.continuation));
+        const model = win.targetMorph.viewModel, pane = model.ui.sourcePane;
+        try {
+          expect([model.ui.stackList.items[0].string, pane.getLine(lineRangeForFrame(model.selectedFrame, pane.textString).start.row).trim()], name)
+            .deep.equals(['#0  ' + frameName, 'debugger;']);
+          expect([await model.proceed(), await pending], name).deep.equals([result, result]);
+        } finally { if (win.world()) await model.closeDebugger(); }
+      });
+    }
+  });
+
+  it('runs a computation on as without the debugger when its debugger cannot open', () => withModule('unopened.js',
+    'export function steps (log) {\n  for (const step of [1, 2]) {\n    debugger;\n    log.push(step);\n  }\n  return log;\n}\n' +
+    'export function failing (log) {\n  try {\n    throw new Error("offline");\n  } finally {\n    log.push("finally");\n  }\n}\n',
+    async ({ steps, failing }) => {
+      const runtime = installModuleDebugger(System), open = runtime.open, warn = console.warn, warnings = [];
+      runtime.open = async () => { throw new Error('no world'); };
+      console.warn = (...args) => String(args[0]).includes('the debugger cannot open') ? warnings.push(args.map(String).join(' ')) : warn.apply(console, args);
+      try {
+        // Both stops of the first computation run past with one warning; the exception of the second reaches its caller.
+        expect(await steps([])).deep.equals([1, 2]);
+        const log = [], error = await Promise.resolve().then(() => failing(log)).then(() => null, error => error);
+        expect([error?.message, log]).deep.equals(['offline', ['finally']]);
+        expect(warnings.map(warning => warning.includes('Error: no world'))).deep.equals([true, true]);
+      } finally { runtime.open = open; console.warn = warn; }
+    }, mod => mod.setDebuggingEnabled(true)));
 });
