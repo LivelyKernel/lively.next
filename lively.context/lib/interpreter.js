@@ -1113,24 +1113,30 @@ export class Interpreter {
     }
   }
 
+  /** A frame that resumes in the test of the loop continues there, without running the body of its iteration again. */
   visitDoWhileStatement(node, state) {
     var frame = state.currentFrame,
-        testVal, result;
+        testVal, result = state.result;
+    const pc = frame.getPC();
+    let inTest = !!pc && node.test.start <= pc.start && pc.end <= node.test.end;
     do {
-      this.accept(node.body, state);
-      result = state.result;
+      if (!inTest) {
+        this.accept(node.body, state);
+        result = state.result;
 
-      if (frame.breakTriggered) {
-        frame.stopBreak(); // only non-labled break
-        break;
-      }
-      if (frame.continueTriggered) {
-        frame.stopContinue(this.findNodeLabel(node, state)); // try a labled continue
-        if (frame.continueTriggered) // still on: different labeled continue
+        if (frame.breakTriggered) {
+          frame.stopBreak(); // only non-labled break
           break;
+        }
+        if (frame.continueTriggered) {
+          frame.stopContinue(this.findNodeLabel(node, state)); // try a labled continue
+          if (frame.continueTriggered) // still on: different labeled continue
+            break;
+        }
+        if (frame.returnTriggered)
+          return;
       }
-      if (frame.returnTriggered)
-        return;
+      inTest = false;
 
       this.accept(node.test, state);
       testVal = state.result;
@@ -1139,52 +1145,57 @@ export class Interpreter {
     return result;
   }
 
+  /**
+   * A frame that resumes in the loop continues in the part that holds its pc, the init, the test, the body or the
+   * update, without running the init or the earlier parts of the iteration again. A loop with `let` or `const` resumes
+   * in the scope that the frame recorded: the scope of the iteration, in which the update already runs.
+   */
   visitForStatement(node, state) {
     var result = state.result,
         frame = state.currentFrame;
+    const pc = frame.getPC(), holdsPC = part => !!part && !!pc && part.start <= pc.start && pc.end <= part.end;
+    const resumed = holdsPC(node) ? [node.init, node.test, node.body, node.update].find(holdsPC) : undefined;
     const lexical = node.init && node.init.type === 'VariableDeclaration' && node.init.kind !== 'var';
     let loopScope;
     if (lexical) {
-      if (!frame.isResuming()) loopScope = frame.enterLexicalScope(node.astIndex, __declareLexicalBindings({}, lexicalDeclarations([node.init])));
+      if (!resumed) loopScope = frame.enterLexicalScope(node.astIndex, __declareLexicalBindings({}, lexicalDeclarations([node.init])));
       else if (!(loopScope = frame.recordedLexicalScope(node.astIndex))) throw new Error('Missing recorded loop scope');
     }
-    node.init && this.accept(node.init, state);
-
-    var testVal = true;
-    if (node.test) {
-      this.accept(node.test, state);
-      testVal = state.result;
-    }
+    if (node.init && (!resumed || resumed === node.init)) this.accept(node.init, state);
     state.result = result;
 
-    if (frame.isResuming()) testVal = true; // resuming node inside loop or update
-    while (testVal) {
-      this.accept(node.body, state);
-      result = state.result;
-
-      if (frame.breakTriggered) {
-        frame.stopBreak(); // only non-labled break
-        break;
+    for (let part = resumed === node.body || resumed === node.update ? resumed : node.test; ; part = node.test) {
+      if (part === node.test) {
+        if (node.test) {
+          this.accept(node.test, state);
+          const testVal = state.result;
+          state.result = result;
+          if (!testVal) break;
+        }
+        part = node.body;
       }
-      if (frame.continueTriggered) {
-        frame.stopContinue(this.findNodeLabel(node, state)); // try a labled continue
-        if (frame.continueTriggered) // still on: different labeled continue
+      if (part === node.body) {
+        this.accept(node.body, state);
+        result = state.result;
+
+        if (frame.breakTriggered) {
+          frame.stopBreak(); // only non-labled break
           break;
+        }
+        if (frame.continueTriggered) {
+          frame.stopContinue(this.findNodeLabel(node, state)); // try a labled continue
+          if (frame.continueTriggered) // still on: different labeled continue
+            break;
+        }
+        if (frame.returnTriggered) break;
+
+        if (lexical) loopScope = frame.enterLexicalScope(node.astIndex,
+          __cloneLexicalScope([frame.alreadyComputed, loopScope.getMapping(), null, node.astIndex])[1], loopScope.getParentScope());
       }
-      if (frame.returnTriggered) break;
-
-      if (lexical) loopScope = frame.enterLexicalScope(node.astIndex,
-        __cloneLexicalScope([frame.alreadyComputed, loopScope.getMapping(), null, node.astIndex])[1], loopScope.getParentScope());
-
       if (node.update) {
         this.accept(node.update, state);
+        state.result = result;
       }
-
-      if (node.test) {
-        this.accept(node.test, state);
-        testVal = state.result;
-      }
-      state.result = result;
     }
     if (lexical) frame.setScope(loopScope.getParentScope());
   }

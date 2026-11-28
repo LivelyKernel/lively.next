@@ -2022,18 +2022,26 @@ export class RewriteVisitor extends BaseVisitor {
           const level = rewriter.enterScope({isBlockScope: true}) - 1;
           const declarations = lexicalDeclarations([n.init]);
           rewriter.registerVars(n.init.declarations.map(decl => decl.id));
-          const init = this.accept(n.init, rewriter).expression;
-          const test = n.test ? this.accept(n.test, rewriter) : rewriter.newNode('Literal', {value: true});
+          const init = this.accept(n.init, rewriter);
+          const test = n.test && this.accept(n.test, rewriter);
           const update = n.update && this.accept(n.update, rewriter);
           const body = this.accept(n.body, rewriter);
-          const loop = parse('for (let __' + level + ' = __createLexicalScope(__' + parent + ', __lvComputed, ' + n.astIndex + ', ' + JSON.stringify(declarations) + '), _' + level + ' = __' + level + '[1], __initialized = 0; true; __' + level + ' = __cloneLexicalScope(__' + level + '), _' + level + ' = __' + level + '[1]) {}').body[0];
+          // The native loop keeps a scope per iteration in __<level>. Its head runs inside the guard of its body, which
+          // records that scope also when the frame unwinds from the init, the test or the update: the first iteration
+          // runs the init, each further one copies the scope and runs the update, and each one then runs the test,
+          // which can end the loop.
+          const loop = parse('for (let __' + level + ' = __createLexicalScope(__' + parent + ', __lvComputed, ' + n.astIndex + ', ' + JSON.stringify(declarations) + '), _' + level + ' = __' + level + '[1], __lvNextIteration = false; ;) ' +
+              '{ if (__lvNextIteration) { __' + level + ' = __cloneLexicalScope(__' + level + '); _' + level + ' = __' + level + '[1]; } else __lvNextIteration = true; }').body[0];
           if (n.init.declarations.some(decl => decl.id.type !== 'Identifier')) loop.init.declarations.splice(2, 0,
               rewriter.newVariable('_initialize_' + level, parse('__initializationTarget(_' + level + ')').body[0].expression));
-          loop.init.declarations[loop.init.declarations.length - 1].init = init;
-          loop.test = test;
-          if (update) loop.update.expressions.push(update);
+          const head = loop.body.body[0];
+          if (update) head.consequent.body.push(rewriter.newNode('ExpressionStatement', {expression: update}));
+          head.alternate = rewriter.newNode('BlockStatement', {body: [head.alternate, init]});
+          const exit = test && rewriter.newNode('IfStatement', {
+              test: rewriter.newNode('UnaryExpression', {operator: '!', prefix: true, argument: test}),
+              consequent: rewriter.newNode('BreakStatement', {label: null}), alternate: null});
           loop.body = rewriter.newNode('BlockStatement', {body: [rewriter.lexicalScopeGuard(
-              body.type === 'BlockStatement' ? body : rewriter.newNode('BlockStatement', {body: [body]}), root, level)]});
+              rewriter.newNode('BlockStatement', {body: [head, ...(exit ? [exit] : []), body]}), root, level)]});
           loop.astIndex = n.astIndex;
           rewriter.exitScope();
           return loop;
