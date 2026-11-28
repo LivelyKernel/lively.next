@@ -13,3 +13,7 @@ export function globalNames () { return crypto; }
 export class Event { constructor (type) { this.type = 'dep:' + type; } }
 // An export named like a global that compiled module code keeps out of the module recorder.
 export function unescape (s) { return 'dep unescape ' + s; }
+// A function that uses names that are neither module variables nor globals: an absent global and an undeclared function.
+export function guardedLookup (name) {
+  try { return lvDiffUndeclaredDep(name); } catch (error) { return typeof lvDiffAbsentDep + ' ' + error.name + ' ' + name; }
+}

@@ -2,7 +2,7 @@ import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
 import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, propertyCopy, continueCopy, evaluateInGlobalScope, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation, callersCatch, runningCallers, withCallingFrame, passExceptionsOn } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
-import { Continuation, debugSupportEnabled, addRecorderBindings, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, recorderModule, interpretedArrayMethod } from './stackReification.js';
+import { Continuation, debugSupportEnabled, addRecorderBindings, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, unboundNames, recorderModule, interpretedArrayMethod } from './stackReification.js';
 
 import { lexicalCaptures, lexicalDeclarations, annexBFunctions, isStrictFunction } from './lexical-captures.js';
 import { unsavedClass } from '../../lively.modules/src/runtime-closure.js';
@@ -714,12 +714,13 @@ export class Interpreter {
       inferFunctionNames(ast);
       const names = freeVariableNames(ast).filter(name => !(name in Global));
       // A recorded function runs at once with its recorded bindings, which hold the module variables that it uses, also
-      // those named like globals (see addRecorderBindings). A function whose bindings only the desktop reader supplies,
-      // and a function of a bundled module, whose source is read before it runs (see recordBundledFunction), run after
-      // an unwind that prepares them (see settleBindings).
+      // those named like globals (see addRecorderBindings), and with the globals that it uses, also absent ones (see
+      // unboundNames). A function whose bindings only the desktop reader supplies, and a function of a bundled module,
+      // whose source is read before it runs (see recordBundledFunction), run after an unwind that prepares them (see
+      // settleBindings).
       const bindings = func[Symbol.for('lively-debug-bindings')];
       if (bindings) addRecorderBindings(bindings, ast);
-      if (bundledModuleFunction(func) || names.some(name => !bindings || !Object.prototype.hasOwnProperty.call(bindings, name)))
+      if (bundledModuleFunction(func) || unboundNames(func, bindings, names).length)
         throw new UnwindException({reason: 'bindings', func, names, toString() { return 'Function bindings'; }}, true);
       return new Function(ast, bindings ? new Scope(bindings, new Scope(Global)) : new Scope(Global), func).asFunction();
     }

@@ -716,6 +716,15 @@ describe('module debugger interception', function () {
         stopped.currentFrame.getScope().findScope('value').scope.set('value', 7);
         expect([explicit.read(), stopped.resume()]).deep.equals([7, 12]);
       }],
+    // A retained top-level arrow function of a module without interception uses an absent global and calls an undeclared
+    // function in a try statement; without the desktop reader, it runs with its recorded bindings and the globals.
+    ['runs a retained top-level closure that uses names that are no variables through runWithCapturedBindings',
+      'export const probe = name => { try { return lvUndeclaredProbe(name); } catch (error) {' +
+      ' return [typeof lvAbsentProbe, error.name, name].join(); } };', async ({probe}) => {
+        expect([module(S, id).debuggingEnabled, !!probe[Symbol.for('lively-debug-bindings')]]).deep.equals([false, true]);
+        const result = await runWithCapturedBindings(probe, null, ['x']);
+        expect([result.isContinuation, result.returnValue, probe('y')]).deep.equals([false, 'undefined,ReferenceError,x', 'undefined,ReferenceError,y']);
+      }, {retain: true}],
     ['opens on exceptions only after the module toggle is enabled, including after await',
       'export const failure = new Error("expected failure"); export function task(pause) { if (pause) debugger; throw failure; }' +
       ' export async function later() { await Promise.resolve(); throw failure; }',

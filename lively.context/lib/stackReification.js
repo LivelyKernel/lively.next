@@ -452,7 +452,7 @@ export async function runWithCapturedBindings(func, astRegistry, args, mapping =
     if (!missing.length && !liveBindings) return run(func, astRegistry, args, mapping);
     const capture = Global.livelyDesktop?.debugger?.captureFunctionBindings;
     if (liveBindings) addRecorderBindings(liveBindings, ast);
-    const available = liveBindings && missing.every(name => Object.prototype.hasOwnProperty.call(liveBindings, name));
+    const available = liveBindings && !unboundNames(func, liveBindings, missing).length;
     if (!capture && !available) throw missingBindingsError(func, missing);
     const bindings = available ? Object.defineProperties({}, Object.getOwnPropertyDescriptors(liveBindings)) : await capture(func, missing);
     addRecorderBindings(bindings, ast);
@@ -622,7 +622,7 @@ export async function prepareCapturedFunction(func, names) {
     if (recorded) names = freeVariableNames(ast).filter(name => !(name in Global));
     if (!names.length && !liveBindings) return new AcornFunction(ast, new Scope(Global), func).asFunction();
     if (liveBindings) addRecorderBindings(liveBindings, ast);
-    const available = liveBindings && names.every(name => Object.prototype.hasOwnProperty.call(liveBindings, name));
+    const available = liveBindings && !unboundNames(func, liveBindings, names).length;
     if (!capture && !available) throw missingBindingsError(func, names);
     const bindings = available ? liveBindings : await capture(func, names);
     addRecorderBindings(bindings, ast);
@@ -631,15 +631,55 @@ export async function prepareCapturedFunction(func, names) {
     return interpreted;
 }
 
+/**
+ * The names among `names`, variables that the function `func` uses, that its recorded `bindings` lack and that only
+ * the desktop reader supplies (see prepareCapturedFunction). A recorded function that runs from its source as written
+ * and that lies in no node of its module source with variables of its own (see localScopeType), such as a top-level
+ * function or a method of a top-level class, has only the variables of its module around it: a name that its
+ * bindings lack and that its module source does not declare is a global. The debugger resolves it in the global scope
+ * when the code reads it, as natively: `typeof` of an absent global is 'undefined', reading one throws a ReferenceError.
+ */
+export function unboundNames(func, bindings, names) {
+    const unbound = names.filter(name => !bindings || !Object.prototype.hasOwnProperty.call(bindings, name));
+    const recorder = bindings?.__lvVarRecorder, meta = func[Symbol.for('lively-object-meta')];
+    if (!unbound.length || !recorder || typeof meta?.moduleSource !== 'string') return unbound;
+    const {start, end, moduleSource} = meta, {names: declared, localScopes} = moduleDeclarations(recorder, moduleSource);
+    const enclosed = !localScopes || localScopes.some(([from, to]) => from <= start && end <= to && (from < start || end < to));
+    if (enclosed || runtimeFunctionSource(func) !== moduleSource.slice(start, end)) return unbound;
+    return unbound.filter(name => declared.has(name));
+}
+
+// The nodes with variables of their own: functions and methods, blocks, loops, catch clauses, switches and with
+// statements. A class body binds the name of its class, which the recording of its methods supplies (see
+// debugClassChanges of lively.modules).
+const localScopeType = /Function|Method|Block|^For|^Catch|^Switch|^With/;
+
+/** The source ranges of the nodes of `ast` with variables of their own (see localScopeType) that no other such node contains. */
+function outermostLocalScopes(ast) {
+    const ranges = [];
+    for (const nodes = [ast]; nodes.length;) {
+        for (const value of Object.values(nodes.pop())) {
+            for (const child of Array.isArray(value) ? value : [value]) {
+                if (typeof child?.type !== 'string') continue;
+                if (localScopeType.test(child.type)) ranges.push([child.start, child.end]);
+                else nodes.push(child);
+            }
+        }
+    }
+    return ranges;
+}
+
 const declarationsOfRecorders = new WeakMap();
 /**
  * The top-level declarations of `source`, a source of the module whose recorder is `recorder`: the identifiers of its
- * function declarations, also exported ones, and the names of all its top-level variables, also imports. The module
- * parses the source with lively.ast or, for syntax such as JSX or class static blocks, with the parser of its
- * transpiler (see parseForDebugging); the declarations of the two sources read last are kept for each recorder.
+ * function declarations, also exported ones, the names of all its top-level variables, also imports, and the source
+ * ranges of its outermost nodes with variables of their own (see outermostLocalScopes), null for a source that does
+ * not parse. The module parses the source with lively.ast or, for syntax such as JSX or class static blocks, with the
+ * parser of its transpiler (see parseForDebugging); the declarations of the two sources read last are kept for each
+ * recorder.
  */
 function moduleDeclarations(recorder, source) {
-    if (typeof source !== 'string') return {functionIds: [], names: new Set()};
+    if (typeof source !== 'string') return {functionIds: [], names: new Set(), localScopes: null};
     let sources = declarationsOfRecorders.get(recorder);
     if (!sources) declarationsOfRecorders.set(recorder, sources = new Map());
     let declarations = sources.get(source);
@@ -650,7 +690,8 @@ function moduleDeclarations(recorder, source) {
         const statements = ((program?.program || program)?.body || []).map(node => node.type.startsWith('Export') ? node.declaration : node).filter(Boolean);
         const ids = statements.flatMap(node => node.type === 'ImportDeclaration' ? node.specifiers.map(specifier => specifier.local)
             : node.type === 'VariableDeclaration' ? query.helpers.declIds(node.declarations.map(declarator => declarator.id)) : node.id ? [node.id] : []);
-        declarations = {functionIds: statements.flatMap(node => node.type === 'FunctionDeclaration' && node.id ? [node.id] : []), names: new Set(ids.map(id => id.name))};
+        declarations = {functionIds: statements.flatMap(node => node.type === 'FunctionDeclaration' && node.id ? [node.id] : []), names: new Set(ids.map(id => id.name)),
+            localScopes: program ? outermostLocalScopes(program) : null};
         sources.set(source, declarations);
         if (sources.size > 2) sources.delete(sources.keys().next().value);
     }
