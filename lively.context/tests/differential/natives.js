@@ -25,6 +25,21 @@ class Price {
 }
 const literal = { toString (log) { log.push('literal'); debugger; return 'L'; } };
 const primitive = { [Symbol.toPrimitive] (hint) { debugger; return hint === 'number' ? 7 : 'P' + hint; } };
+// Conversion methods with names of their own: functions assigned to a prototype or an object, as lively.graphics' Color
+// and the views of components have them, defined with Object.defineProperty or under Symbol.toPrimitive, and methods
+// with computed keys of a module-level object literal; and an object method that calls a stopping function.
+function Point (log, x, y) { this.log = log; this.x = x; this.y = y; }
+Point.prototype.toString = function () { this.log.push('point ' + this.x); debugger; return `(${this.x},${this.y})`; };
+Point.prototype.valueOf = function () { this.log.push('value ' + this.x); debugger; return this.x + this.y; };
+function Money (log, amount) { this.log = log; this.amount = amount; }
+Object.defineProperty(Money.prototype, 'valueOf', { value: function () { this.log.push('money'); debugger; return this.amount; }, configurable: true, writable: true });
+function Span (log, size) { this.log = log; this.size = size; }
+Span.prototype[Symbol.toPrimitive] = function (hint) { this.log.push('span ' + hint); debugger; return hint === 'number' ? this.size : this.size + 'px'; };
+const view = { name: 'card' };
+view.toString = () => '<' + stopper(view.name) + '>';
+const conversionKey = 'valueOf';
+const keyed = { [conversionKey] () { debugger; return 4; }, ['to' + 'String'] () { debugger; return 'K'; } };
+const caption = { toString () { return '[' + stopper('caption') + ']'; } };
 
 export const scenarios = {
   // Array methods with debug replacements
@@ -80,6 +95,23 @@ export const scenarios = {
   literalToString: log => literal.toString(log),
   directToPrimitive: log => [primitive[Symbol.toPrimitive]('number') + 1, primitive[Symbol.toPrimitive]('string')],
   moduleConversions: log => { const t = new Tag(log, 'e'); return [`${t}`, String(t), t + 1, `${new Price(log, 2)}`]; },
+  assignedConversions: log => { const p = new Point(log, 3, 4), index = {}; index[p] = 1; return [`at ${p}`, 'p=' + p, p > 2, Object.keys(index), String(p)]; },
+  definedConversions: log => { const m = new Money(log, 3), s = new Span(log, 2); return [m * 2, m + 1, `${s}`, +s, s + '']; },
+  computedConversions: log => [`${primitive}`, +primitive, primitive + '', keyed * 2, `${keyed}`],
+  conversionsCallingStops: log => [`view ${view}`, 'v:' + view, `${caption}`],
+  assignedClosureConversions: log => {
+    const v = { n: 1 }, w = { n: 2 };
+    v.toString = () => { log.push('arrow ' + v.n); debugger; return 'v' + v.n; };
+    w.valueOf = function () { log.push('function ' + this.n); debugger; return this.n; };
+    return [`got ${v}`, w + 1, 'x' + w];
+  },
+  closureConversionsAfterStop: log => {
+    const v = { n: 3 };
+    debugger;
+    v.toString = () => { log.push('arrow ' + v.n); debugger; return 'v' + v.n; };
+    v.valueOf = function () { log.push('function ' + this.n); debugger; return this.n; };
+    return [`got ${v}`, v + 1];
+  },
   // generators consumed by native code
   generatorArrayFrom: log => { function * g () { yield 1; debugger; yield 2; } return Array.from(g()); },
   generatorInForOfOfNativeFunction: log => {

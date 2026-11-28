@@ -1,6 +1,6 @@
 import { obj, arr } from "lively.lang";
 import { walk, custom, escodegen, parse, query, withMozillaAstDo } from "lively.ast";
-import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, propertyCopy, continueCopy, evaluateInGlobalScope, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, isImplicitConversion, callOf, isAsyncFunction, isInstrumented, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation, callersCatch, runningCallers, withCallingFrame, passExceptionsOn } from "./exception.js";
+import { templateObject, isControlSignal, __debuggerSignal, UnwindException, __getClosure, __declareLexicalBindings, __initializeBinding, __cloneLexicalScope, __awaitValue, __forOf, __forIn, __forInNext, propertyCopy, continueCopy, evaluateInGlobalScope, __closeIteratorsAfterCatch, bindingCells, restoreBindingCells, capturedBindingMappings, freeVariableNames, runtimeFunctionAst, removeRuntimeClosureAnnotations, originalFunctions, markInstrumented, markBoundFunction, forwardedCall, isConstructor, enterCall, leaveCall, isDirectCall, callOf, continueCall, isAsyncFunction, isInstrumented, nativeCaller, withNativeCaller, withNativeIteration, nativeFrameClosure, currentComputation, isSuspendedComputation, callersCatch, runningCallers, withCallingFrame, passExceptionsOn } from "./exception.js";
 import { getGlobal } from "lively.vm/lib/util.js";
 import { Continuation, debugSupportEnabled, addRecorderBindings, defineRecorderBindings, callAtNativeBoundary, settleAtNativeBoundary, recordModuleFunction, bundledModuleFunction, unboundNames, recorderModule, interpretedArrayMethod } from './stackReification.js';
 
@@ -135,9 +135,15 @@ function isArgumentList(args) { return Array.isArray(args) || Object.prototype.t
  * lively.context runs without the directives of its source, as in a bundle.
  */
 const strictForwarder = globalThis.Function('call', "'use strict'; return function () { return call(this, Array.from(arguments), new.target); };");
+/** A function like that of strictForwarder that, as an arrow function, has no prototype and cannot be constructed: a method. */
+const strictArrowForwarder = globalThis.Function('call', "'use strict'; return ({ arrow () { return call(this, Array.from(arguments)); } }).arrow;");
 
 export function RestoredFunction() {
-  const fn = markInstrumented(strictForwarder((receiver, args) => Reflect.apply(fn.interpretedFunction.asFunction(), receiver, args)));
+  // A call of the restored closure continues as the call of the function of its interpreted function (see continueCall).
+  const fn = markInstrumented(strictForwarder((receiver, args) => {
+    const target = fn.interpretedFunction.asFunction(), {direct, conversion} = callOf(fn, receiver, args);
+    return continueCall(target, {direct, passOn: !!nativeCaller() || direct, conversion}, () => Reflect.apply(target, receiver, args));
+  }));
   Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
     return savesClosure(this.interpretedFunction) ? serializeManagedFunction(this, this.interpretedFunction, pool, snapshots, path) : undefined;
   }});
@@ -2187,9 +2193,10 @@ export class Function {
       return this._cachedFunction;
 
     var self = this;
-    // An interpreted arrow, as an arrow, has no prototype and cannot be constructed. The receivers of the others reach
-    // the frame as they are (see strictForwarder).
-    const forward = this.node.type === 'ArrowFunctionExpression' ? (...args) => self.callFromOutside(undefined, args)
+    // An interpreted arrow, as an arrow, has no prototype and cannot be constructed; its receiver only tells whether the
+    // call converts the receiver to a primitive (see callOf). The receivers of the others reach the frame as they are
+    // (see strictForwarder).
+    const forward = this.node.type === 'ArrowFunctionExpression' ? strictArrowForwarder((receiver, args) => self.callFromOutside(receiver, args))
       : strictForwarder((receiver, args, newTarget) => self.callFromOutside(receiver, args, newTarget));
     var fn = obj.extend(forward, {
       isInterpretableFunction: true,
@@ -2252,7 +2259,7 @@ export class Function {
    */
   callFromOutside(thisObj, argValues, newTarget) {
     if (this.lexicalScope?.debugModule()) return this.apply(thisObj, argValues, undefined, newTarget);
-    const {direct, conversion} = callOf(this._cachedFunction);
+    const {direct, conversion} = callOf(this._cachedFunction, newTarget === undefined ? thisObj : undefined, argValues);
     return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), isAsyncFunction(this.node), conversion, direct);
   }
 

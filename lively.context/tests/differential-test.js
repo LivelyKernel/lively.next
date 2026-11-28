@@ -1,7 +1,7 @@
 /* global System, process, describe, before, it */
 import { expect } from 'mocha-es6';
-import { plan, load, unload, runSuite, matches, installDebugger, uninstallDebugger } from './differential/harness.js';
-import { known } from './differential/known.js';
+import { plan, load, unload, runSuite, matches, sameResult, installDebugger, uninstallDebugger } from './differential/harness.js';
+import { known, runsPast } from './differential/known.js';
 
 // Each scenario of the fixtures in tests/differential/ runs natively and debugged, once per debugger action; the
 // outcomes must be the same unless differential/known.js lists the case. A child process runs the cases, so that a
@@ -109,9 +109,10 @@ const debuggedSummary = ({ result, stops, windows, thenable, warnings }) => clip
       const problems = [];
       for (const report of Object.values(results)) {
         if (!report.key.startsWith(suite + '/') || !report.key.endsWith(' ' + action)) continue;
-        // A case that makes no progress fails also where known.js lists it.
+        // A case that makes no progress fails also where known.js lists it, and so does a case that runs past its stops
+        // (see runsPast) with another result or other effects than the native run.
         const same = !report.hung && matches(action, report), reason = reasonFor(report.key);
-        if (report.hung || !same && !reason) {
+        if (report.hung || !same && !reason || runsPast.includes(reason) && !sameResult(action, report)) {
           problems.push(report.hung ? `${report.key} makes no progress for ${HANG / 1000} s`
             : `${report.key}\n  native   ${nativeSummary(report.native)}\n  debugged ${debuggedSummary(report.debugged)}`);
         }

@@ -385,6 +385,17 @@ function thrown (native) {
 }
 
 /**
+ * Whether the debugged outcome has the result and the effect log of the native one; with `retryClose`, a scenario that
+ * throws natively also has them when its debugger closes at the exception stop with the effects of the native run and
+ * the call gives undefined.
+ */
+export function sameResult (action, { native, debugged }) {
+  const exception = action === 'retryClose' && thrown(native);
+  return native.result === debugged.result ||
+    !!exception && debugged.result === '"<undefined>" ' + exception.log + ' (closed at the exception stop ' + exception.error + ')';
+}
+
+/**
  * Whether the debugged outcome matches the native one: the same result and log, one window for the stops of the
  * scenario (none without stops or with `openFails`), without stops a thenable exactly where the native call returns
  * one, and for Proceed, also after a restore, a stop at every debugger statement reached. A call that stops gives its
@@ -393,11 +404,7 @@ function thrown (native) {
  * the effects of the native run, the finally blocks included, and the call gives undefined.
  */
 export function matches (action, { native, debugged }) {
-  if (action === 'retryClose') {
-    const exception = thrown(native);
-    return debugged.windows === 1 && (native.result === debugged.result ||
-      !!exception && debugged.result === '"<undefined>" ' + exception.log + ' (closed at the exception stop ' + exception.error + ')');
-  }
+  if (action === 'retryClose') return debugged.windows === 1 && sameResult(action, { native, debugged });
   if (native.result !== debugged.result || debugged.windows !== (['noStop', 'save', 'openFails'].includes(action) || !native.hits ? 0 : 1)) return false;
   if (['noStop', 'save'].includes(action) && native.thenable !== debugged.thenable) return false;
   return !['proceed', 'roundtrip', 'rtTwice', 'roundtripSave'].includes(action) || native.hits === debugged.stops;

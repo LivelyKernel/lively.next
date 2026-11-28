@@ -121,14 +121,17 @@ export function installModuleDebugger (System, { open } = {}) {
         : runNatively(receiver, args, newTarget);
       const call = (receiver, args, newTarget) => {
         if (preparing || !module.debuggingEnabled) return runWithoutDebugger(receiver, args, newTarget, isAsync(func));
-        // A conversion and a call by native iteration or parameter initialization cannot wait for the debugger.
-        const {direct, conversion, continued} = callOf(proxy);
-        if (conversion || nativeCallerCannotWait()) return runWithoutDebugger(receiver, args, newTarget, false);
+        // A call by native iteration or parameter initialization and a conversion cannot wait for the debugger: a function
+        // that instrumented code created runs a conversion past its stops here, the compiled function of another one as
+        // the call that it continues (see callOf).
+        const {direct, conversion, continued} = callOf(proxy, receiver, args);
+        if (conversion && (func.livelyDebuggingEnabled || func.isInterpretableFunction) || nativeCallerCannotWait())
+          return runWithoutDebugger(receiver, args, newTarget, false);
         // The exceptions of a computation that the call starts reach a caller in debugged code as they are: a native
         // caller that debugged code called, such as a natively running function or a built-in, and debugged code that
         // calls the function directly, as an async function (see deliver). The call of the compiled function of another
         // module function continues that call (see continueCall).
-        const classified = continued || {direct, passOn: !!nativeCaller() || direct}, {passOn} = classified;
+        const classified = {...continued || {direct, passOn: !!nativeCaller() || direct}, conversion}, {passOn} = classified;
         const compiled = prepare();
         if (native) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => continueCall(compiled, classified, () => {

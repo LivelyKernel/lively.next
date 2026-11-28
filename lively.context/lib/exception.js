@@ -815,25 +815,44 @@ const nativeBoundaries = {
     return Reflect.get(target, key, receiver);
   },
   apply(target, receiver, args) {
-    const {direct, conversion} = callOf(target[boundaryProxy]);
+    const {direct, conversion} = callOf(target[boundaryProxy], receiver, args);
     return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), isAsyncFunction(target._cachedAst), conversion, direct);
   },
   construct(target, args, newTarget) { return callAtNativeBoundary(() => Reflect.construct(target, args, newTarget)); }
 };
 
-const conversionMethods = ['valueOf', 'toString', '[Symbol.toPrimitive]'];
+const conversionMethods = ['valueOf', 'toString', '[Symbol.toPrimitive]'], conversionHints = ['string', 'number', 'default'];
+const ordinaryConversionKeys = ['valueOf', 'toString'], exoticConversionKeys = [Symbol.toPrimitive], noKeys = [];
 /**
- * Whether a call of the instrumented `func` converts an object to a primitive value for a JavaScript
- * operation, such as `+` or a template literal: `func` is a valueOf, toString or Symbol.toPrimitive method
- * that instrumented code does not call directly. Such a call cannot wait for the debugger.
+ * Whether a call of the instrumented `func` with `receiver` and `args`, which instrumented code does not make directly,
+ * converts `receiver` to a primitive value, as JavaScript does for an operator, a template literal or a property key:
+ * `func` is named valueOf, toString or [Symbol.toPrimitive], or the conversion method of `receiver` that the call
+ * matches, valueOf or toString without arguments or Symbol.toPrimitive with a hint, whichever name it has, such as a
+ * function assigned to a prototype or a method with a computed key. The method is the value of the first data property
+ * with its key along the prototype chain of `receiver`; finding it reads property descriptors and runs no getter.
+ * Such a call cannot wait for the debugger.
  */
-export function isImplicitConversion(func) { return callOf(func).conversion; }
+export function isImplicitConversion(func, receiver, args) {
+  if (conversionMethods.includes(func.name)) return true;
+  if (receiver === null || typeof receiver !== 'object' && typeof receiver !== 'function') return false;
+  // A loop rather than the Array methods, which debug support replaces with interpreted ones.
+  const keys = args.length === 0 ? ordinaryConversionKeys : args.length === 1 && conversionHints.includes(args[0]) ? exoticConversionKeys : noKeys;
+  try {
+    for (let i = 0; i < keys.length; i++) {
+      let holder = receiver, descriptor;
+      while (holder && !(descriptor = Object.getOwnPropertyDescriptor(holder, keys[i]))) holder = Object.getPrototypeOf(holder);
+      if (descriptor && descriptor.value === func) return true;
+    }
+  } catch (error) { /* A proxy whose trap throws holds no conversion method. */ }
+  return false;
+}
 
 /**
  * Run `body`, which calls or constructs `func`, the compiled function that the module debugger invokes for a call of a
- * module function, such as the rewritten function that a module wraps as well or the boundary of its native callers:
- * the call of `func` continues that `call`, `{direct, passOn}`, which instrumented code makes directly or not and whose
- * exceptions reach its caller as they are or not (see callOf).
+ * module function, such as the rewritten function that a module wraps as well or the boundary of its native callers,
+ * or the function of the interpreted function of a restored closure (see RestoredFunction in interpreter.js): the call
+ * of `func` continues that `call`, `{direct, passOn, conversion}`, which instrumented code makes directly or not, whose
+ * exceptions reach its caller as they are or not, and which is an implicit conversion or not (see callOf).
  */
 export function continueCall(func, call, body) {
   debuggerState.continuedCall = {func, call};
@@ -841,17 +860,20 @@ export function continueCall(func, call, body) {
 }
 
 /**
- * How instrumented code calls the instrumented `func`: whether it calls it directly (consuming the direct call), the
- * call of a module function that the call of `func` continues (see continueCall), and whether the call is an implicit
- * conversion. A continued call is a conversion only where the call that it continues is not direct: the compiled
- * function of a class method has the name of the method, while the module function that the class holds has a name of
- * its own. Every call that this classifies consumes the continued call.
+ * How instrumented code calls the instrumented `func` with `receiver` and `args`: whether it calls it directly
+ * (consuming the direct call), the call that the call of `func` continues (see continueCall), and whether the call is
+ * an implicit conversion (see isImplicitConversion). A continued call is a conversion where the call that it continues
+ * is one, or where that call is not direct and `func` has the name of a conversion method: the compiled function of a
+ * class method has the name of the method, while the module function that the class holds has a name of its own.
+ * Every call that this classifies consumes the continued call.
  */
-export function callOf(func) {
+export function callOf(func, receiver, args = []) {
   const continued = debuggerState.continuedCall?.func === func ? debuggerState.continuedCall.call : null;
   debuggerState.continuedCall = null;
   const direct = isDirectCall(func);
-  return {direct, continued, conversion: !direct && !continued?.direct && conversionMethods.includes(func.name)};
+  const conversion = !direct && (continued ? !continued.direct && (continued.conversion || conversionMethods.includes(func.name))
+    : isImplicitConversion(func, receiver, args));
+  return {direct, continued, conversion};
 }
 
 /**

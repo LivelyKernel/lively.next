@@ -1,10 +1,13 @@
 // Cases whose debugged outcome differs from the native one, keyed '<suites>/<scenarios> <actions>': comma-separated
 // suite and scenario names, where `*` in a suite name matches any text; actions are action names, `stops` (every action
 // that drives a debugger window at a stop) or `*`. Each reason names the README section that describes the difference,
-// or describes it itself. A listed case that matches native fails the test, so that its entry is removed.
+// or describes it itself. A listed case that matches native fails the test, so that its entry is removed, and so does a
+// case listed for a reason of `runsPast` whose result or effects differ from the native ones.
 const readme = (section, text) => `README ${section}: ${text}`;
 const NATIVE_ITERATION = readme('Limits / Stops that cannot wait', 'a generator that the debugger interprets runs past its stops when a spread, Array.from, a destructuring or a natively running for…of requests its values');
 const CANNOT_WAIT = readme('Limits / Stops that cannot wait', 'conversions to primitives and parameter default values cannot wait for the debugger; what they call runs past its stops');
+/** The reasons of cases that run past stops that the native run reaches, with the native result and effects. */
+export const runsPast = [NATIVE_ITERATION, CANNOT_WAIT];
 const NATIVE_CALLER = readme('Native callers', 'a callback of a built-in without debug replacement or of uninstrumented code opens a debugger of its own, and the caller continues with a promise');
 const ASYNC = readme('Native callers', 'an async function owns its suspension: its stops open a debugger of their own, and its caller continues');
 const REFLECT_CONSTRUCT = readme('Native callers', 'with Reflect.construct, a stop in the constructor gives the promise of the instance');
@@ -103,7 +106,8 @@ export const known = {
   'classes*/classExpression roundtrip': CLASS_EXPRESSION,
   'classes*/classesPerCall roundtrip': NO_MODULE_REFERENCE,
   'classes,classes@interpreted,natives,natives@interpreted/timerCallback roundtrip': UNHELD_FUNCTIONS,
-  'natives*/implicitConversions,moduleConversions stops': CANNOT_WAIT,
+  'natives*/implicitConversions,moduleConversions,assignedConversions,definedConversions,computedConversions,conversionsCallingStops,assignedClosureConversions stops': CANNOT_WAIT,
+  'natives*/closureConversionsAfterStop proceed roundtrip': CANNOT_WAIT,
   'natives*/generatorArrayFrom stops': NATIVE_ITERATION,
   'natives,natives@toggledDebug/generatorInForOfOfNativeFunction stops': NATIVE_ITERATION,
   'natives*/stopBeforeFirstAwait stops': ASYNC,

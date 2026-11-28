@@ -414,6 +414,34 @@ describe('intercepted module semantics', function () {
     } finally { await moduleEnv(labelsId).unload(); await resource(labelsId).remove(); }
   });
 
+  it('stops an exception of a conversion method that a module assigns at the expression that converts, and Retry converts again', async () => {
+    const pointsId = 'local://intercepted-retry/points.js';
+    await resource(pointsId).write('export const state = { broken: true };\n' +
+      'export function Point (x) { this.x = x; }\n' +
+      'Point.prototype.toString = function () { if (state.broken) throw new Error("broken point"); return "pt" + this.x; };\n' +
+      'export const view = { name: "card" };\n' +
+      'view.toString = () => { if (state.broken) throw new Error("broken view"); return "<" + view.name + ">"; };\n' +
+      'export function show (value) { const label = "p="; return label + value; }\n' +
+      'export function pause (stop) { if (stop) debugger; }\n');
+    try {
+      // The debugger statement compiles the module for debugging, which also records the functions that its top level
+      // assigns; the toggle makes exceptions stop.
+      const points = await System.import(pointsId), results = {};
+      await moduleEnv(pointsId).setDebuggingEnabled(true);
+      // The conversion method throws until the debugger workspace repairs the state at the exception stop.
+      for (const [name, value] of [['point', new points.Point(1)], ['view', points.view]]) {
+        points.state.broken = true;
+        const pending = points.show(value), {continuation, callbacks} = await nextStop();
+        results[name] = [continuation.frames().map(frame => frame.func.name()), continuation.exception.message];
+        points.state.broken = false;
+        const result = await continuation.resume();
+        callbacks.onComplete(result);
+        results[name].push(result?.isContinuation ? 'stops again' : await pending);
+      }
+      expect(results).deep.equals({point: [['show'], 'broken point', 'p=pt1'], view: [['show'], 'broken view', 'p=<card>']});
+    } finally { await moduleEnv(pointsId).unload(); await resource(pointsId).remove(); }
+  });
+
   it('stops at a destructuring or a spread of a value that cannot take it and evaluates it again at Retry', async () => {
     const shapesId = 'local://intercepted-retry/shapes.js';
     await resource(shapesId).write('export class Shape {\n  constructor (log) { this.log = log; }\n' +

@@ -290,13 +290,14 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   handler (`Step Over: the computation threw …`), also where the caller catches it, rejects the
   promise of its result with it and closes; a restored debugger, which has no caller, logs it too.
 - **Stops that cannot wait.** What these native callers call runs past its stops, natively or with a
-  one-time warning: conversions to primitives for operators and template literals (`valueOf`,
-  `toString` and `Symbol.toPrimitive` that debugged code does not call directly), parameter default
-  values and computed parameter keys, and the iteration of a spread or an array pattern (also
-  nested, in a catch parameter or an assignment), with the iterator methods and what the body of a
-  native generator calls. So does a synchronous generator that the debugger interprets, up to its
-  next `yield`, for other requests of its values than debugged `next()` calls and interpreted
-  `for…of` loops: a spread, `Array.from`, a destructuring or a natively running `for…of` loop.
+  one-time warning: conversions to primitives for operators, template literals and property keys
+  (the `valueOf`, `toString` and `Symbol.toPrimitive` methods that debugged code does not call
+  directly, also assigned functions and methods with computed keys), parameter default values and
+  computed parameter keys, and the iteration of a spread or an array pattern (also nested, in a
+  catch parameter or an assignment), with the iterator methods and what the body of a native
+  generator calls. So does a synchronous generator that the debugger interprets, up to its next
+  `yield`, for other requests of its values than debugged `next()` calls and interpreted `for…of`
+  loops: a spread, `Array.from`, a destructuring or a natively running `for…of` loop.
 
 ## Appendix: edge cases
 
@@ -330,9 +331,7 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   the reader either, also in the desktop app: the request of a natively iterated generator that the
   debugger interprets fails with `Missing closure bindings: …` and ends it, a parameter default of
   an interpreted function throws a TypeError, and a conversion of rewritten code fails (`${obj}`
-  with an interpreted `toString` throws `Cannot convert object to primitive value`). A stop in the
-  `[Symbol.toPrimitive]` method of a module-level object literal opens a debugger, after which a
-  template literal, a concatenation or `String()` of the object gives `undefined` or throws.
+  with an interpreted `toString` throws `Cannot convert object to primitive value`).
 - **Closures without cells.** A function literal that uses a declaration of a `switch` case, the
   name of a class expression, or a variable of the loop head or parameter list it is in gets no
   cells: its closures that native code creates run natively without stopping and are not saved, and
@@ -342,7 +341,8 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   properties (enumerable `isInterpretableFunction` and `ast`, non-enumerable `_cachedAst`, …), and a
   parameter named like the frame state of its rewritten function (`__0`, `__1`, …) holds that state.
   Proxy `get` and `set` traps do not run for accessors of debugged code, and property reads and
-  assignments of interpreted frames also run `getOwnPropertyDescriptor` and `getPrototypeOf` traps.
+  assignments of interpreted frames also run `getOwnPropertyDescriptor` and `getPrototypeOf` traps,
+  as do calls of debugged functions on a proxy that native code or an operator makes.
   Error stacks can start at lively.context helpers (`__lvCall`, `__lvMethod`, …) and name `eval at
   evaluateInGlobalScope` for rewritten frames, and the stack of an error that the top-level code of
   any module throws holds frames of lively.modules (`evaluateOwnSource`). Destructuring errors can
