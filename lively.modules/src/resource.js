@@ -61,7 +61,7 @@ export async function fetchResource (proceed, load) {
     const stored = await cache.fetchStoredModuleSource(load.name);
     let normalizedName = load.name.replace(System.baseURL, '/');
     if (normalizedName.startsWith('esm://')) { normalizedName = '/esm_cache/' + ESMResource.normalize(normalizedName).join('/'); }
-    if (stored && isCachedTranslationCurrent(System, load.name, stored.hash, jsFileHashMap?.[normalizedName])) {
+    if (stored && isCachedTranslationCurrent(System, load.name, stored, jsFileHashMap?.[normalizedName])) {
       load.metadata.instrument = false; // skip instrumentation
       if (stored.sourceMap) load.metadata.sourceMap = JSON.parse(stored.sourceMap);
       return stored.source;

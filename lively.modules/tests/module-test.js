@@ -9,6 +9,7 @@ import { removeSystem, loadedModules, whenLoaded } from '../src/system.js';
 import { registerPackage, importPackage } from '../src/packages/package.js';
 import { createFiles, resource } from 'lively.resources';
 import { fetchResource } from '../src/resource.js';
+import { translationCacheKey } from '../src/instrumentation.js';
 
 let dir = 'local://lively.modules-module-test/';
 let testDir = dir + 'test-project/';
@@ -16,14 +17,15 @@ let module1 = `${testDir}file1.js`;
 let S;
 
 describe('module source hashes', () => {
-  function fixture (baseURL, hash) {
+  /** A browser loader whose cache holds `translation` under the key `key` and whose server hashes the source as `hash`. */
+  function fixture (baseURL, hash, translation = 'cached source', key = String(hash)) {
     const id = baseURL + 'entry.js';
     const hashes = { '/entry.js': hash };
     let reads = 0;
     const system = {
       baseURL, METADATA: { [id]: {} }, global: { indexedDB: {} }, useModuleTranslationCache: true,
       get: () => ({ browser: true, node: false }),
-      _livelyModulesTranslationCache: { fetchStoredModuleSource: async () => ({ source: 'cached source', hash: String(hash) }) },
+      _livelyModulesTranslationCache: { fetchStoredModuleSource: async () => ({ source: translation, hash: key }) },
       resource: url => url === id
         ? { isResource: true, ext: () => 'js', read: async () => 'fresh source' }
         : { join: () => ({ exists: async () => true, readJson: async () => { reads++; return hashes; } }) }
@@ -49,6 +51,30 @@ describe('module source hashes', () => {
     expect(await second.fetch()).equals('cached source');
     expect(first.reads()).equals(1);
     expect(second.reads()).equals(1);
+  });
+
+  // A loader that does not mark sources mentioning debugger in its keys stores every translation under the plain
+  // source hash, also the ordinary translation of a module with a debugger statement.
+  it('serves a translation under the plain source hash that has a debugger statement only while stops are not intercepted', async () => {
+    const translation = 'function stop() { debugger; }', f = fixture('http://plain-key.test/', -22, translation);
+    f.system._livelyModulesSourceHashes = f.hashes;
+    expect(await f.fetch()).equals(translation);
+    f.system.debuggerInterception = true;
+    expect(await f.fetch()).equals('fresh source');
+  });
+
+  // A loader that reuses a translation whose key, read as a number, is the source hash finds no number in the keys
+  // of translations with other compile options, such as translations for debugging.
+  it('keys translations with other than the default options so that they do not read as the source hash', async () => {
+    expect(translationCacheKey(-22, {})).equals('-22');
+    const keys = [{ mentionsDebugger: true }, { mentionsDebugger: true, debuggingEnabled: true }, { debuggingEnabled: true },
+      { debuggingEnabled: true, retainRuntimeClosures: true }, { embedOriginalCode: false }].map(options => translationCacheKey(-22, options));
+    expect(keys.filter(key => !Number.isNaN(Number.parseInt(key)))).deep.equals([]);
+    // This loader serves such a translation under its own key.
+    const f = fixture('http://debug-key.test/', -22, 'debug translation', keys[1]);
+    Object.assign(f.system, { _livelyModulesSourceHashes: f.hashes, debuggerInterception: true });
+    f.system.get = name => name === '@lively-env' ? { loadedModules: { [f.system.baseURL + 'entry.js']: { _debuggingEnabled: true } } } : { browser: true, node: false };
+    expect(await f.fetch()).equals('debug translation');
   });
 });
 
@@ -106,6 +132,29 @@ describe('module loading', () => {
       expect(await fetchAfterChange('export function stop() { debugger; }')).equals('stored translation');
       S.debuggerInterception = true;
       expect(await fetch()).equals('export var changed = true;');
+    });
+
+    it('stores the translation of a module compiled for debugging under a key that does not read as the hash of its source', async () => {
+      S.debuggerInterception = true;
+      await resource(module1).write('export function stop() { debugger; }');
+      await S.import(module1);
+      expect([module(S, module1).debuggingEnabled, Number.isNaN(Number.parseInt(stored[module1].hash))]).deep.equals([true, true]);
+    });
+
+    // The cache holds the translation without debugging under the plain source hash, as loaders store it that do not
+    // mark sources mentioning debugger.
+    it('compiles a module with a debugger statement for debugging when the cache holds its translation under the plain source hash', async () => {
+      const source = 'export function stop() { debugger; }', hash = string.hashCode(source);
+      await resource(module1).write(source);
+      S._livelyModulesSourceHashes = { [module1.replace(S.baseURL, '/')]: hash };
+      await S.import(module1);
+      const { source: translation } = stored[module1];
+      S._livelyModulesTranslationCache.deleteCachedData = async () => {};
+      await module(S, module1).unload();
+      stored[module1] = { hash: String(hash), source: translation, timestamp: Date.now() };
+      S.debuggerInterception = true;
+      await S.import(module1);
+      expect(module(S, module1).debuggingEnabled).equals(true);
     });
   });
 

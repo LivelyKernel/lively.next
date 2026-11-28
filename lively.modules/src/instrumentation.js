@@ -230,34 +230,40 @@ function interceptsDebuggerStatements (System, id) {
 }
 
 /**
- * The key of a module translation in the translation cache: the hash of the module source,
- * followed by the compile options that differ from the defaults. The key of a translation with
- * the default options is the source hash the server lists in `__JS_FILE_HASHES__`. Sources that
- * mention `debugger` are marked, since `System.debuggerInterception` decides whether they are
- * compiled for debugging.
+ * The key of a module translation in the translation cache: the compile options that differ from
+ * the defaults, followed by the hash of the module source. The key of a translation with the
+ * default options is the source hash the server lists in `__JS_FILE_HASHES__`; the key of any
+ * other translation starts with an option, so that loaders that compare the number a key starts
+ * with to that hash find only translations with the default options current. Sources that mention
+ * `debugger` are marked, since `System.debuggerInterception` decides whether they are compiled for
+ * debugging.
  */
-function translationCacheKey (sourceHash, { mentionsDebugger, debuggingEnabled, retainRuntimeClosures, embedOriginalCode }) {
-  return [String(sourceHash), mentionsDebugger && 'debugger', debuggingEnabled && 'debugging',
-    retainRuntimeClosures && 'closures', embedOriginalCode !== undefined && 'embed-' + embedOriginalCode]
+export function translationCacheKey (sourceHash, { mentionsDebugger, debuggingEnabled, retainRuntimeClosures, embedOriginalCode }) {
+  return [mentionsDebugger && 'debugger', debuggingEnabled && 'debugging', retainRuntimeClosures && 'closures',
+    embedOriginalCode !== undefined && 'embed-' + embedOriginalCode, String(sourceHash)]
     .filter(Boolean).join(':');
 }
 
 /**
- * Whether the translation stored under `key` compiles the source of module `id` that the server
- * hashes as `sourceHash` with the module's current options. Before the source is read it is
- * unknown whether a source that mentions `debugger` has a debugger statement, so the translation
- * of such a module is current only where debugger statements are not intercepted or debugging is
- * set explicitly.
+ * Whether the translation `stored` (`{hash, source}` of the translation cache) compiles the source
+ * of module `id` that the server hashes as `sourceHash` with the module's current options. Before
+ * the source is read it is unknown whether a source that mentions `debugger` has a debugger
+ * statement, so the translation of such a module is current only where debugger statements are not
+ * intercepted or debugging is set explicitly. Loaders that do not mark these sources store every
+ * translation under the plain source hash: a translation without the mark whose code mentions
+ * `debugger`, as the code of a debugger statement does, counts as the translation of such a source.
  */
-export function isCachedTranslationCurrent (System, id, key, sourceHash) {
+export function isCachedTranslationCurrent (System, id, stored, sourceHash) {
+  const key = stored?.hash;
   if (sourceHash === undefined || typeof key !== 'string') return false;
   const mod = System.get('@lively-env')?.loadedModules?.[id];
-  const mentionsDebugger = key.split(':').includes('debugger');
+  const marked = key.split(':').includes('debugger');
+  const mentionsDebugger = marked || /\bdebugger\b/.test(stored.source);
   const debuggingEnabled = mod?._debuggingEnabled ??
     (mentionsDebugger && interceptsDebuggerStatements(System, id) ? undefined : false);
   if (debuggingEnabled === undefined) return false;
   return key === translationCacheKey(sourceHash, {
-    mentionsDebugger, debuggingEnabled, retainRuntimeClosures: mod?.retainRuntimeClosures, embedOriginalCode: mod?._embedOriginalCode
+    mentionsDebugger: marked, debuggingEnabled, retainRuntimeClosures: mod?.retainRuntimeClosures, embedOriginalCode: mod?._embedOriginalCode
   });
 }
 
