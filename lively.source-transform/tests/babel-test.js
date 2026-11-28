@@ -999,3 +999,42 @@ return {
 });`);
   });
 });
+
+describe('component definitions', () => {
+  // A module that is no component module defines a component, evaluates one as a statement and defines one in a function.
+  const source = "const A = component({ name: 'a' });\ncomponent({ name: 'statement' });\n" +
+    "function make () { const Inner = component({ name: 'inner' }); return Inner; }";
+
+  /** Compiles `source` as module `panel.js` with `options` and runs it with a `component` that records its descriptors. */
+  function definitions (options = {}) {
+    const { code } = babel.transform(source, {
+      plugins: [[livelyPreTranspile, {
+        recordGlobals: true, varRecorderName: '_rec', topLevelVarRecorder: t.Identifier('_rec'), moduleName: 'panel.js',
+        dontTransform: ['component', 'System'], ...options
+      }]]
+    });
+    const _rec = {}, System = {}, descriptors = [];
+    const component = spec => ({ spec });
+    component.for = (generator, meta, system, recorder, name) => {
+      const descriptor = { spec: generator().spec, meta, system: system === System, recorded: recorder === _rec ? name : undefined };
+      descriptors.push(descriptor);
+      return descriptor;
+    };
+    new Function('_rec', 'component', 'System', code)(_rec, component, System);
+    return { A: _rec.A, inner: _rec.make(), descriptors };
+  }
+
+  it('wraps the definitions outside of functions of any module in component descriptors, as SWC does, in a compile that stands in for SWC\'s', () => {
+    const { A, inner, descriptors } = definitions({ topLevelComponentDescriptors: true });
+    const { module, export: exported, range } = A.meta;
+    expect([descriptors[0] === A, A.spec, module, exported, source.slice(range.start, range.end), A.system, A.recorded])
+      .deep.equals([true, { name: 'a' }, 'panel.js', 'A', "component({ name: 'a' })", true, 'A']);
+    expect(descriptors.slice(1)).deep.equals([{ spec: { name: 'statement' }, meta: { module: 'panel.js' }, system: false, recorded: undefined }]);
+    expect(inner, 'a definition in a function stays a component').deep.equals({ spec: { name: 'inner' } });
+  });
+
+  it('keeps the component definitions of a module that is no component module in other compiles', () => {
+    const { A, inner, descriptors } = definitions();
+    expect([A, inner, descriptors]).deep.equals([{ spec: { name: 'a' } }, { spec: { name: 'inner' } }, []]);
+  });
+});

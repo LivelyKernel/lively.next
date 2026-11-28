@@ -7,11 +7,26 @@ import { getSystem, removeSystem, registerPackage, removePackage } from 'lively.
 import { serialize, deserialize } from 'lively.serializer2';
 import module from 'lively.modules/src/module.js';
 import { initializeClass } from 'lively.classes/runtime.js';
+import { setNativeBoundaryRuntime } from 'lively.context/lib/stackReification.js';
 import { initWasm, isAvailable, swcTransform } from '../swc/browser-transform.js';
 import { setupSwcTranspiler, SwcBrowserTranspiler } from '../swc/transpiler-setup.js';
 import { setupBabelTranspiler } from '../babel/plugin.js';
 
 const moduleId = 'lively.source-transform/tests/wasm-test-input.js';
+
+/**
+ * Calls `test` with a new loader named `name` and removes the loader afterwards. A module debugger that the loader
+ * installs handles the stops at native callers of every loader (see installModuleDebugger) until the one from before
+ * is restored.
+ */
+async function withLoader (name, options, test) {
+  const boundary = setNativeBoundaryRuntime(undefined);
+  setNativeBoundaryRuntime(boundary);
+  try { return await test(getSystem(name, options)); } finally {
+    setNativeBoundaryRuntime(boundary);
+    removeSystem(name);
+  }
+}
 
 function wasmConfig (overrides = {}) {
   return {
@@ -186,13 +201,13 @@ describe('classes in modules compiled by SWC and by Babel', function () {
   let count = 0;
   /** Loads `source` with `engine` and answers what `check` answers for its exports and module. */
   async function withModule (engine, source, check) {
-    const name = 'class-engines-' + engine, S = getSystem(name, { baseURL: dir }), id = dir + `module${count++}.js`;
-    S.useModuleTranslationCache = false;
-    try {
+    const id = dir + `module${count++}.js`;
+    return withLoader('class-engines-' + engine, { baseURL: dir }, async S => {
+      S.useModuleTranslationCache = false;
       await engines[engine](S);
       await resource(id).write(source);
       return await check(await S.import(id), module(S, id));
-    } finally { removeSystem(name); }
+    });
   }
 
   before(async function () {
@@ -259,5 +274,59 @@ describe('component modules compiled by the loader', function () {
     expect([Example[Symbol.for('lively-module-meta')].moduleId, json.includes(dir), json.includes('{Example}:component-origin-test/example.cp.js:')])
       .deep.equals(['component-origin-test/example.cp.js', false, true]);
     expect(deserialize(JSON.parse(json)).Example).equals(Example);
+  });
+});
+
+describe('component definitions of modules that Babel compiles for the debugger', function () {
+  const dir = 'local://lively.source-transform-debugged-components/', id = dir + 'panel.js';
+  // The module defines a component, evaluates one as a statement and defines one in a function; it has a debugger
+  // statement and a closure over a local variable. Its `component` records the descriptors that the module defines.
+  const stub = 'export const descriptors = [];\nexport function component (spec) { return { spec }; }\n' +
+    'component.for = (generator, meta, system, recorder, name) => {\n' +
+    '  const descriptor = { spec: generator().spec, meta: { module: meta.module, export: meta.export }, recorded: recorder ? name : undefined };\n' +
+    '  descriptors.push(descriptor);\n  return descriptor;\n};\n';
+  const source = "import { component } from './stub.js';\nexport const A = component({ name: 'a' });\ncomponent({ name: 'statement' });\n" +
+    "export function make () { const Inner = component({ name: 'inner' }); return Inner; }\n" +
+    'export function counter () { let n = 0; return () => ++n; }\nexport function pause (x) { if (x) debugger; return x; }\n';
+  // Each loader compiles the module with its transpiler: the SWC loader without debugger interception compiles it with
+  // SWC, with interception or for retained closures with Babel.
+  const loaders = {
+    SWC: S => setupSwcTranspiler(S),
+    debugging: async S => { await setupSwcTranspiler(S); S.debuggerInterception = true; },
+    retained: async (S, mod) => { await setupSwcTranspiler(S); mod.retainRuntimeClosures = true; },
+    Babel: S => setupBabelTranspiler(S)
+  };
+  /** The descriptors and components that the module defines in `loader`, and how the loader compiled it. */
+  function definitions (loader) {
+    return withLoader('debugged-components-' + loader, { baseURL: dir }, async S => {
+      const mod = module(S, id);
+      S.useModuleTranslationCache = false;
+      await loaders[loader](S, mod);
+      const { A, make } = await S.import(id), { descriptors } = await S.import(dir + 'stub.js');
+      return { compiled: [mod.debuggingEnabled, mod.retainRuntimeClosures], A, inner: make(), descriptors };
+    });
+  }
+
+  before(async function () {
+    if (typeof WebAssembly === 'undefined' || typeof document === 'undefined') this.skip();
+    await initWasm(System.baseURL);
+    await resource(dir + 'stub.js').write(stub);
+    await resource(id).write(source);
+  });
+  after(() => resource(dir).remove());
+
+  it('defines the components that SWC defines, where the module stops at debugger statements or retains closures', async () => {
+    const swc = await definitions('SWC');
+    expect([swc.descriptors.map(({ spec, meta, recorded }) => [spec.name, meta.export, recorded]), swc.A === swc.descriptors[0], swc.inner])
+      .deep.equals([[['a', 'A', 'A'], ['statement', undefined, undefined]], true, { spec: { name: 'inner' } }]);
+    for (const [loader, compiled] of [['debugging', [true, false]], ['retained', [false, true]]]) {
+      const { A, inner, descriptors, ...result } = await definitions(loader);
+      expect([result.compiled, descriptors, A === descriptors[0], inner], loader).deep.equals([compiled, swc.descriptors, true, swc.inner]);
+    }
+  });
+
+  it('keeps the component definitions of a module that is no component module where Babel compiles it as the loader\'s transpiler', async () => {
+    const { A, descriptors } = await definitions('Babel');
+    expect([A, descriptors]).deep.equals([{ spec: { name: 'a' } }, []]);
   });
 });

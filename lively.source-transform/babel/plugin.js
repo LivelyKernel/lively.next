@@ -830,6 +830,27 @@ export function rewriteToCaptureTopLevelVariables (path, options) {
   return options;
 }
 
+/** `component.for(() => component(...args), {...meta}, ...rest)`, which defines a component descriptor. */
+function componentDescriptorFor (args, meta, rest = []) {
+  return t.CallExpression(t.MemberExpression(t.Identifier('component'), t.Identifier('for')), [
+    t.ArrowFunctionExpression([], t.CallExpression(t.Identifier('component'), args)),
+    t.ObjectExpression(Object.entries(meta).map(([key, value]) => t.ObjectProperty(t.Identifier(key), value))),
+    ...rest
+  ]);
+}
+
+/** The module meta of the component descriptor of variable `name`, defined by the source from `start` to `end`. */
+function componentMeta (moduleId, name, start, end) {
+  return {
+    module: t.StringLiteral(moduleId),
+    export: t.StringLiteral(name),
+    range: t.ObjectExpression([
+      t.ObjectProperty(t.Identifier('start'), t.NumericLiteral(start)),
+      t.ObjectProperty(t.Identifier('end'), t.NumericLiteral(end))
+    ])
+  };
+}
+
 export function ensureComponentDescriptors (path, moduleId, options) {
   // check first for top level decls
   const varDecls = getVarDecls(path.scope);
@@ -839,10 +860,7 @@ export function ensureComponentDescriptors (path, moduleId, options) {
     ExpressionStatement (sub) {
       if (sub.node.expression?.callee?.name === 'component') {
         sub.stop();
-        path.replaceWith(t.CallExpression(t.MemberExpression(t.Identifier('component'), t.Identifier('for')), [
-          t.ArrowFunctionExpression([], t.CallExpression(t.Identifier('component'), sub.node.expression.arguments)),
-          t.ObjectExpression([t.ObjectProperty(t.Identifier('module'), t.StringLiteral(moduleId))])
-        ]));
+        path.replaceWith(componentDescriptorFor(sub.node.expression.arguments, { module: t.StringLiteral(moduleId) }));
         earlyReturn = true;
       }
     }
@@ -858,20 +876,34 @@ export function ensureComponentDescriptors (path, moduleId, options) {
       if (node.init?.callee?.name !== 'component') return path.skip();
       const spec = node.init.arguments;
       path.replaceWith(
-        t.VariableDeclarator(t.Identifier(componentRef), t.CallExpression(t.MemberExpression(t.Identifier('component'), t.Identifier('for')), [
-          t.ArrowFunctionExpression([], t.CallExpression(t.Identifier('component'), spec)),
-          t.ObjectExpression([
-            t.ObjectProperty(t.Identifier('module'), t.StringLiteral(moduleId)),
-            t.ObjectProperty(t.Identifier('export'), t.StringLiteral(componentRef)),
-            t.ObjectProperty(t.Identifier('range'), t.ObjectExpression([
-              t.ObjectProperty(t.Identifier('start'), t.NumericLiteral(node.start)),
-              t.ObjectProperty(t.Identifier('end'), t.NumericLiteral(node.end))
-            ]))
-          ]),
+        t.VariableDeclarator(t.Identifier(componentRef), componentDescriptorFor(spec, componentMeta(moduleId, componentRef, node.start, node.end), [
           t.Identifier('System'),
           ...isCaptured ? [t.Identifier(options.varRecorderName), t.StringLiteral(componentRef)] : []
         ]))
       );
+    }
+  });
+}
+
+/**
+ * Wraps the component definitions outside of functions in component descriptors, as the SWC compile wraps them in
+ * every module: a `component(…)` statement, and a variable initialized with `component(…)`, whose descriptor receives
+ * the module recorder and the variable's name, with which the IDE updates the descriptor that the variable holds when
+ * the module defines it again.
+ */
+function wrapTopLevelComponentDefinitions (program, moduleId, options) {
+  const isComponentCall = node => t.isCallExpression(node) && t.isIdentifier(node.callee, { name: 'component' });
+  program.traverse({
+    Function (path) { path.skip(); },
+    ExpressionStatement (path) {
+      const { expression } = path.node;
+      if (isComponentCall(expression)) path.get('expression').replaceWith(componentDescriptorFor(expression.arguments, { module: t.StringLiteral(moduleId) }));
+    },
+    VariableDeclarator (path) {
+      const { id, init } = path.node;
+      if (!t.isIdentifier(id) || !isComponentCall(init)) return;
+      path.get('init').replaceWith(componentDescriptorFor(init.arguments, componentMeta(moduleId, id.name, init.start, init.end),
+        [t.Identifier('System'), t.Identifier(options.varRecorderName), t.StringLiteral(id.name)]));
     }
   });
 }
@@ -1186,7 +1218,11 @@ function evalCodeTransform (path, state, options) {
 
   processInlineCodeTransformOptions(path, options);
 
-  if ((moduleName && moduleName.endsWith('cp.js') || options.wrapInStartEndCall) && state.file.code) {
+  // A compile that stands in for SWC's (`topLevelComponentDescriptors`) wraps the component definitions of every
+  // module as SWC does; otherwise those of component modules and of evaluations are wrapped.
+  if (options.topLevelComponentDescriptors) {
+    wrapTopLevelComponentDefinitions(path, moduleName, options);
+  } else if ((moduleName && moduleName.endsWith('cp.js') || options.wrapInStartEndCall) && state.file.code) {
     ensureComponentDescriptors(path, moduleName, options);
   }
 

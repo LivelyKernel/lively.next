@@ -4,7 +4,8 @@ import { pt, Color } from 'lively.graphics';
 import { promise, string } from 'lively.lang';
 import { serialize, deserialize } from 'lively.serializer2';
 import * as modules from 'lively.modules';
-import { Morph } from 'lively.morphic';
+import { Morph, part } from 'lively.morphic';
+import { signal } from 'lively.bindings';
 import { Event } from 'lively.morphic/events/Event.js';
 import { serializeMorph, loadMorphFromSnapshot, createMorphSnapshot } from 'lively.morphic/serialization.js';
 import { RuntimeSourceDescriptor } from 'lively.classes/source-descriptors.js';
@@ -643,6 +644,35 @@ describe('lively debugger', function () {
         expect([await pending, form.submitting, form.log], 'closing runs the finally block').deep.equals([undefined, false, ['idle']]);
       } finally { runtime.open = open; }
     }, mod => mod.setDebuggingEnabled(true)));
+
+  // A module that is no component module defines a component with a button part, whose view model binds the button's
+  // signal to a handler with a debugger statement.
+  it('defines the components of a module with a debugger statement, whose parts and view model bindings work and whose handlers stop', () => withModule('panel.js',
+    'import { ViewModel, component, part } from "lively.morphic";\nimport { SystemButton } from "lively.components/buttons.cp.js";\n' +
+    'export class PanelModel extends ViewModel {\n  static get properties () {\n' +
+    '    return { fired: { defaultValue: 0 }, pause: { defaultValue: false }, bindings: { get () { return [{ target: "go", signal: "fire", handler: "onGo" }]; } } };\n' +
+    '  }\n  onGo () {\n    if (this.pause) debugger;\n    this.fired++;\n  }\n}\n' +
+    'export const Panel = component({ defaultViewModel: PanelModel, name: "panel", submorphs: [part(SystemButton, { name: "go" })] });\n',
+    async ({ Panel }, { mod }) => {
+      const meta = Panel[Symbol.for('lively-module-meta')];
+      expect([mod.debuggingEnabled, Panel.isComponentDescriptor, meta?.moduleId, meta?.exportedName]).deep.equals([true, true, mod.shortName(), 'Panel']);
+      const panel = $world.addMorph(part(Panel)), go = panel.get('go');
+      const runtime = installModuleDebugger(System), open = runtime.open;
+      let model;
+      runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
+      try {
+        expect([panel.submorphs.map(morph => morph.name), go?.get('label')?.textString]).deep.equals([['go'], 'a button']);
+        signal(go, 'fire');
+        expect(panel.viewModel.fired, 'the binding runs the handler').equals(1);
+        panel.viewModel.pause = true;
+        signal(go, 'fire');
+        await promise.waitFor(5000, () => model);
+        const pane = model.ui.sourcePane;
+        expect(pane.getLine(lineRangeForFrame(model.continuation.currentFrame, pane.textString).start.row).trim()).equals('if (this.pause) debugger;');
+        await model.proceed();
+        expect(panel.viewModel.fired).equals(2);
+      } finally { runtime.open = open; panel.remove(); }
+    }));
 
   it('keeps the current line visible after a save moves the code', () => withModule('moved.js',
     'export class Counter {\n task() {\n  let value = 2;\n  debugger;\n  return value;\n }\n}',

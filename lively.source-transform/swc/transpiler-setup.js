@@ -101,6 +101,27 @@ function buildSwcConfig (module, opts = {}, source) {
   return config;
 }
 
+/**
+ * Whether Babel compiles `module` with `source` for the debugger instead of SWC: a module compiled for debugging,
+ * and a module that retains its runtime closures and has closures over local variables (functions inside a function,
+ * a block, a loop or a catch clause), or whose source the check cannot parse. SWC emits neither retained closure
+ * cells nor their original source locations.
+ */
+function compilesWithBabelForDebugger (module, source) {
+  if (module.debuggingEnabled) return true;
+  if (!module.retainRuntimeClosures || !module.sourceAccessorName || module.embedOriginalCode === false) return false;
+  let localClosure = false;
+  const isFunction = node => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type);
+  const ownsLocals = node => isFunction(node) ||
+    ['BlockStatement', 'StaticBlock', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause'].includes(node.type);
+  try {
+    walk.fullAncestor(parse(source), (node, ancestors) => {
+      if (isFunction(node) && ancestors.slice(0, -1).some(ownsLocals)) localClosure = true;
+    });
+  } catch (error) { return true; }
+  return localClosure;
+}
+
 class SwcBrowserTranspiler {
   constructor (System, moduleId, env) {
     this.System = System;
@@ -124,23 +145,7 @@ class SwcBrowserTranspiler {
   transpileModule (source, options) {
     const { module } = options;
     if (!module || !isAvailable()) return null;
-    if (module.debuggingEnabled) return null;
-
-    // SWC emits neither retained closure cells nor their original source
-    // locations; Babel compiles retained modules with closures over local
-    // variables: functions inside a function, a block, a loop or a catch clause.
-    if (module.retainRuntimeClosures && module.sourceAccessorName && module.embedOriginalCode !== false) {
-      let localClosure = false;
-      const isFunction = node => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type);
-      const ownsLocals = node => isFunction(node) ||
-        ['BlockStatement', 'StaticBlock', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause'].includes(node.type);
-      try {
-        walk.fullAncestor(parse(source), (node, ancestors) => {
-          if (isFunction(node) && ancestors.slice(0, -1).some(ownsLocals)) localClosure = true;
-        });
-      } catch (error) { return null; }
-      if (localClosure) return null;
-    }
+    if (compilesWithBabelForDebugger(module, source)) return null;
 
     const config = buildSwcConfig(module, options, source);
     const result = swcTransform(source, config);
@@ -252,9 +257,11 @@ export async function setupSwcTranspiler (System) {
     });
 
     if (!result) {
-      // SWC returned null — fall back to Babel
+      // SWC returned null — fall back to Babel. Where Babel compiles a module for the debugger, it wraps the
+      // component definitions as SWC does in every module, so that the module defines the same components.
       const t1 = performance.now();
-      const r = babelTranslate.call(this, load, opts);
+      const forDebugger = compilesWithBabelForDebugger(load.metadata.module, load.source);
+      const r = babelTranslate.call(this, load, forDebugger ? { ...opts, topLevelComponentDescriptors: true } : opts);
       console.log(`[babel] ${shortName} (SWC returned null) ${(performance.now() - t1).toFixed(1)}ms`);
       return r;
     }
