@@ -402,18 +402,18 @@ export class LivelyDebuggerModel extends ViewModel {
     if (!this.mayAct()) return false;
     let result;
     try { result = action(); } catch (err) { return this.actionFailed(actionName, err); }
-    if (!result?.then) return this.showResult(label, result);
+    if (!result?.then) return this.showResult(label, result, actionName);
     this.isRunning = true;
-    return result.then(result => this.showResult(label, result)).catch(err => {
+    return result.then(result => this.showResult(label, result, actionName)).catch(err => {
       if (this.closedWhileRunning) this.onCancel?.();
       return this.actionFailed(actionName, err);
     }).finally(() => { this.isRunning = this.closedWhileRunning = false; });
   }
 
-  async showResult (label, result) {
+  async showResult (label, result, actionName = label) {
     if (this.closedWhileRunning) {
       // The debugger closed while the computation ran: it delivers a completion and cancels a new stop.
-      if (result?.isContinuation) this.abandon(result); else this.onComplete?.(result);
+      if (result?.isContinuation) this.abandon(result); else this.deliverCompletion(actionName, result);
       this.continuation = null;
       return result;
     }
@@ -423,11 +423,24 @@ export class LivelyDebuggerModel extends ViewModel {
       this.refreshFromContinuation();
       return result;
     }
-    if (label) this.view.setStatusMessage(label + ' completed: ' + printValue(result));
-    this.onComplete?.(result);
+    if (label && !result?.isThrowCompletion) this.view.setStatusMessage(label + ' completed: ' + printValue(result));
+    this.deliverCompletion(actionName, result);
     this.continuation = null;
     await this.closeDebugger();
     return result;
+  }
+
+  /**
+   * Hand the completion `result` of the computation after the action `actionName` to the caller of the computation.
+   * An exception that ends the computation (see ThrowCompletion) is logged as the world logs an uncaught error of an
+   * event handler, also where the debugger has no caller, as a restored one; a caller receives the exception as well.
+   */
+  deliverCompletion (actionName, result) {
+    if (result?.isThrowCompletion) {
+      const { error } = result;
+      (this.view.world() || $world).logError(actionName + ': the computation threw ' + (error?.stack || String(error)));
+    }
+    this.onComplete?.(result);
   }
 
   actionFailed (actionName, err) {

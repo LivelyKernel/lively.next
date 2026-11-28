@@ -689,6 +689,33 @@ describe('lively debugger', function () {
     expect(shown.map(([morph, error]) => [morph === model.view, error])).deep.equals([[true, 'Error: boom']]);
   });
 
+  it('shows an exception that ends the computation after a step or a restored Proceed as an uncaught error', () => withModule('failing.js',
+    'export class Panel { constructor () { this.items = null; } onMouseDown (evt) { debugger; this.items.push(evt); } }',
+    async ({ Panel }) => {
+      const runtime = installModuleDebugger(System), open = runtime.open, { showErrorFor, logError } = $world, errors = [], statuses = [];
+      let model;
+      runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
+      $world.showErrorFor = (morph, error) => { errors.push(String(error).split('\n')[0]); };
+      $world.logError = error => { errors.push(String(error).split('\n')[0]); };
+      const thrown = 'the computation threw TypeError: Cannot read properties of null (reading \'push\')';
+      try {
+        // An event handler of an intercepted module stops; Step Over runs into the exception, which does not stop.
+        const handled = new Panel().onMouseDown('down').catch(error => error);
+        await promise.waitFor(5000, () => model);
+        model.view.setStatusMessage = message => statuses.push(message);
+        for (let steps = 0; model.continuation && steps < 5; steps++) await model.stepOver();
+        const error = await handled;
+        expect([error instanceof TypeError, errors, statuses]).deep.equals([true, ['Step Over: ' + thrown], []]);
+        // A restored debugger has no caller: Proceed shows the exception in the world as well.
+        const stopped = model;
+        new Panel().onMouseDown('again');
+        await promise.waitFor(5000, () => model !== stopped);
+        const restored = await debuggerFor(deserialize(serialize(model.continuation)));
+        await restored.proceed();
+        expect([errors.slice(1), restored.continuation]).deep.equals([['Proceed: ' + thrown], null]);
+      } finally { Object.assign($world, { showErrorFor, logError }); runtime.open = open; }
+    }));
+
   it('asks for a return value and for the result of a saved await', async () => {
     const completed = [];
     const nested = await debuggerFor(run(fn('function outer () { function inner () { return 1; } debugger; return inner() + 1; }')));
