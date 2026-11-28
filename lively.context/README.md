@@ -9,8 +9,8 @@ callback or a workspace, stops at the statement and opens a debugger window with
 scopes, the module source and a workspace, while the world keeps running. A thrown Error opens it
 only in a module whose interception is enabled explicitly (Interception) and in a computation of
 `run` (API). **Proceed**, the steps, **Run to Cursor**, **Return**, **Restart Frame** and **Apply
-Saved Method** continue the computation; closing the window abandons it, and completed effects
-remain. Saving the world saves its open debuggers.
+Saved Method** continue the computation; closing the window abandons it: the pending `finally`
+blocks of its frames run, and completed effects remain. Saving the world saves its open debuggers.
 
 ## Tutorial: evolve a running counter
 
@@ -86,8 +86,10 @@ interpreter `Frame`s (`lib/interpreter.js`). A `Continuation` has `resume()` and
 `{frame}`, `stepOver()`, `stepInto()`, `stepOut()`, `runToLine(line)`, `returnFrom(value)`,
 `restartFrame()` and `applySavedMethod()`; each returns a suspended `Continuation`, the completion
 value, a `ThrowCompletion` whose `error` the computation throws to its caller, or a Promise of
-these. `mapping` supplies closure bindings (`mapping.this` the receiver); `runWithCapturedBindings`
-supplies the missing ones itself. `openForContinuation(continuation, world, {onComplete, onCancel})`
+these. `abandon(report)` abandons the computation as closing its debugger does; `report` receives
+the exceptions of its `finally` blocks. `mapping` supplies closure bindings (`mapping.this` the
+receiver); `runWithCapturedBindings` supplies the missing ones itself.
+`openForContinuation(continuation, world, {onComplete, onCancel})`
 (`lively.ide/js/debugger/ui.cp.js`) opens the debugger window.
 
 ## Interception
@@ -264,16 +266,20 @@ function they pass and rejects a call once the window shows another document.
 - **Stepping and resuming.** Resuming adds microtasks, so the interleaving with unrelated promise
   chains can differ from native execution; the effects of each chain keep their order. Closures that
   an interpreted (resumed or stepped) frame creates stay interpreted, also generators and functions
-  with a `for…of` loop. An exception that opens the debugger (see Interception; any Error of a `run`
-  computation) and that no `catch` handles stops before the `finally` blocks around it run, unless
-  one of them can end with `return`, `break` or `continue`, which replaces the exception. Other
-  exceptions run the `finally` blocks as natively and leave the computation, also after Proceed or a
-  step: the debugger closes and rejects the promise of its result with the exception. An expression
-  that reads a variable before a call, as in `[n, f(), n]`, `n + f()`, a template literal, call
-  arguments or `x += f()`, reads it again after a stop in that call, also the stop of Step Into, and
-  sees what the call assigned. The debugger does not step into native code, nor into a generator
-  object that a native generator function created before stepping; Step Into the call that creates
-  it.
+  with a `for…of` loop; an async function runs interpreted after its first `await`. An exception
+  that opens the debugger (see Interception; any Error of a `run` computation) and that no `catch`
+  handles stops before the `finally` blocks around it run, unless one of them can end with `return`,
+  `break` or `continue`, which replaces the exception. Return runs the `finally` blocks between the
+  position of its frame and the frame's end, as a `return` there does; closing the debugger, and
+  Return for the frames above its frame, runs the pending `finally` blocks of every frame, innermost
+  first, without stopping: a stop in them runs past with a warning, and an exception that one throws
+  is reported. Other exceptions run the `finally` blocks as natively and leave the computation, also
+  after Proceed or a step: the debugger closes and rejects the promise of its result with the
+  exception. An expression that reads a variable before a call, as in `[n, f(), n]`, `n + f()`, a
+  template literal, call arguments or `x += f()`, reads it again after a stop in that call, also the
+  stop of Step Into, and sees what the call assigned. The debugger does not step into native code,
+  nor into a generator object that a native generator function created before stepping; Step Into
+  the call that creates it.
 - **Stops that cannot wait.** What these native callers call runs past its stops, natively or with a
   one-time warning: conversions to primitives for operators and template literals (`valueOf`,
   `toString` and `Symbol.toPrimitive` that debugged code does not call directly), parameter default

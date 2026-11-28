@@ -444,6 +444,46 @@ const scenarios = [
     'resume', {is: 2, env: {marker: {count: 2}}}],
   ['records changes to supplied primitive bindings before suspension', {factor: 1}, factorClosure,
     {lookup: {factor: 2}}, 'resume', {is: 2, env: {factor: 2}}, () => expect(factorClosure()).equals(2)],
+  // Return runs the finally blocks between the position of its frame and the frame's end; closing the debugger
+  // (abandon) runs the pending finally blocks of every frame, innermost first, without stopping.
+  ['runs the finally block of a try statement around the stop when Return supplies the value of the frame', {log: []},
+    'try { log.push("t"); debugger; log.push("never"); } finally { log.push("f"); } return "after";',
+    ['returnFrom', 7], {is: 7, env: {log: ['t', 'f']}}],
+  ['lets a finally block that returns replace the value that Return supplies', {}, 'try { debugger; } finally { return "finally"; } return "after";',
+    ['returnFrom', 7], {is: 'finally'}],
+  ['runs the finally block of an async frame after its await when Return supplies its value', {log: [], later: () => Promise.resolve(1)},
+    'async function task() { try { await later(); debugger; log.push("never"); } finally { log.push("f"); } }',
+    'await', {lookup: {log: []}}, ['await returnFrom', 5], {is: 5, env: {log: ['f']}}],
+  ['abandons the frames above the frame that Return completes, innermost first', {log: []},
+    'function inner() { try { debugger; } finally { log.push("inner"); } } function middle() { try { return inner(); } finally {' +
+    ' log.push("middle"); } } const r = middle(); return r + 1;', {frames: 3}, (c, env) => { env.result = c.returnFrom(5, {frame: c.frames()[1]}); },
+    (c, env) => { expect([env.log, env.result.currentFrame.func.name()]).deep.equals([['inner', 'middle'], 'task']); }],
+  ['runs the pending finally blocks of every frame, innermost first, when the debugger abandons the computation', {log: []},
+    'function inner() { try { debugger; log.push("never"); } finally { log.push("inner"); } } function middle() { try { inner();' +
+    ' log.push("never"); } finally { log.push("middle"); } } try { middle(); log.push("never"); } finally { log.push("outer"); }' +
+    ' log.push("never"); return 0;', {frames: 3}, c => c.abandon(), {env: {log: ['inner', 'middle', 'outer']}}],
+  ['reports the exception of a finally block of an abandoned computation and runs the finally blocks around it', {log: []},
+    'function inner() { try { debugger; } finally { log.push("inner"); null.cleanup(); log.push("never"); } } try { try { inner(); }' +
+    ' finally { log.push("middle"); } } catch (e) { log.push("never"); } finally { log.push("outer"); } return 0;',
+    (c, env) => { c.abandon(error => env.log.push(error.constructor.name)); }, {env: {log: ['inner', 'TypeError', 'middle', 'outer']}}],
+  ['completes the finally block that holds the stop and runs past a stop in a finally block of an abandoned computation', {log: []},
+    'try { log.push("t"); } finally { debugger; log.push("f"); try { debugger; } finally { debugger; log.push("g"); } } return 0;',
+    (c, env) => {
+      const warn = console.warn, warnings = [];
+      console.warn = (...args) => warnings.push(args);
+      try { c.abandon(); } finally { console.warn = warn; }
+      expect([env.log, warnings.length]).deep.equals([['t', 'f', 'g'], 1]);
+    }],
+  ['runs the finally blocks around an exception stop of a rewritten frame when the debugger abandons the computation', {log: []},
+    'function step() { try { null.boom(); } finally { log.push("step"); } } try { return step(); } finally { log.push("task"); } return 0;',
+    {exception: TypeError, env: {log: []}}, c => c.abandon(), {env: {log: ['step', 'task']}}],
+  ['runs nothing when the debugger abandons a computation without pending finally blocks', closing(),
+    'for (const value of source) { debugger; } return source.closes;', c => c.abandon(), {env: {source: {closes: 0}}}],
+  ['runs the pending finally blocks of a restored computation when its debugger abandons it', {log: []},
+    'try { debugger; } finally { log.push("f"); } return 0;', 'restore', (c, env) => {
+      c.abandon();
+      expect([c.currentFrame.lookup('log'), env.log]).deep.equals([['f'], []]);
+    }],
   // Saved continuations
   ['restores an array iteration without repeating reads or completed iterations', {this: {log: []}},
     'for (let value of [1, 2, 3]) { this.log.push(value); if (value === 2) debugger; } return this.log;',

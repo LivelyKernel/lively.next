@@ -1,7 +1,7 @@
 /*global global, module,Global*/
 import { Path, arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
-import { Interpreter, Function as AcornFunction, Scope, exceptionStops } from "./interpreter.js";
+import { Interpreter, Function as AcornFunction, Scope, exceptionStops, GeneratorReturn, FrameAbandon } from "./interpreter.js";
 import { __createClosure, __closeIteratorsAfterCatch, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation, passExceptionsOn } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 import { runsNatively, inferFunctionNames } from "./rewriter.js";
@@ -865,6 +865,84 @@ function yieldToCaller(continuation, frame, stopped) {
   return caller;
 }
 
+/** Report the exception `error` that a finally block of an abandoned computation throws (see abandonFrames). */
+function reportAbandonError(error) { console.error('Lively debugger: a finally block of an abandoned computation threw', error); }
+
+/** The outermost try statement of the function of `frame` whose finally block holds the position of the frame, if any. */
+function finalizerAtPC(frame) {
+  const pc = frame.getPC(), root = frame.getOriginalAst();
+  let found;
+  withMozillaAstDo(root.body, null, (next, node) => {
+    if (found || node !== root && functionTypes.includes(node.type)) return;
+    if (node.type === 'TryStatement' && node.finalizer && node.finalizer.start <= pc.start && pc.end <= node.finalizer.end) found = node;
+    else next();
+  });
+  return found;
+}
+
+/** Whether the position of `frame` lies in a try statement with a finally block of its function. */
+function hasPendingFinally(frame) {
+  const pc = frame.getPC(), root = frame.getOriginalAst();
+  let found = false;
+  if (pc) withMozillaAstDo(root.body, null, (next, node) => {
+    if (found || node !== root && functionTypes.includes(node.type)) return;
+    if (node.type === 'TryStatement' && node.finalizer && node.start <= pc.start && pc.end <= node.end) found = true;
+    else next();
+  });
+  return found;
+}
+
+/**
+ * Run the pending finally blocks of `frames`, the frames of an abandoned computation from the innermost one, as a
+ * FrameAbandon from their positions does, in a computation whose exceptions do not stop: an exception that a finally
+ * block throws goes to `report`, and a stop in them runs past with one warning. The frames of an exception stop
+ * (`failed`) leave the finally block that holds their position, as the exception does; another frame there completes
+ * it first. Frames whose position lies in no try statement with a finally block do not run. Answers a promise while a
+ * finally block awaits.
+ */
+function abandonFrames(frames, failed, report = reportAbandonError) {
+  const abandon = new FrameAbandon(report), computation = newComputation(true);
+  let warned = false;
+  const runPast = result => {
+    if (typeof result?.then === 'function') return result.then(runPast, report);
+    if (result?.isThrowCompletion) return report(result.error);
+    if (!result?.isContinuation) return;
+    if (result.reason === 'exception') return report(result.exception);
+    if (!['await', 'bindings'].includes(result.reason) && !warned) {
+      warned = true;
+      console.warn('Lively debugger: a finally block of an abandoned computation runs past its stop');
+    }
+    return runPast(result.resume());
+  };
+  const abandonFrame = (frame, index) => {
+    if (!hasPendingFinally(frame)) return;
+    // The frame runs on its own: its callers are abandoned after it.
+    frame.setParentFrame(null);
+    delete frame.resumeCaller;
+    const finalizer = !failed && !frame.pendingAwait && finalizerAtPC(frame);
+    if (finalizer) {
+      frame.alreadyComputed['__finally_' + finalizer.astIndex] = {hasError: true, error: abandon};
+      // The call of a caller to an abandoned callee completes without a value.
+      if (index > 0) frame.supplyCallResult(undefined);
+    } else frame.pendingThrow = {error: abandon};
+    const interpreter = new Interpreter({captureErrors: true});
+    let result;
+    try { result = withComputation(computation, () => frame.generator ? frame.generator.resume(interpreter) : interpreter.runFromPC(frame)); }
+    catch (error) {
+      const unwind = error?.isUnwindException ? error : error?.unwindException;
+      if (unwind && isControlSignal(unwind.error)) result = Continuation.fromUnwindException(unwind);
+      else if (unwind) return report(unwind.release());
+      else if (!error?.isGeneratorReturn) return report(error);
+    }
+    return runPast(result);
+  };
+  let pending;
+  frames.forEach((frame, index) => {
+    pending = typeof pending?.then === 'function' ? pending.then(() => abandonFrame(frame, index)) : abandonFrame(frame, index);
+  });
+  return typeof pending?.then === 'function' ? pending : undefined;
+}
+
 /** Step out of the frames above `frame`, then run `frame` to its next statement (or call). */
 function step(continuation, action, frame) {
   while (frame && continuation.currentFrame !== frame) {
@@ -1035,6 +1113,17 @@ export class Continuation {
   /** Settle the computation of the continuation, as when its debugger closes and abandons it: no debugger holds it. */
   settle() { suspendComputation(this.computation, false); }
 
+  /**
+   * Abandon the computation, as closing its debugger does: the pending finally blocks of its frames run, innermost
+   * first, without stopping, and `report` receives the exceptions that they throw (see abandonFrames); then the
+   * computation settles. Answers a promise while a finally block awaits.
+   */
+  abandon(report) {
+      const abandoned = abandonFrames(this.frames(), this.reason === 'exception', report);
+      if (!abandoned) return this.settle();
+      return abandoned.then(() => this.settle());
+  }
+
   frames() {
       var frame = this.currentFrame, result = [];
       do { result.push(frame); } while (frame = frame.getParentFrame());
@@ -1168,7 +1257,24 @@ export class Continuation {
       }
   }
 
-  returnFrom(value, {frame} = {}) { return returnFromFrame(this, frame || this.currentFrame, value); }
+  /**
+   * Return `value` from `frame` at its position, as a `return` there does: the finally blocks around the position run,
+   * and one that ends with its own return, break, continue or exception replaces the return. The frames above `frame`
+   * are abandoned first (see abandonFrames). The caller of `frame` stops with the value supplied.
+   */
+  returnFrom(value, {frame} = {}) {
+      frame = frame || this.currentFrame;
+      const frames = this.frames(), index = frames.indexOf(frame);
+      if (index < 0) throw new DebuggerActionError('Selected frame is no longer suspended.');
+      const returning = () => {
+          frame.pendingThrow = {error: new GeneratorReturn(value)};
+          const continuation = new Continuation(frame, this.computation);
+          continuation.onSuspend = this.onSuspend;
+          return continuation.stepOut();
+      };
+      const abandoned = index > 0 && abandonFrames(frames.slice(0, index), this.reason === 'exception');
+      return abandoned ? abandoned.then(returning) : returning();
+  }
 
   /** Restart `frame` at its first statement, using the saved function of the frame if it changed (see savedFunctionForFrame). */
   restartFrame({frame} = {}) {

@@ -50,6 +50,8 @@ const RUN_EXCEPTION_STOP = readme('Limits / Stepping and resuming', 'an Error th
   'before the finally blocks around it run; the caller of run() receives the exception stop');
 const EXCEPTION_STOP = readme('Interception; Limits / Stepping and resuming', 'with interception enabled explicitly, an Error that leaves the ' +
   'computation to a caller outside debugged code stops before the finally blocks around it run, and closing the debugger resolves the call to undefined');
+const FINALLY_REPLACES = readme('Limits / Stepping and resuming', 'a finally block that can end with return, break or continue ' +
+  'runs before the exception stops, as it can replace it: Proceed at the exception stop runs the try block again');
 const PROMISES = readme('Limits / Saved values', 'Promises restore as undefined');
 const DESKTOP_READER = readme('Desktop scope reader', 'Step Into a class method of a module without interception that uses module variables, ' +
   'such as Closure of lively.lang or Group of lively.bindings, needs the reader and fails with Missing closure bindings');
@@ -133,7 +135,8 @@ export const known = {
   'tryfin@run/asyncRejectUncaughtFinally *': RUN_EXCEPTION_STOP,
   'tryfin@toggledDebug/uncaughtThroughFinally,uncaughtThroughFinallyInCallee,uncaughtThroughNestedFinally,uncaughtThroughFinallyOfCaller,uncaughtAfterCatchRethrow,conditionalReturnInFinallyNotTakenUncaught,innerBlockBreakInFinallyUncaught,throwFromFinallyUncaught,finallyReturnInLoopWithThrowingCall,asyncRejectUncaughtFinally,stopInCalleeThenThrowsThroughFinallyUncaught,doWhileFinallyContinue proceed stepOver stepInto': EXCEPTION_STOP,
   'tryfin2@run/stopInFinallyOfThrowUncaught *': RUN_EXCEPTION_STOP,
-  'tryfin2@toggledDebug/stopInFinallyOfThrowUncaught stops': EXCEPTION_STOP,
+  'tryfin2@toggledDebug/stopInFinallyOfThrowUncaught proceed stepOver stepInto roundtrip': EXCEPTION_STOP,
+  'tryfin@toggledDebug/conditionalReturnInFinallyNotTakenUncaught,innerBlockBreakInFinallyUncaught retryClose': FINALLY_REPLACES,
   'tryfin3@run/uncaughtInScenario noStop': RUN_EXCEPTION_STOP,
   'tryfin3@toggled/uncaughtThroughFinallies,uncaughtOwnThrow,uncaughtAfterStop noStop': EXCEPTION_STOP,
   'tryfin3@toggledDebug/uncaughtAfterStop proceed stepOver': EXCEPTION_STOP,

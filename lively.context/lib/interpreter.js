@@ -335,7 +335,13 @@ export class Interpreter {
 
   runWithFrame(node, frame, lastResult) {
     var isFunction = node.type == 'FunctionDeclaration' || node.type =='FunctionExpression' || node.type === 'ArrowFunctionExpression',
-        result = this.runWithFrameAndResult(isFunction ? node.body : node, frame, lastResult);
+        result;
+    try { result = this.runWithFrameAndResult(isFunction ? node.body : node, frame, lastResult); }
+    catch (error) {
+      // The return of a frame that is no generator from its position (see GeneratorReturn) completes the frame.
+      if (error?.isGeneratorReturn && !frame.generator) return frame.completeReturnValue(error.value);
+      throw error;
+    }
     if (frame.returnTriggered || !isFunction || node.type === 'ArrowFunctionExpression' && node.body.type !== 'BlockStatement')
       return frame.completeReturnValue(result);
     return frame.completeReturnValue(undefined);
@@ -717,7 +723,8 @@ export class Interpreter {
           delete frame.pendingThrow;
         }
       }
-      if (!enclosesPC && frame.isAlreadyComputed(node.astIndex)) {
+      // A pending throw replaces the value that the node at the pc computed.
+      if (!enclosesPC && !pendingThrow && frame.isAlreadyComputed(node.astIndex)) {
         state.result = frame.alreadyComputed[node.astIndex];
         return;
       }
@@ -943,15 +950,29 @@ export class Interpreter {
       frame.returnTriggered = false;
       frame.breakTriggered = null;
       frame.continueTriggered = null;
-      this.accept(node.finalizer, state);
+      const abandon = completion.error?.abandons ? completion.error : null;
+      if (abandon) this.runAbandonedFinalizer(node.finalizer, state, abandon);
+      else this.accept(node.finalizer, state);
       delete frame.alreadyComputed[key];
-      if (frame.returnTriggered || frame.breakTriggered || frame.continueTriggered) return;
+      if (!abandon && (frame.returnTriggered || frame.breakTriggered || frame.continueTriggered)) return;
     }
     frame.returnTriggered = completion.returning;
     frame.breakTriggered = completion.breaking;
     frame.continueTriggered = completion.continuing;
     if (completion.returning) state.result = completion.value;
     if (completion.hasError) throw completion.error;
+  }
+
+  /**
+   * Run the finally block `finalizer` of a frame whose computation is abandoned (see FrameAbandon): an exception that it
+   * throws goes to the report of `abandon`, and the frame unwinds further.
+   */
+  runAbandonedFinalizer(finalizer, state, abandon) {
+    try { this.accept(finalizer, state); } catch (error) {
+      const unwind = error?.isUnwindException ? error : error?.unwindException;
+      if (error?.isGeneratorReturn || error?.isGeneratorThrow || unwind && isControlSignal(unwind.error)) throw error;
+      abandon.report(unwind ? this.releaseCaughtUnwind(unwind, state.currentFrame) : error);
+    }
   }
 
   /** The error of `unwind`, which a try statement of `frame` handles: the frame continues without a pc. */
@@ -1795,9 +1816,24 @@ export class Interpreter {
 
 };
 
+/**
+ * The return of `value` from the position of a frame: thrown there, it runs the finally blocks around it, whose own
+ * return, break or continue replaces it, and leaves the frame, as the return of a generator request does at its yield
+ * and Return of the debugger does at any position (see returnFrom in stackReification.js).
+ */
 export class GeneratorReturn {
   constructor(value) { this.value = value; }
   get isGeneratorReturn() { return true; }
+}
+
+/**
+ * The unwind of a frame whose computation its debugger abandons (see abandon in stackReification.js): like a return, it
+ * runs the finally blocks around the position of the frame and leaves the frame, but neither their own return, break
+ * or continue nor their exceptions, which go to `report`, end it.
+ */
+export class FrameAbandon extends GeneratorReturn {
+  constructor(report) { super(undefined); this.report = report; }
+  get abandons() { return true; }
 }
 
 export class GeneratorThrow {

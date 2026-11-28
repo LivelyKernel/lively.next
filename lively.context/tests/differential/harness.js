@@ -15,8 +15,9 @@ import { run } from '../../lib/stackReification.js';
  * Actions: `noStop` runs a copy whose stops are unreachable, `save` runs that copy and saves and restores the result,
  * the others drive every debugger window that opens with Proceed, a step, Run to Line, or a save and restore of the
  * stopped computation followed by Proceed (`roundtrip`), by a second save and restore and Proceed (`rtTwice`), or by
- * Proceed and a save and restore of the result (`roundtripSave`), or with a save and restore before every Step Over or
- * Step Into (`rtStepOver`, `rtStepInto`).
+ * Proceed and a save and restore of the result (`roundtripSave`), with a save and restore before every Step Over or
+ * Step Into (`rtStepOver`, `rtStepInto`), or with Proceed also at an exception stop, which stops there again, and a
+ * close of the debugger at the next one (`retryClose`).
  */
 const entries = {
   module: ['noStop', 'proceed', 'stepOver', 'stepInto', 'stepOut', 'runToLine', 'roundtrip'],
@@ -28,7 +29,7 @@ const toggled = { ...entries, toggled: ['noStop'] };
 /** `paths` whose module entry also runs `actions`, which save and restore more often and cost more time. */
 const saving = (paths, ...actions) => ({ ...paths, module: [...paths.module, ...actions] });
 // With interception enabled explicitly, exceptions that leave a computation to code outside debugged code stop.
-const exceptionStops = { ...entries, toggledDebug: ['proceed', 'stepOver', 'stepInto', 'roundtrip'] };
+const exceptionStops = { ...entries, toggledDebug: ['proceed', 'stepOver', 'stepInto', 'roundtrip', 'retryClose'] };
 const fixtures = {
   flow: entries,
   forms: entries,
@@ -41,7 +42,7 @@ const fixtures = {
   binds: saving({ module: entries.module, toggled: ['noStop'] }, 'rtStepInto'),
   tryfin: exceptionStops,
   tryfin2: exceptionStops,
-  tryfin3: { module: ['noStop', 'proceed', 'stepOver'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed', 'stepOver'] },
+  tryfin3: { module: ['noStop', 'proceed', 'stepOver'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'], toggledDebug: ['proceed', 'stepOver', 'retryClose'] },
   asyncs: { module: ['noStop'], interpreted: ['noStop'], run: ['noStop'], toggled: ['noStop'] },
   asyncstops: exceptionStops,
   ownname: { module: entries.module, interpreted: entries.interpreted, toggled: ['noStop'] },
@@ -110,6 +111,7 @@ function restore (continuation) {
 }
 const drivers = {
   proceed: c => c.resume(),
+  retryClose: c => c.resume(),
   stepOver: c => c.stepOver(),
   stepInto: c => c.stepInto(),
   stepOut: c => c.stepOut(),
@@ -139,18 +141,23 @@ function beforeDeadline (value, deadline, late) {
 
 /**
  * Runs a debugger window to completion with `driver`, within the step limit and the deadline, counting windows and
- * stops. At an exception stop, which no action continues, and after a failing action, the window closes, as a user
- * closes the debugger; the window of a `run()` computation answers an exception stop to its caller instead (see
- * startRun).
+ * stops. At an exception stop, which no action except `retryClose` continues, and after a failing action, the window
+ * closes, as a user closes the debugger: at a stop, the pending finally blocks of the computation run (see abandon of
+ * Continuation). The window of a `run()` computation answers an exception stop to its caller instead (see startRun).
  */
 async function complete ({ continuation, callbacks }, driver, state, deadline) {
   state.windows++;
-  let c = continuation;
+  let c = continuation, retried = false;
   try {
     for (let steps = 0; c?.isContinuation; steps++) {
       if (steps === STEPS) { state.limit = 'step limit'; return callbacks.onCancel(); }
       if (c.exception && callbacks.onExceptionStop) return callbacks.onExceptionStop(c.exception);
-      if (c.exception) { state.limit = 'closed at the exception stop ' + describeError(c.exception); return callbacks.onCancel(); }
+      if (c.exception && (driver !== drivers.retryClose || retried)) {
+        state.limit = 'closed at the exception stop ' + describeError(c.exception);
+        if (await beforeDeadline(c.abandon(), deadline, state) === state) state.limit += ', its finally blocks never complete';
+        return callbacks.onCancel();
+      }
+      if (c.exception) retried = true;
       if (c.currentFrame.getPC()?.type === 'DebuggerStatement') state.stops++;
       c = await beforeDeadline(driver(c), deadline, state);
       if (c === state) { state.limit = 'action never completes'; return callbacks.onCancel(); }
@@ -251,7 +258,8 @@ export async function runSuite ({ modules, scenarios }, { fixture, entry, action
     const key = suite + '/' + name + ' ' + action;
     if (only && !only.test(key) || entry === 'run' && !selfContained || !starting(key)) continue;
     const native = await outcome(entry === 'run' ? log => compile(variants.native(source))(log) : log => modules.native[fixture][name](log), null, save);
-    if (stops && !native.hits) continue;
+    // `retryClose` also drives the exception stop of a native exception that leaves the scenario.
+    if (stops && !native.hits && !(action === 'retryClose' && thrown(native))) continue;
     const variant = entry === 'interpreted' ? (stops ? 'interpreted' : 'interpretedNoStop') : entry === 'toggled' ? 'toggled'
       : entry === 'toggledDebug' ? (stops ? 'toggledDebug' : 'toggled') : stops ? 'debug' : 'noStop';
     const start = entry === 'run' ? log => startRun(compile(stops ? source : variants.noStop(source)), log) : log => modules[variant][fixture][name](log);
@@ -259,11 +267,24 @@ export async function runSuite ({ modules, scenarios }, { fixture, entry, action
   }
 }
 
+/** The error and the log of the native outcome `native` of a scenario that throws, or undefined. */
+function thrown (native) {
+  const [, error, log] = /^threw (.*?) (log=.*)$/.exec(native.result) || [];
+  return error && { error, log };
+}
+
 /**
  * Whether the debugged outcome matches the native one: the same result and log, one window for the stops of the
  * scenario (none without stops), and for Proceed, also after a restore, a stop at every debugger statement reached.
+ * With `retryClose`, a scenario that throws natively also matches when its debugger closes at the exception stop with
+ * the effects of the native run, the finally blocks included, and the call gives undefined.
  */
 export function matches (action, { native, debugged }) {
+  if (action === 'retryClose') {
+    const exception = thrown(native);
+    return debugged.windows === 1 && (native.result === debugged.result ||
+      !!exception && debugged.result === '"<undefined>" ' + exception.log + ' (closed at the exception stop ' + exception.error + ')');
+  }
   if (native.result !== debugged.result || debugged.windows !== (['noStop', 'save'].includes(action) || !native.hits ? 0 : 1)) return false;
   return !['proceed', 'roundtrip', 'rtTwice', 'roundtripSave'].includes(action) || native.hits === debugged.stops;
 }

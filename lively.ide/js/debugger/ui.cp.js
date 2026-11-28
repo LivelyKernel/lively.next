@@ -413,7 +413,7 @@ export class LivelyDebuggerModel extends ViewModel {
   async showResult (label, result) {
     if (this.closedWhileRunning) {
       // The debugger closed while the computation ran: it delivers a completion and cancels a new stop.
-      if (result?.isContinuation) { result.settle?.(); this.onCancel?.(); } else this.onComplete?.(result);
+      if (result?.isContinuation) this.abandon(result); else this.onComplete?.(result);
       this.continuation = null;
       return result;
     }
@@ -451,8 +451,19 @@ export class LivelyDebuggerModel extends ViewModel {
     this.sourceBuffers.clear();
     // A running computation still delivers its completion; a new stop or a failure cancels it.
     if (this.isRunning) this.closedWhileRunning = true;
-    else if (this.continuation) { this.continuation.settle?.(); this.onCancel?.(); }
+    else if (this.continuation) this.abandon(this.continuation);
     this.continuation = null;
+  }
+
+  /**
+   * Abandon `continuation`, as closing the debugger does: the pending finally blocks of its computation run, the world
+   * shows the exceptions that they throw, and the caller of the computation receives undefined once they ran.
+   */
+  abandon (continuation) {
+    const world = this.view.world() || $world;
+    const abandoned = continuation.abandon(error => world ? world.logError(error) : console.error(error));
+    if (typeof abandoned?.then === 'function') abandoned.then(() => this.onCancel?.());
+    else this.onCancel?.();
   }
 
   async closeDebugger () {

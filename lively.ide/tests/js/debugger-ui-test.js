@@ -593,6 +593,24 @@ describe('lively debugger', function () {
       } finally { runtime.open = open; }
     }, mod => mod.setDebuggingEnabled(true)));
 
+  it('runs the pending finally blocks of an async method stopped at an exception after an await when its debugger closes', () => withModule('form.js',
+    'import { ViewModel } from "lively.morphic";\nimport { promise } from "lively.lang";\nexport class FormModel extends ViewModel {\n' +
+    '  static get properties () { return { submitting: { defaultValue: false }, log: { initialize () { this.log = []; } } }; }\n' +
+    '  async submit (fail) {\n    this.submitting = true;\n    try {\n      await promise.delay(1);\n      if (fail) throw new Error("offline");\n' +
+    '      this.log.push("sent");\n    } finally {\n      this.submitting = false;\n      this.log.push("idle");\n    }\n  }\n}\n',
+    async ({ FormModel }) => {
+      const runtime = installModuleDebugger(System), open = runtime.open;
+      let model;
+      runtime.open = async (continuation, callbacks) => { model = await debuggerFor(continuation, callbacks); };
+      try {
+        const form = new FormModel(), pending = form.submit(true);
+        await promise.waitFor(5000, () => model);
+        expect([model.continuation.exception?.message, form.submitting, form.log], 'the stop is before the finally block').deep.equals(['offline', true, []]);
+        await model.closeDebugger();
+        expect([await pending, form.submitting, form.log], 'closing runs the finally block').deep.equals([undefined, false, ['idle']]);
+      } finally { runtime.open = open; }
+    }, mod => mod.setDebuggingEnabled(true)));
+
   it('keeps the current line visible after a save moves the code', () => withModule('moved.js',
     'export class Counter {\n task() {\n  let value = 2;\n  debugger;\n  return value;\n }\n}',
     async ({ Counter }, { file }) => {

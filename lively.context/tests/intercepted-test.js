@@ -381,6 +381,25 @@ describe('intercepted module semantics', function () {
     expect([...results, await pending]).deep.equals(['caught broken 3 1', 'replaced 1', 'rejected 1', 'caught 1']);
   }));
 
+  it('runs the finally block of an async method stopped at an exception after an await once, on Return and on closing its debugger', async () => {
+    const id = 'local://intercepted-finally/form.js';
+    await resource(id).write('export class Form {\n  constructor () { this.busy = false; this.log = []; }\n' +
+      '  async save (fail) { this.busy = true; try { await null; if (fail) throw new Error("offline"); this.log.push("saved"); }' +
+      ' finally { this.busy = false; this.log.push("finally"); } return "done"; }\n}\n');
+    try {
+      const { Form } = await System.import(id), results = {};
+      await moduleEnv(id).setDebuggingEnabled(true);
+      for (const action of ['returnFrom', 'abandon']) {
+        const form = new Form(), pending = form.save(true), { continuation, callbacks } = await nextStop();
+        results[action] = [continuation.exception?.message, form.busy, form.log.length];
+        if (action === 'returnFrom') callbacks.onComplete(await continuation.returnFrom('returned'));
+        else { await continuation.abandon(); callbacks.onCancel(); }
+        results[action].push(await pending, form.busy, form.log);
+      }
+      expect(results).deep.equals({returnFrom: ['offline', true, 0, 'returned', false, ['finally']], abandon: ['offline', true, 0, undefined, false, ['finally']]});
+    } finally { await moduleEnv(id).unload(); await resource(id).remove(); }
+  });
+
   it('updates the importers of the exported variables that intercepted functions assign, also after a stop and in a restored frame', async () => {
     const counterId = 'local://intercepted-exports/counter.js', readerId = 'local://intercepted-exports/reader.js';
     await resource(counterId).write('let other = 1; export let count = 0, total = 0; export { other as renamed };\n' +
