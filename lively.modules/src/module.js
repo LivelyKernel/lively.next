@@ -1371,8 +1371,9 @@ class ModuleInterface {
   /**
    * Schedules the exports of the module's functions under other names than their variables, such as `export default f`
    * and `export { f as g }`, to be the functions that the variables hold for debugging (see storeVariable); the
-   * module's compiled code exports the functions as it declares them. The function of `export default function () {}`,
-   * which no variable holds, is recorded for debugging as its export.
+   * module's compiled code exports the functions as it declares them. The anonymous default export of a function
+   * declaration, an arrow function or a function expression, which no variable holds, is recorded for debugging as
+   * its export (`export default function () {}`, `export default () => {}`).
    */
   scheduleDebuggedExports () {
     const record = this.record(), { moduleDebugger, pendingExportChanges } = this.System.get('@lively-env');

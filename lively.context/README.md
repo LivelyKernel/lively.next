@@ -131,20 +131,20 @@ module retains runtime closures; the saved `charge` frame proceeds.
 - Rewritten code records scopes and expression results: computation-heavy code runs 100 to 1,000
   times slower, and a recursion overflows the stack 15 to 25 times sooner than natively: in Node
   after about 625 rewritten or 263 interpreted calls, in the browser after about 490 to 585 or 243.
-  The conversion check, which reads the receiver's prototype chain, adds 5 % to a call into debugged
-  code without arguments from outside it, such as a getter read, with one class level and 25 to 30 %
-  with ten; a call of code from before a reload takes 10 to 15 % longer than one of the current
-  code, a third longer while it runs natively. Inside a computation, telling an accessor from a
-  native caller's call reads every property along the chain for a function that it does not hold,
-  called with an object receiver and at most four arguments, such as by `listener.call(this, value)`
-  in a native setter or by a lively.classes wrapper around a debugged `set` or `defaultSetter`:
+  The checks of a call from outside into debugged code, which read the receiver's prototype chain
+  for a conversion, add about 20 % to one without arguments, such as a getter read, with one class
+  level and 40 to 45 % with ten; a call of code from before a reload takes 10 to 15 % longer than
+  one of the current code, a third longer while it runs natively. Inside a computation, telling an
+  accessor from a native caller's call reads every property along the chain for a function not on
+  it, called with an object receiver and at most four arguments, such as `listener.call(this,
+  value)` in a native setter or a lively.classes wrapper of a debugged `set` or `defaultSetter`:
   about 85 µs for 500 properties. Remove `debugger;` statements after debugging; Lively's package
   sources outside tests, examples and docs have none (`debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements; references to native
   functions taken before it was enabled stay native. A function with syntax that the debugger does
   not run, such as class syntax, `import()`, `import.meta` or a direct `eval`, runs natively and
   warns once; `run` and `runWithCapturedBindings` throw for it (`The Lively debugger cannot run …
-  syntax`), and Step Into calls it natively.
+  syntax`), and Step Into calls it natively and steps over a `new` of any class.
 - Classes are intercepted where they are defined, per call for a class in a function or a method.
   Class and object methods run from their written source, lowered as lively.classes lowers it, with
   their current line in the source pane; Step Into a `super` call enters the superclass method,
@@ -158,40 +158,40 @@ computation, also where an operation of debugged code runs it, such as a propert
 lively.morphic, which calls `onChange` of the morph and `onSubmorphChange` of its owners, or one
 that lively.bindings installs to update the connections from a property, each inside a
 `try`/`catch`. A function that a native caller calls and that stops opens a debugger window of its
-own, without the frames around the native caller, and returns the promise of the debugger's result:
-`find` takes it as a match, `instanceof` as `true`, `Map#forEach` visits the next entry, the setters
-go on with the next hook or connection, and an Inspector whose read of a getter opens the window
-shows `[object Promise]`. Closing the debugger resolves the promise to `undefined`. The exceptions
-of the function reach the native caller as they are; when it returns a promise, also without being
-async, the debugger's promise settles as that one does. Several windows open at the same position,
-the last on top. From the opening of a stop's window until its computation ends, native callers'
-later calls of the function whose call opened it, of any receiver, closure or generator object, also
-from that computation after Proceed, run past that stop, at 50 to 130 µs per call, with status
-messages: the renderer reading a stopping `fill` getter in each frame, a timer, a tooltip, a click
-or a workspace doit opens one window, and only its first call receives a promise. Earlier calls, as
-of a hook that its assignment calls again before its stop, other functions' calls and each stop of
-an async function that debugged code calls directly open windows of their own.
+own, without the frames around the native caller, and returns the promise of the debugger's result,
+which closing the window resolves to `undefined`: `find` takes it as a match, `instanceof` as
+`true`, `Map#forEach` visits the next entry, the setters go on with the next hook or connection, and
+an Inspector whose read of a getter opens the window shows `[object Promise]`. The exceptions of the
+function reach the native caller as they are; when it returns a promise, also without being async,
+the debugger's promise settles as that one does. From the opening of a stop's window until its
+computation ends, native callers' later calls of the function whose call opened it, of any receiver,
+closure or generator object, also from that computation after Proceed, run past that stop, at 80 to
+175 µs per call, with a status message at most every 5 s per window that names the stopping function
+(`get`, `<anonymous>`): the renderer reading a stopping `fill` getter in each frame, a timer, a
+tooltip, a click or a workspace doit opens one window, and only its first call receives a promise.
+Earlier calls, as of a hook that its assignment calls again before its stop, other functions' calls
+and each stop of an async function that debugged code calls directly open windows of their own.
 
 What debugged code calls or runs itself stays in the computation, also through `call`, `apply`,
-`Reflect.apply`, `Reflect.construct` or a function that it bound to a debugged one: the getters,
-setters and proxy traps of debugged code that its operations run, also for `const { a } = o`,
-`o.handler()` or `{ ...o }`; the constructor of a class that it instantiates with `new` (a
-constructor that stops gives `Reflect.construct` and a `new` in native code the promise of the
-instance); and the callbacks of the Array methods `sort`, `filter`, `forEach`, `some`, `every`,
-`map`, `reduce` and `reduceRight` that it calls, which the debugger runs in versions of its own:
-Step Into such a call enters its first callback, and Step Out of the callback stops in the frame of
-that version. Other built-ins, the Array methods that other code calls, functions bound by other
+`Reflect.apply`, `Reflect.construct` or a function it bound to a debugged one: the getters, setters
+and proxy traps of debugged code that its operations run, also for `const { a } = o`, `o.handler()`
+or `{ ...o }`; the constructor of a class that it instantiates (a constructor that stops gives
+`Reflect.construct` and a `new` in native code the promise of the instance, on which `part()` throws
+for a ViewModel); and the callbacks of the Array methods `sort`, `filter`, `forEach`, `some`,
+`every`, `map`, `reduce` and `reduceRight` it calls, which the debugger runs in its own versions:
+Step Into such a call enters its first callback, and Step Out of the callback stops in that
+version's frame. Other built-ins, the Array methods that other code calls, functions bound by other
 code and the class system are native callers (Appendix). An async function owns its suspension: its
 stops open a debugger of their own while its caller continues with its promise, which rejects with
 its exceptions also after a stop and Proceed or a step, and Step Into steps over its call.
 
-In rewritten code, an uninstrumented accessor that debugged code runs keeps in the computation,
-outside the callbacks of these Array methods, the debugged getters that it reads, unless shadowed
-during a member assignment of their key, and the unshadowed debugged setters it assigns, also
-through `signal` of lively.bindings or an uninstrumented `onChange` hook: their stops unwind through
-the uninstrumented code, whose rest does not run, and a `catch` there receives stops and exceptions
-as `[UNWIND] …` objects. So a connected property's class getter stops with the reading frame, but
-its read for an assignment by lively.bindings and the class setter are native callers' calls.
+In rewritten code, an uninstrumented accessor that debugged code runs outside the callbacks of these
+Array methods keeps in the computation the debugged getters that it reads, unless shadowed during a
+member assignment of their key, and the unshadowed debugged setters that it assigns, also through
+`signal` of lively.bindings or an uninstrumented `onChange` hook. Their stops unwind through the
+uninstrumented code, whose rest does not run, and a `catch` there receives stops and exceptions as
+`[UNWIND] …` objects. So a connected property's class getter stops with the reading frame, but its
+read for an assignment by lively.bindings and the class setter are native callers' calls.
 
 ## API
 
@@ -254,16 +254,16 @@ of the bundle (`_object_spread$v`), or their module.
 - **Saved values.** A saved frame refers to the classes, the top-level and imported functions that
   their modules hold and the prototypes of such classes through their module binding. Other
   functions restore as undefined: built-ins (`const max = Math.max`), bound functions, Promise
-  resolvers, functions that native code created, the own name of a function that `run` received or
-  of a named function expression, and closures of computations that no debugger holds, also those
-  that callbacks of native callers create (`Array.from`, `flatMap`, `replace`, `Map#forEach`). The
-  save warns for each that the receiver, an argument or any variable of the frame's scopes holds; in
-  objects they restore as undefined, in arrays as `null`, without a warning. Events, DOM nodes,
-  Promises, URLs, BigInts, WeakMaps, WeakSets and objects whose snapshot throws restore as
-  undefined, with a warning that names their path. A restored frame holds copies of the objects it
-  held, an array a copy for each reference, while its module, static class fields and the native
-  caller of the stop keep the originals: a recursion that collects into an array that it passes down
-  (`collect(child, out)`) returns after a restore only what it collected before the save.
+  resolvers, functions native code created, the own name of a function that `run` received or of a
+  named function expression, and closures of computations that no debugger holds, also those that
+  callbacks of native callers create (`Array.from`, `flatMap`, …). The save warns for each that the
+  frame's receiver, arguments or scopes hold; in objects they restore as undefined, in arrays as
+  `null`, without a warning. Events, DOM nodes, Promises, URLs, BigInts, WeakMaps, WeakSets and
+  objects whose snapshot throws restore as undefined, with a warning that names their path. A
+  restored frame holds copies of the objects it held, an array a copy for each reference, while its
+  module, static class fields and the native caller of the stop keep the originals: a recursion
+  collecting into an array it passes down (`collect(child, out)`) returns after a restore only what
+  it collected before the save, and `registry.total += g()` stopped in `g` updates a copy.
 - **Saved ids.** Objects other than morphs keep their `id` and `_rev` and stay apart from objects
   and morphs with equal ids. An object that the world holds too restores as one object with the
   world's; world loading sets its `id` to `null`, as of every object with an `id` in a world
@@ -282,15 +282,15 @@ of the bundle (`_object_spread$v`), or their module.
   snapshots with a warning. Saving a debugger with a frame in a method of such a class, or a
   retained runtime closure of such a class that uses `super`, throws `Cannot save super callback`.
 - **Editing.** Apply Saved Method and Restart Frame take the saved method (in a getter or setter
-  frame, the saved getter or setter) of the class that defines the frame's method, also in a
-  frame that a subclass override reached through `super`,
-  the saved method of the frame's receiver for another method, or, for a top-level function, the
-  function that its module recorder holds under its name; the status line tells whether the
-  frame continues or restarts in the saved source. Apply Saved Method
-  continues only if the executed code, the arguments, the expressions the frame has computed and the
-  `let`, `const` and function declarations of the blocks around the current statement are unchanged;
-  otherwise it names the change and asks for Restart Frame, which repeats the effects of what it
-  runs again. Both fail for a closure whose module was evaluated again without the frame's source; a
+  frame, the saved getter or setter) of the class that defines the frame's method, also in a frame
+  that an override reached through `super`, for another method or a closure the receiver's function
+  of that name (`const remove = () => …` in a Morph method restarts `Morph#remove`; Apply Saved
+  Method refuses), or, for a top-level function, the one its module recorder holds by name; the
+  status line tells whether the frame continues or restarts in the saved source. Apply Saved Method
+  continues only if the executed code, the arguments, the expressions it has computed and the `let`,
+  `const` and function declarations of the blocks around the current statement are unchanged;
+  otherwise it names the change and asks for Restart Frame, which repeats the effects of what runs
+  again. Both fail for a closure whose module was evaluated again without the frame's source; a
   closure in a method of a top-level object literal continues in the old closure while the module
   has no top-level function declarations or classes, and fails after any saved edit otherwise. The
   source pane marks no current line, and Run to Cursor refuses, while it shows a draft, a saved edit
@@ -353,7 +353,7 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   function that the debugger compiles from its own source (the function that `run` receives, one
   created outside debugged code that Step Into enters and the functions nested in it, a closure of a
   natively running function of an intercepted module) is strict only with its own `'use strict'`.
-- **Native callers.** Where the debugger window cannot open, the module debugger warns, and the
+- **Native callers.** Where no debugger window can open, the module debugger warns, and the
   computation runs on as without it, also past an exception stop, settling the promise; without the
   module debugger, which the IDE installs when the studio starts and lively.modules when it
   intercepts a module, a stop under a native caller runs past with a one-time warning. A window
@@ -363,11 +363,11 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   Interpreted frames run uninstrumented getters and setters as native callers, and in resumed and
   stepped frames the proxy traps of debugged code are native callers' calls: a trap that stops gives
   the operation the promise of its result, so a `has` trap makes `in` give `true`. For connected
-  getters, a destructuring target (`[t.temp] = …`) is no member assignment, and one whose setter
-  throws lasts for the rest of its call. The class system runs field initializers natively before
-  the constructor and calls the accessors that debugged code reaches through `super`, which Step
-  Into steps over: a stop in what an initializer calls or in a `super` getter or setter gives the
-  initializer or the `super` read the promise of its result, and a `super` assignment completes
+  getters, a destructuring target (`[t.temp] = …`) is no member assignment, and an assignment whose
+  setter throws lasts for the rest of its call. The class system runs field initializers natively
+  before the constructor and calls the accessors that debugged code reaches through `super`, which
+  Step Into steps over: a stop in what an initializer calls or in a `super` getter or setter gives
+  the initializer or the `super` read the promise of its result, and a `super` assignment completes
   before the rest of the setter runs. A conversion that reads a stopping getter (`get toString ()`)
   gives a wrong value. Callers that cannot wait for a stop (Limits) do not wait for the reader
   either, also in the desktop app: a parameter default of an interpreted function throws a
@@ -382,21 +382,21 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   debugger objects (`[object Object]`, another prototype), and an interpreted async one gives an
   interpreted caller of `next()`, `throw()` or `return()` the result itself, not a promise; debugged
   functions carry helper properties (enumerable `isInterpretableFunction` and `ast`, non-enumerable
-  `_cachedAst`, …), and a parameter named like the frame state of its rewritten function (`__0`,
-  `__1`, …) holds that state. Restored closures have `length` 0, and arrow functions construct with
-  `new` in interpreted frames and, with a `prototype`, after a restore. Proxy `get` and `set` traps
-  do not run for accessors of debugged code, and property reads and assignments of interpreted
-  frames also run `getOwnPropertyDescriptor` and `getPrototypeOf` traps, and so can conversions of a
-  proxy and calls on it of debugged functions that debugged code does not make itself, without
-  arguments or in a computation, where its `ownKeys` trap can run too. Error stacks can start at
-  lively.context helpers (`__lvCall`, `__lvMethod`, …) and name `eval at evaluateInGlobalScope` for
-  rewritten frames, and the stack of an error that the top-level code of any module throws holds
-  frames of lively.modules (`evaluateOwnSource`). Destructuring errors can name internal values
-  (`__lvPatternValue(...)`), and interpreted frames throw shorter messages that name values (`Cannot
-  destructure undefined`, `1 is not a function`). Debugged object-literal methods with computed keys
-  have the name `''` and debugger labels such as `undefined`, and the scope list of a class method
-  frame shows its class as `__lively_class__`, that of the frame of a debugger Array method its
-  helpers (`arrayCallback`, `rewrittenArrayMethods`, …).
+  `_cachedAst`, …), and a parameter named like the frame state of its rewritten function (`__0`, …)
+  holds that state. Restored closures have `length` 0, and arrow functions construct with `new` in
+  interpreted frames and, with a `prototype`, after a restore. Proxy `get` and `set` traps do not
+  run for accessors of debugged code, and property reads and assignments of interpreted frames also
+  run `getOwnPropertyDescriptor` and `getPrototypeOf` traps, and so can conversions of a proxy and
+  calls on it of debugged functions that debugged code does not make itself, without arguments or in
+  a computation, where its `ownKeys` trap can run too. Error stacks can start at lively.context
+  helpers (`__lvCall`, …) and name `eval at evaluateInGlobalScope` for rewritten frames, and the
+  stack of an error that the top-level code of any module throws holds frames of lively.modules
+  (`evaluateOwnSource`). Destructuring errors can name internal values (`__lvPatternValue(...)`),
+  and interpreted frames throw shorter messages that name values (`Cannot destructure undefined`, `1
+  is not a function`) and convert an object key of a member assignment once, before its value.
+  Debugged object-literal methods with computed keys have the name `''` and debugger labels such as
+  `undefined`, and the scope list of a class method frame shows its class as `__lively_class__`,
+  that of the frame of a debugger Array method its helpers (`arrayCallback`, …).
 - **Modules.** Compiled module code keeps variables named like some globals out of the recorder
   (`escape`, `atob`, `fetch`, `self`, `closed`, `performance`, …, in the browser also `URL`,
   `TextEncoder`, `Request`, `Response`): Step Into a function of a module without interception that
@@ -411,59 +411,59 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   during the top-level `await` as the module's own, which runs its declaration's source. After a
   save whose evaluation throws before it assigns a top-level arrow function or function expression,
   the toggle runs the function's new source in place of the earlier function that the variable still
-  holds. While interception applies, a `fastLoad=false` world downloads a module whose source or id
-  mentions the word `debugger` at every load. Debugged code throws a ReferenceError for a module
-  variable that only a top-level `for (var …)` head declares. Functions, methods and instances from
-  before a reload of their module, and the closures and classes that they create, run with the
-  variables of its earlier evaluation, also debugged, and their restored frames with those of its
-  current one; an exported variable that they assign changes only in the earlier one, while natively
-  the new module's export takes the value as well. Intercepted code from before a `renameTo`, as of
-  a component or package rename, follows the toggle of `module(oldId)`, which throws `ENOENT` for
-  `true` without the old file. A Save Module whose evaluation throws writes the file all the same,
-  so the next save of another edit asks whether to overwrite changes made outside the debugger.
-- **Stepping.** A stopping setter of debugged code that a destructuring target assigns (`[o.p] =
-  items`, in an intercepted module also `({ a: o.p } = src)`) runs and stops again at each Proceed
-  or step. Return runs the pending `finally` blocks of the frames above its frame as closing the
-  debugger does, logging their exceptions to the console, and those of its own frame as a `return`
-  at its position does, stopping again before an exception of one leaves the frame. An interpreted
-  `for…of` loop whose head pattern throws (`const { name }` for a `null` element) leaves its
-  iterator open; a rejected `await` in its head pattern, or an exception there after a stop, ends
-  the loop without an error (`for (const { name, data = await load(name) } of items)`), and one over
-  an object whose debugged `[Symbol.iterator]()` method stops runs no iterations after the stop. In
-  rewritten code, a stop in what a parameter pattern reads, such as a getter or the body of a native
-  generator that an array pattern iterates, ends the pattern: after resuming, the function's body
-  does not run and its caller receives the value of the stopped call; a stopping getter that an
-  object spread reads in a literal with accessors of its own runs twice; after a stop under a nested
-  pattern with a computed key (`const { [k]: { s } } = o`), resuming reads the outer property again,
-  Step Into at every step. Resuming after an `await` or a stop in a default value of an array
-  pattern iterates the pattern's value again, so with a one-shot iterator such as a generator the
-  elements from that default on receive later values or `undefined` (`const [a, b = await f(), c] =
-  gen()`). Resuming after a stop in a catch parameter pattern, at a default or getter (`catch ({ b =
-  d() })`) or at its exception (`catch ({ message })` of a `throw undefined`), throws a
-  ReferenceError. In rewritten code, the exception of an operation that Interception does not list,
-  such as BigInt arithmetic with a number or a read of a `let` binding before its declaration, stops
-  at the expression that completed last before it (or the first statement); in a loop Retry
-  evaluates that expression again, otherwise it continues after it, as does the computation where no
-  window can open: the operation runs twice. An exception in a function that the debugger interprets
-  stops in its rewritten caller, without its frame; Retry calls it again. Restart Frame fails on the
-  frame of a debugger Array method (`SyntaxError` for `function forEach() { [native code] }`). A
-  constructor that calls `super(…)` starts at its header, where Run to Cursor runs it to its end.
-- **Saving.** Not saved: timers, sockets, OS handles, properties whose getter throws and the frozen
-  or sealed state of objects. Accessor properties restore as data properties, template objects as
-  copies like arrays, undefined array elements as `null`, and instances of module classes gain an
-  own `_state` property, which rest, spread and `Object.keys` see. Dates, regular expressions (with
-  `lastIndex`), Number, String and Boolean objects, ArrayBuffers, DataViews and typed arrays are
-  saved by value in every snapshot, without their own properties; references to one instance share
-  it, while views of one ArrayBuffer restore with buffers of their own; instances of subclasses of
-  Map and Set do not restore. A restored loop over a Map or Set continues after the last entry it
-  visited that the collection still holds, so one that deleted and re-added that entry skips the
-  entries it has not visited. A frame saves only the computed values of the statements that contain
-  its position; a stop deep in a recursion saves completely, but data nested more than 100
-  properties from the snapshot root refuses the save (`Stopping serializer`), and a saved
-  `System.get('@lively-env')` bloats the snapshot. In a restored rewritten frame, a closure that a
-  parameter default creates indirectly (`g = wrap(() => a)`) is `undefined`. A restored stop in an
-  async generator that `for await` consumes yields its last value again. Proceed from a restored
-  stop in a non-class function called with `new` stops again and gives no instance.
+  holds. Debugged code throws a ReferenceError for a module variable that only a top-level `for (var
+  …)` head declares. Functions, methods and instances from before a reload of their module, and the
+  closures and classes that they create, run with the variables of its earlier evaluation, also
+  debugged, and their restored frames with those of its current one; an exported variable that they
+  assign changes only in the earlier one, while natively the new module's export takes the value as
+  well. Intercepted code from before a `renameTo`, as of a component or package rename, follows the
+  toggle of `module(oldId)`, which throws `ENOENT` for `true` without the old file. A Save Module
+  whose evaluation throws writes the file all the same, so the next save of another edit asks
+  whether to overwrite changes made outside the debugger.
+- **Stepping.** A stopping debugged setter that a destructuring target assigns (`[o.p] = items`, in
+  an intercepted module also `({ a: o.p } = src)`) runs and stops again at each Proceed or step, but
+  in a function that debugged code calls, the second Proceed returns `undefined` from it. Return
+  runs the pending `finally` blocks of the frames above its frame as closing the debugger does,
+  logging their exceptions to the console, and those of its own frame as a `return` at its position
+  does, stopping again before an exception of one leaves the frame. An interpreted `for…of` loop
+  whose head pattern throws (`const { name }` for a `null` element) leaves its iterator open; a
+  rejected `await` in its head pattern, or an exception there after a stop, ends the loop without an
+  error (`for (const { name, data = await load(name) } of items)`), and one over an object whose
+  debugged `[Symbol.iterator]()` method stops runs no iterations after the stop. In rewritten code,
+  a stop in what a parameter pattern reads, such as a getter or the body of a native generator that
+  an array pattern iterates, ends the pattern: after resuming, the function's body does not run and
+  its caller receives the value of the stopped call; a stopping getter that an object spread reads
+  in a literal with accessors of its own runs twice; after a stop under a nested pattern with a
+  computed key (`const { [k]: { s } } = o`), resuming reads the outer property again, Step Into at
+  every step. Resuming after an `await` or a stop in a default value of an array pattern iterates
+  the pattern's value again, so with a one-shot iterator such as a generator the elements from that
+  default on receive later values or `undefined` (`const [a, b = await f(), c] = gen()`). Resuming
+  after a stop in a catch parameter pattern, at a default or getter (`catch ({ b = d() })`) or at
+  its exception (`catch ({ message })` of a `throw undefined`), throws a ReferenceError. In
+  rewritten code, the exception of an operation that Interception does not list, such as BigInt
+  arithmetic with a number or a read of a `let` binding before its declaration, stops at the
+  expression that completed last before it (or the first statement); in a loop Retry evaluates that
+  expression again, otherwise it continues after it, as does the computation where no window can
+  open: the operation runs twice. An exception in a function that the debugger interprets stops in
+  its rewritten caller, without its frame; Retry calls it again. Restart Frame fails on the frame of
+  a debugger Array method (`SyntaxError` for `function forEach() { [native code] }`). A constructor
+  that calls `super(…)` starts at its header, where Run to Cursor runs it to its end.
+- **Saving.** Not saved: timers, sockets, OS handles, symbol-keyed properties, properties whose
+  getter throws and the frozen or sealed state of objects. Accessor properties restore as data
+  properties, template objects as copies like arrays, undefined array elements as `null`, and
+  instances of module classes gain an own `_state` property, which rest, spread and `Object.keys`
+  see. Dates, regular expressions (with `lastIndex`), Number, String and Boolean objects,
+  ArrayBuffers, DataViews and typed arrays are saved by value in every snapshot, without their own
+  properties; references to one instance share it, while views of one ArrayBuffer restore with
+  buffers of their own; instances of subclasses of Map and Set do not restore. A restored loop over
+  a Map or Set continues after the last entry it visited that the collection still holds, so one
+  that deleted and re-added that entry skips the rest. A frame saves only the computed values of the
+  statements that contain its position; a stop deep in a recursion saves completely, but data nested
+  more than 100 properties from the snapshot root refuses the save (`Stopping serializer`), and a
+  saved `System.get('@lively-env')` bloats the snapshot. In a restored rewritten frame, a closure
+  that a parameter default creates indirectly (`g = wrap(() => a)`) is `undefined`. A restored stop
+  in an async generator that `for await` consumes yields its last value again. Proceed from a
+  restored stop in a non-class function called with `new` stops again and gives no instance.
 
 ## Tests
 
