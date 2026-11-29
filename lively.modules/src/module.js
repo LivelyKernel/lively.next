@@ -941,8 +941,9 @@ class ModuleInterface {
   /**
    * Enables (`true`) or disables debugging of the loaded module without evaluating it again. The setting is also the
    * module's last setting, which the code of its earlier evaluations follows, also after later reloads and unloads
-   * (see explicitDebugging); on an interface that a reload or an unload replaced, it applies only to that code.
-   * Enabling records for debugging, as compiled code for debugging records them, the classes and functions that the
+   * (see explicitDebugging). On an interface that a reload or an unload replaced, it sets that last setting for the code
+   * of every earlier evaluation and leaves the interface that the module has as it is; enabling there wraps none of the
+   * earlier code, whose recorder is gone. Enabling records for debugging, as compiled code for debugging records them, the classes and functions that the
    * module's evaluation of its source created for its class and function declarations, for its default export and for
    * its top-level variables declared with an arrow function or a function expression that only their declaration
    * assigns. Other functions of its top-level declarations, such as the methods of object literals or the functions
