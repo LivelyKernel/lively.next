@@ -286,7 +286,8 @@ of the bundle (`_object_spread$v`), or their module.
   frame, the saved getter or setter) of the class that defines the frame's method, also in a frame
   that an override reached through `super`, for another method or a closure the receiver's function
   of that name (`const remove = () => …` in a Morph method restarts `Morph#remove`; Apply Saved
-  Method refuses; none for the `get ()` or `set ()` of a managed property), or, for a top-level
+  Method refuses; none for the `get ()` or `set ()` of a managed property, or for any function named
+  `get` or `set` outside a class, such as `{ get (k) {…} }`), or, for a top-level
   function, the one its module recorder holds by name; the status line tells whether the frame
   continues or restarts in the saved source. Apply Saved Method continues only if the executed code,
   the arguments, the expressions it has computed and the `let`, `const` and function declarations of
@@ -434,9 +435,12 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   function's body does not run and its caller receives the value of the stopped call; a stopping
   getter that an object spread reads in a literal with accessors of its own runs twice; after a stop
   under a nested pattern with a computed key (`const { [k]: { s } } = o`), resuming reads the outer
-  property again, Step Into at every step. Resuming after an `await` or a stop in a default value of
-  an array pattern iterates the pattern's value again, so with a one-shot iterator such as a
-  generator the elements from that default on receive later values or `undefined`
+  property again, Step Into at every step. A stopping getter of the value of an assignment pattern
+  with member targets (`({ w: s.width } = src)`) stops again at every resume, a restore of it throws
+  a ReferenceError, and a native caller's further call runs it until the 100,000-stop limit ends it.
+  Resuming after an `await` or a stop in a default value of an array pattern iterates the pattern's
+  value again, so with a one-shot iterator such as a generator the elements from that default on
+  receive later values or `undefined`
   (`const [a, b = await f(), c] = gen()`). Resuming after a stop in a catch parameter pattern, at a
   default or getter (`catch ({ b = d() })`) or at its exception (`catch ({ message })` of a
   `throw undefined`), throws a ReferenceError. In rewritten code, the exception of an operation that
