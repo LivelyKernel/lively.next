@@ -419,8 +419,8 @@ export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoun
 const runPastLimit = 100000;
 /**
  * Resume the stopped `continuation` with `options`, whose computation ran past `count` stops without completing.
- * After runPastLimit stops, the computation ends with an Error for its native caller instead: each resume of a
- * computation can reach a stop again, as a stopping setter that a destructuring target assigns does.
+ * After runPastLimit stops, the computation ends with an Error for its native caller instead, also one whose resumes
+ * reach a stop again each time.
  */
 export function resumePast(continuation, count, options) {
   if (count < runPastLimit) return continuation.resume(options);
@@ -1145,9 +1145,10 @@ function step(continuation, action, frame) {
  * (see methodHolderOfFrame). The method of a constructor frame is the initializer (`lively-instance-initialize`) of
  * the prototype, under which the class system (lively.classes) installs the constructor method of a class: the
  * `constructor` of the prototype is the class itself. The method of a getter or setter frame, which runtimeFunctionAst
- * names `get <key>` or `set <key>`, is the getter or setter of the property `<key>`. A frame without a receiver, or
- * with the global object as receiver, runs a function rather than a method. Rewritten, interpreted and restored
- * functions are code that the debugger runs, not saved source.
+ * names `get <key>` or `set <key>`, is the getter or setter of the property `<key>`. A frame of the getter or setter
+ * of a property list (see runsListedAccessor) has no saved method: the receiver's method of that name is another
+ * function. A frame without a receiver, or with the global object as receiver, runs a function rather than a method.
+ * Rewritten, interpreted and restored functions are code that the debugger runs, not saved source.
  */
 function savedMethodForFrame(frame) {
   const original = frame.func.originalFunction || frame.func.asFunction();
@@ -1155,6 +1156,7 @@ function savedMethodForFrame(frame) {
   const name = frame.constructorInvocation ? Symbol.for('lively-instance-initialize')
     : key || original && (original.methodName || original.displayName || original.name);
   const meta = original?.[Symbol.for('lively-object-meta')];
+  if (runsListedAccessor(frame)) return;
   let owner = methodHolderOfFrame(frame);
   while (owner && name) {
       const descriptor = Object.getOwnPropertyDescriptor(owner, name);
@@ -1168,18 +1170,32 @@ function savedMethodForFrame(frame) {
 }
 
 /**
- * The object at which savedMethodForFrame looks up the method of `frame`: for a method of a class, the class (for a
- * static method) or its prototype, otherwise the receiver. lively.modules binds the class that defines a method as
- * `__lively_class__` in the scope that the method is created in (see debugClassChanges), which a restored frame keeps.
- * The holder is found on the receiver's prototype chain, behind an own property of the receiver and behind the
- * overrides of subclasses, whose calls reach the method through super. For a receiver whose chain holds neither the
- * class nor its prototype, such as an instance whose class has a mixin that a module evaluation created anew, it is
- * the class for a class receiver and the prototype otherwise.
+ * The class that defines the method of `frame`, or undefined: lively.modules binds it as `__lively_class__` in the
+ * scope that the method is created in (see debugClassChanges), which a restored frame keeps.
+ */
+function classOfFrame(frame) {
+  const scope = frame.func.outerScope()?.getMapping();
+  const declaring = scope && Object.prototype.hasOwnProperty.call(scope, '__lively_class__') && scope.__lively_class__;
+  return typeof declaring === 'function' ? declaring : undefined;
+}
+
+/**
+ * Whether `frame` runs a `get ()` or `set ()` that no class defines: the getter or setter of a property list, such as
+ * of a managed property of lively.classes (`get () {}` in `static get properties`).
+ */
+function runsListedAccessor(frame) { return /^[gs]et$/.test(frame.func.name()) && !classOfFrame(frame); }
+
+/**
+ * The object at which savedMethodForFrame looks up the method of `frame`: for a method of a class (see classOfFrame),
+ * the class (for a static method) or its prototype, otherwise the receiver. The holder is found on the receiver's
+ * prototype chain, behind an own property of the receiver and behind the overrides of subclasses, whose calls reach
+ * the method through super. For a receiver whose chain holds neither the class nor its prototype, such as an instance
+ * whose class has a mixin that a module evaluation created anew, it is the class for a class receiver and the
+ * prototype otherwise.
  */
 function methodHolderOfFrame(frame) {
-  const receiver = frame.thisObj === Global ? undefined : frame.thisObj, scope = frame.func.outerScope()?.getMapping();
-  const declaring = scope && Object.prototype.hasOwnProperty.call(scope, '__lively_class__') && scope.__lively_class__;
-  if (typeof declaring !== 'function' || receiver == null) return receiver;
+  const receiver = frame.thisObj === Global ? undefined : frame.thisObj, declaring = classOfFrame(frame);
+  if (!declaring || receiver == null) return receiver;
   for (let owner = receiver; owner; owner = Object.getPrototypeOf(owner)) {
       if (owner === declaring || owner === declaring.prototype) return owner;
   }
@@ -1229,8 +1245,11 @@ function savedFunctionForFrame(frame) {
     if (typeof current === 'function' && !isDebuggerCode(current)) return current;
   }
   if (evaluatedAgainWithout(frame, recorderOfScope(outer))) {
-    throw new DebuggerActionError('The debugger cannot find the saved source of the selected frame, which runs a closure or a function' +
-      ' that its module does not hold by its name: restart the frame of the method or the top-level function that created it.');
+    throw new DebuggerActionError(runsListedAccessor(frame)
+      ? 'The debugger cannot find the saved source of the selected frame, which runs the getter or setter of a property list,' +
+        ' such as of a managed property: restart the frame that reads or assigns the property.'
+      : 'The debugger cannot find the saved source of the selected frame, which runs a closure or a function' +
+        ' that its module does not hold by its name: restart the frame of the method or the top-level function that created it.');
   }
 }
 
@@ -1527,7 +1546,7 @@ export class Continuation {
           }
           computed[newNode.astIndex] = frame.alreadyComputed[oldNode.astIndex];
       }
-      const remapKey = key => key.replace(/^(__forOf_|__forInKeys_|__delegate_|__yieldValue_|__finally_|__setterResult_|__copy_)(\d+)$/, (key, prefix, index) =>
+      const remapKey = key => key.replace(/^(__forOf_|__forInKeys_|__delegate_|__yieldValue_|__finally_|__setterResult_|__copy_|__assignObject_|__assignKey_)(\d+)$/, (key, prefix, index) =>
           indices.has(Number(index)) ? prefix + indices.get(Number(index)) : key);
       for (const [key, value] of Object.entries(frame.alreadyComputed)) {
           if (!/^\d+$/.test(key)) computed[remapKey(key)] = value;

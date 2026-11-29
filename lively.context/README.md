@@ -263,7 +263,7 @@ of the bundle (`_object_spread$v`), or their module.
   restored frame holds copies of the objects it held, an array a copy for each reference, while its
   module, static class fields and the native caller of the stop keep the originals: a recursion
   collecting into an array it passes down (`collect(child, out)`) returns after a restore only what
-  it collected before the save, and `registry.total += g()` stopped in `g` updates a copy.
+  it collected before the save.
 - **Saved ids.** Objects other than morphs keep their `id` and `_rev` and stay apart from objects
   and morphs with equal ids. An object that the world holds too restores as one object with the
   world's; world loading sets its `id` to `null`, as of every object with an `id` in a world
@@ -285,16 +285,17 @@ of the bundle (`_object_spread$v`), or their module.
   frame, the saved getter or setter) of the class that defines the frame's method, also in a frame
   that an override reached through `super`, for another method or a closure the receiver's function
   of that name (`const remove = () => …` in a Morph method restarts `Morph#remove`; Apply Saved
-  Method refuses), or, for a top-level function, the one its module recorder holds by name; the
-  status line tells whether the frame continues or restarts in the saved source. Apply Saved Method
-  continues only if the executed code, the arguments, the expressions it has computed and the `let`,
-  `const` and function declarations of the blocks around the current statement are unchanged;
-  otherwise it names the change and asks for Restart Frame, which repeats the effects of what runs
-  again. Both fail for a closure whose module was evaluated again without the frame's source; a
-  closure in a method of a top-level object literal continues in the old closure while the module
-  has no top-level function declarations or classes, and fails after any saved edit otherwise. The
-  source pane marks no current line, and Run to Cursor refuses, while it shows a draft, a saved edit
-  before Apply Saved Method or Restart Frame, or a reloaded module's changed file.
+  Method refuses; none for the `get ()` or `set ()` of a managed property), or, for a top-level
+  function, the one its module recorder holds by name; the status line tells whether the frame
+  continues or restarts in the saved source. Apply Saved Method continues only if the executed code,
+  the arguments, the expressions it has computed and the `let`, `const` and function declarations of
+  the blocks around the current statement are unchanged; otherwise it names the change and asks for
+  Restart Frame, which repeats the effects of what runs again. Both fail for a closure whose module
+  was evaluated again without the frame's source; a closure in a method of a top-level object
+  literal continues in the old closure while the module has no top-level function declarations or
+  classes, and fails after any saved edit otherwise. The source pane marks no current line, and Run
+  to Cursor refuses, while it shows a draft, a saved edit before Apply Saved Method or Restart
+  Frame, or a reloaded module's changed file.
 - **Workspaces.** The first doit of a JavaScript workspace imports the workspace module and so runs
   the whole workspace text (#1841): that run stops at a `debugger;` of the text, which intercepts
   the module, and in the functions that the text calls, whose stops the doit runs past. A
@@ -420,34 +421,32 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   toggle of `module(oldId)`, which throws `ENOENT` for `true` without the old file. A Save Module
   whose evaluation throws writes the file all the same, so the next save of another edit asks
   whether to overwrite changes made outside the debugger.
-- **Stepping.** A stopping debugged setter that a destructuring target assigns (`[o.p] = items`, in
-  an intercepted module also `({ a: o.p } = src)`) runs and stops again at each Proceed or step, but
-  in a function that debugged code calls, the second Proceed returns `undefined` from it. Return
-  runs the pending `finally` blocks of the frames above its frame as closing the debugger does,
-  logging their exceptions to the console, and those of its own frame as a `return` at its position
-  does, stopping again before an exception of one leaves the frame. An interpreted `for…of` loop
-  whose head pattern throws (`const { name }` for a `null` element) leaves its iterator open; a
-  rejected `await` in its head pattern, or an exception there after a stop, ends the loop without an
-  error (`for (const { name, data = await load(name) } of items)`), and one over an object whose
-  debugged `[Symbol.iterator]()` method stops runs no iterations after the stop. In rewritten code,
-  a stop in what a parameter pattern reads, such as a getter or the body of a native generator that
-  an array pattern iterates, ends the pattern: after resuming, the function's body does not run and
-  its caller receives the value of the stopped call; a stopping getter that an object spread reads
-  in a literal with accessors of its own runs twice; after a stop under a nested pattern with a
-  computed key (`const { [k]: { s } } = o`), resuming reads the outer property again, Step Into at
-  every step. Resuming after an `await` or a stop in a default value of an array pattern iterates
-  the pattern's value again, so with a one-shot iterator such as a generator the elements from that
-  default on receive later values or `undefined` (`const [a, b = await f(), c] = gen()`). Resuming
-  after a stop in a catch parameter pattern, at a default or getter (`catch ({ b = d() })`) or at
-  its exception (`catch ({ message })` of a `throw undefined`), throws a ReferenceError. In
-  rewritten code, the exception of an operation that Interception does not list, such as BigInt
-  arithmetic with a number or a read of a `let` binding before its declaration, stops at the
-  expression that completed last before it (or the first statement); in a loop Retry evaluates that
-  expression again, otherwise it continues after it, as does the computation where no window can
-  open: the operation runs twice. An exception in a function that the debugger interprets stops in
-  its rewritten caller, without its frame; Retry calls it again. Restart Frame fails on the frame of
-  a debugger Array method (`SyntaxError` for `function forEach() { [native code] }`). A constructor
-  that calls `super(…)` starts at its header, where Run to Cursor runs it to its end.
+- **Stepping.** Return runs the pending `finally` blocks of the frames above its frame as closing
+  the debugger does, logging their exceptions to the console, and those of its own frame as a
+  `return` at its position does, stopping again before an exception of one leaves the frame. An
+  interpreted `for…of` loop whose head pattern throws (`const { name }` for a `null` element) leaves
+  its iterator open; a rejected `await` in its head pattern, or an exception there after a stop,
+  ends the loop without an error (`for (const { name, data = await load(name) } of items)`), and one
+  over an object whose debugged `[Symbol.iterator]()` method stops runs no iterations after the
+  stop. In rewritten code, a stop in what a parameter pattern reads, such as a getter or the body of
+  a native generator that an array pattern iterates, ends the pattern: after resuming, the
+  function's body does not run and its caller receives the value of the stopped call; a stopping
+  getter that an object spread reads in a literal with accessors of its own runs twice; after a stop
+  under a nested pattern with a computed key (`const { [k]: { s } } = o`), resuming reads the outer
+  property again, Step Into at every step. Resuming after an `await` or a stop in a default value of
+  an array pattern iterates the pattern's value again, so with a one-shot iterator such as a
+  generator the elements from that default on receive later values or `undefined`
+  (`const [a, b = await f(), c] = gen()`). Resuming after a stop in a catch parameter pattern, at a
+  default or getter (`catch ({ b = d() })`) or at its exception (`catch ({ message })` of a
+  `throw undefined`), throws a ReferenceError. In rewritten code, the exception of an operation that
+  Interception does not list, such as BigInt arithmetic with a number or a read of a `let` binding
+  before its declaration, stops at the expression that completed last before it (or the first
+  statement); in a loop Retry evaluates that expression again, otherwise it continues after it, as
+  does the computation where no window can open: the operation runs twice. An exception in a
+  function that the debugger interprets stops in its rewritten caller, without its frame; Retry
+  calls it again. Restart Frame fails on the frame of a debugger Array method (`SyntaxError` for
+  `function forEach() { [native code] }`). A constructor that calls `super(…)` starts at its header,
+  where Run to Cursor runs it to its end.
 - **Saving.** Not saved: timers, sockets, OS handles, symbol-keyed properties, properties whose
   getter throws and the frozen or sealed state of objects. Accessor properties restore as data
   properties, template objects as copies like arrays, undefined array elements as `null`, and

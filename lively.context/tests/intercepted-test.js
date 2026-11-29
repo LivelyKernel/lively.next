@@ -338,16 +338,18 @@ describe('intercepted module semantics', function () {
     } finally { runtime.notify = notify; console.warn = warn; }
   });
 
-  it('ends with an Error for its native caller a call that runs past a stop which each of its resumes reaches again', async () => {
+  it('runs a native caller\'s further call past the stop of a setter that a destructuring target assigns, once', async () => {
     // A native caller resizes a size twice, as a drag handler does. Its resize assigns the width with an array pattern,
-    // whose stopping setter runs and stops again at each resume: the first call opens a window, and the second call runs
-    // past that stop until the debugger ends its computation after 100000 stops.
+    // whose setter stops: the first call opens a window, and the second call runs past that stop within 2 s, runs the
+    // setter's body once and returns the area.
     const notify = runtime.notify, size = new fixture.Size();
     runtime.notify = () => {};
     try {
-      const first = size.resize(2, 3), stop = await nextStop();
-      expect(() => size.resize(3, 3)).throws(Error, 'Lively debugger: a computation ran past 100000 stops without ' +
-        'completing, so the debugger ends it; it may reach its stop in set width again at every resume');
+      const first = size.resize(2, 3), stop = await nextStop(), started = Date.now();
+      size.widths = 0;
+      expect(size.resize(3, 3), 'the further call').equals(9);
+      expect(Date.now() - started, 'milliseconds of the further call').below(2000);
+      expect(size.widths, 'runs of the setter body').equals(1);
       stop.callbacks.onCancel();
       expect(await first, 'closing the window resolves the first call').equals(undefined);
     } finally { runtime.notify = notify; }

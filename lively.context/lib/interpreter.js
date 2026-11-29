@@ -426,16 +426,26 @@ export class Interpreter {
 
   /**
    * The object and the key of the member expression `node`, each evaluated once: a read of `node` that
-   * follows uses them instead of evaluating them again.
+   * follows uses them instead of evaluating them again. The member assignment or update `assignment` keeps
+   * them in slots of its frame in each evaluation, as its rewritten code does (see memberUpdate in rewriter.js):
+   * a frame that resumes in the assignment after one of them takes it from its slot, unless the frame resumes at
+   * an exception of the member read, whose operands run again.
    */
-  memberReference(node, state) {
-    this.accept(node.object, state);
-    const object = state.result;
-    let key = node.property.name;
-    if (node.property.type !== 'Identifier' || node.computed) {
-      this.accept(node.property, state);
-      key = toPropertyKey(state.result);
-    }
+  memberReference(node, state, assignment) {
+    const frame = state.currentFrame, pc = assignment && frame.isResuming() && frame.getPC();
+    const encloses = (outer, inner) => outer.start <= inner.start && outer.end >= inner.end;
+    let after = pc && encloses(assignment, pc) && (pc !== node || frame.isAlreadyComputed(node));
+    const evaluate = (part, name) => {
+      const slot = name + assignment?.astIndex;
+      // A frame that resumes inside the object or the key continues there, and evaluates the key after the object again.
+      if (after && encloses(part, pc)) after = false;
+      else if (after && Object.prototype.hasOwnProperty.call(frame.alreadyComputed, slot)) return frame.alreadyComputed[slot];
+      this.accept(part, state);
+      if (assignment) frame.alreadyComputed[slot] = state.result;
+      return state.result;
+    };
+    const object = evaluate(node.object, '__assignObject_');
+    const key = node.property.type !== 'Identifier' || node.computed ? toPropertyKey(evaluate(node.property, '__assignKey_')) : node.property.name;
     return state.memberReference = {node, object, key};
   }
 
@@ -1430,7 +1440,15 @@ export class Interpreter {
    */
   bindPattern(node, value, state, bind) {
     if (node.type === 'Identifier') return bind(node, value);
-    if (node.type === 'MemberExpression') { state.result = value; return this.setSlot(node, state); }
+    if (node.type === 'MemberExpression') {
+      // A frame that resumes at the target after its setter returned goes on with the next target. The record of the
+      // target is the result of its setter in this evaluation.
+      const frame = state.currentFrame;
+      if (frame.resumesAt(node) && frame.isAlreadyComputed(node)) { frame.resumesNow(); return; }
+      delete frame.alreadyComputed[node.astIndex];
+      state.result = value;
+      return this.setSlot(node, state);
+    }
     if (node.type === 'RestElement') return this.bindPattern(node.argument, value, state, bind);
     if (node.type === 'AssignmentPattern') {
       if (value === undefined) { this.accept(node.right, state); value = state.result; }
@@ -1683,7 +1701,7 @@ export class Interpreter {
    * `read` is set, and assign the result. The expression's value is `result(assigned)`.
    */
   assign(node, target, state, read, value, result = assigned => assigned) {
-    const reference = target.type === 'MemberExpression' && this.memberReference(target, state);
+    const reference = target.type === 'MemberExpression' && this.memberReference(target, state, node);
     let current;
     if (read) {
       this.accept(target, state);
@@ -2404,9 +2422,11 @@ export class Frame {
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     const resumed = this.resumedComputations();
-    // The keys that member assignments keep for their marks are left out (see memberUpdate in rewriter.js).
+    // The objects that member assignments keep, and their keys other than strings and numbers, are left out: a restored
+    // frame evaluates them again, which gives it the objects and symbols of its module rather than copies (see memberReference).
+    const leftOut = (key, value) => key.startsWith('__assignObject_') || key.startsWith('__assignKey_') && !['string', 'number'].includes(typeof value);
     const computed = Object.fromEntries(Object.entries(this.alreadyComputed)
-      .filter(([key, value]) => !isThenable(value) && !key.startsWith('__assignKey_') && (!resumed || !/^\d+$/.test(key) || resumed.has(Number(key)))));
+      .filter(([key, value]) => !isThenable(value) && !leftOut(key, value) && (!resumed || !/^\d+$/.test(key) || resumed.has(Number(key)))));
     addFn('alreadyComputed', computed);
     warnUnsavedFunction(pool, 'the receiver', this.thisObj);
     if (this.arguments) Array.from(this.arguments).forEach((value, index) => warnUnsavedFunction(pool, 'argument ' + index, value));

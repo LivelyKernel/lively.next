@@ -655,6 +655,52 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restarts and applies the getter of a managed property, not the get method of its receiver, in a live and a restored stop', async () => {
+    const file = resource('local://closure-persistence/managed.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    // Gauge has the managed property level, whose getter stops once; its superclass Named has a get(name) method, as
+    // Morph does. After an edit of the getter, the live stop refuses both actions, and the restored one continues in the
+    // getter as it ran.
+    const source = 'class Named { get (name) { return "GET " + name; } }\n' +
+      'class Gauge extends Named {\n' +
+      '  static get properties () {\n' +
+      '    return { level: { get () { if (this.stops) { this.stops--; debugger; } return this._state.level; } } };\n' +
+      '  }\n' +
+      '}\n' +
+      'export function read () { const g = new Gauge(); g._state = { level: 3 }; g.stops = 1; return g.level; }\n';
+    const edited = source.replace('return this._state.level;', 'return this._state.level * 100;');
+    const refusal = 'The debugger cannot find the saved source of the selected frame, which runs the getter or setter of a property list,' +
+      ' such as of a managed property';
+    await file.write(source);
+    try {
+      const {read} = await System.import(file.url), results = {live: [], restored: []};
+      for (const [kind, outcomes] of Object.entries(results)) {
+        for (const [action, edit] of [['restartFrame', false], ['applySavedMethod', false], ['restartFrame', true], ['applySavedMethod', true]]) {
+          await mod.changeSource(source, {doSave: false});
+          const pending = read(), {continuation, callbacks} = stops.shift();
+          const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+          if (edit) await mod.changeSource(edited, {doSave: false});
+          let result, failure;
+          try { result = await stopped[action](); } catch (error) { failure = error.message.split(':')[0]; }
+          for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
+          callbacks.onComplete(result?.isContinuation ? undefined : result);
+          outcomes.push([action, edit, failure || await Promise.resolve(pending).catch(error => 'rejected: ' + error.message)]);
+        }
+      }
+      expect(results, JSON.stringify(results)).deep.equals({
+        live: [['restartFrame', false, 3], ['applySavedMethod', false, 3], ['restartFrame', true, refusal], ['applySavedMethod', true, refusal]],
+        restored: [['restartFrame', false, 3], ['applySavedMethod', false, 3], ['restartFrame', true, 3], ['applySavedMethod', true, 3]]});
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await file.remove();
+    }
+  });
+
   it('saves the classes and functions that the modules of saved frames hold by reference and warns about other functions', async () => {
     const dir = 'local://closure-persistence/held/', warn = console.warn, warnings = [];
     const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];

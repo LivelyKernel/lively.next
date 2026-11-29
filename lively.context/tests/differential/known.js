@@ -88,8 +88,8 @@ const UNWOUND_ACCESSOR = readme('Native callers', 'in rewritten code, the getter
   'than in a callback of sort, filter, forEach, some, every, map, reduce or reduceRight, while that code runs for a read or an assignment of ' +
   'debugged code, stays in the computation: its stop unwinds through the uninstrumented code, whose rest does not run, a catch there receives ' +
   'the stop and the exceptions of the accessor as an [UNWIND] object, and the read of debugged code gives the value of the stopped getter');
-const REPEATED_STOP = readme('Appendix / Stepping; Interception', 'a stopping setter that a destructuring target in the first frame of a ' +
-  'computation assigns runs and stops again at each Proceed, and a computation that runs past it ends with an Error after 100,000 stops');
+const RESTORED_ASSIGNMENT = 'a restored frame evaluates the object of a member assignment again, so an assignment whose right side assigned ' +
+  'the variable of its object before the save assigns to the new object';
 const TOP_LEVEL_ARROW = 'a top-level arrow function of an intercepted module, which the debugger compiles from its own source, reads an undefined this as globalThis ' +
   'where it runs rewritten';
 
@@ -215,6 +215,7 @@ export const known = {
   'nativehooks*/hookAssignsItsPropertyAgain,ownerHookAdjustsSibling,recursionThroughNativeCaller stops': NESTED_NATIVE_CALLERS,
   'nativehooks,nativehooks@toggledDebug/hookAssignsItsPropertyAgain,ownerHookAdjustsSibling openFails': NATIVE_CALLER,
   'assignloops*/indexedLoop,whileLoop,compoundInLoop,objectPerIteration roundtrip rtStepOver': ARRAY_COPIES,
-  'assignloops*/fillTwiceNative proceed roundtrip': OPEN_STOP,
-  'repeatedstops/patternInScenario,patternInConversion proceed openFails': REPEATED_STOP
+  'assignloops*/fillTwiceNative,sumRowsTwiceNative proceed roundtrip': OPEN_STOP,
+  'assignloops*/objectAssignedInValue roundtrip rtStepOver': RESTORED_ASSIGNMENT,
+  'repeatedstops/patternInConversion proceed': CANNOT_WAIT
 };

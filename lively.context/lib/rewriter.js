@@ -2513,19 +2513,20 @@ export class RewriteVisitor extends BaseVisitor {
       const assign = (left, right) => node('AssignmentExpression', {operator: '=', left, right});
       const slot = name => node('MemberExpression', {object: node('Identifier', {name: '__lvComputed'}), property: node('Literal', {value: name}), computed: true});
       const result = slot('__setterResult_' + n.astIndex), setup = [];
-      // The mark takes a computed key that was evaluated once from a slot of its own, which a resumed frame neither
-      // reads nor saves: the frame evaluates the key again, as it does in each iteration of a loop.
-      const keySlot = () => slot('__assignKey_' + n.astIndex);
-      let object = this.patternExpression(target.object, rewriter), key = target.computed ? this.patternExpression(target.property, rewriter) : node('Identifier', {name: target.property.name});
+      // Each evaluation of the assignment keeps its object and computed key in slots of their own, from which a frame
+      // that resumes in it after they were evaluated takes them (see memberReference in interpreter.js).
+      const objectSlot = () => slot('__assignObject_' + n.astIndex), keySlot = () => slot('__assignKey_' + n.astIndex);
+      let object = assign(objectSlot(), this.patternExpression(target.object, rewriter));
+      let key = target.computed ? assign(keySlot(), this.patternExpression(target.property, rewriter)) : node('Identifier', {name: target.property.name});
       if (n.operator !== '=') {
           // The read and the write use the object and key that were evaluated once.
-          setup.push(assign(rewriter.computationReference(target.object.astIndex), object));
-          object = rewriter.computationReference(target.object.astIndex);
+          setup.push(object);
+          object = objectSlot();
           if (target.computed) {
-              setup.push(assign(keySlot(), key));
+              setup.push(key);
               key = keySlot();
           }
-      } else if (target.computed) key = assign(keySlot(), key);
+      }
       const member = () => node('MemberExpression', {object, property: key, computed: target.computed});
       const current = rewriter.computationReference(target.astIndex);
       const read = assign(current, sequence([rewriter.lastNodeExpression(target.astIndex), member()]));
