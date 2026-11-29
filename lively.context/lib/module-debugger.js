@@ -1,6 +1,6 @@
 import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, callOf, continueCall, writtenToString, adoptConstructor, withComputation, newComputation } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, callOf, continueCall, writtenToString, adoptConstructor, withComputation, newComputation, computationNumber, lastComputationNumber, withoutAssignments } from './exception.js';
 
 const constructorKey = Symbol.for('lively-debug-constructor'), superclassKey = Symbol.for('lively-instance-superclass'),
   initializerKey = Symbol.for('lively-instance-initialize');
@@ -29,12 +29,27 @@ export function installModuleDebugger (System, { open } = {}) {
   }
   let preparing = false;
   // The stops whose debugger windows are open or opening, until their computations settle (see deliver): the node of
-  // each stop, its debugger statement or the expression that threw, and the node of the function whose call started
-  // its computation.
-  const openStops = [], warnedStops = new WeakSet();
+  // each stop, its debugger statement or the expression that threw, the node of the function whose call started its
+  // computation, the number of the computation created last when its window opened (see newComputation), whether the
+  // window shows, and when a computation last ran past the stop with a message (see runPastOpenStop).
+  const openStops = [];
   const stopOf = continuation => {
     const frames = continuation.frames();
-    return {node: continuation.currentFrame.getPC(), entry: frames[frames.length - 1].func.node};
+    return {node: continuation.currentFrame.getPC(), entry: frames[frames.length - 1].func.node, since: lastComputationNumber()};
+  };
+  // The open stop that the stopped `continuation` runs past: one with its node and function whose window opened
+  // before the computation of the continuation started (see deliver).
+  const openStopFor = continuation => {
+    const {node, entry} = stopOf(continuation), created = computationNumber(continuation.computation);
+    return openStops.find(stop => stop.node === node && stop.entry === entry && created > stop.since);
+  };
+  // The stopped `continuation` runs past the open stop `stop`; a message tells it, at most once in five seconds per stop.
+  const runPastOpenStop = (stop, continuation) => {
+    const now = Date.now();
+    if (now - stop.noticed < 5000) return;
+    stop.noticed = now;
+    runtime.notify(`Lively debugger: ${continuation.currentFrame.func.name() || '<anonymous>'} runs past its stop: the ` +
+      `debugger window of that stop is ${stop.shown ? 'open' : 'opening'}`);
   };
   // The computation of the stopped `continuation` continues as without the debugger.
   const continueWithoutStopping = continuation => {
@@ -55,6 +70,14 @@ export function installModuleDebugger (System, { open } = {}) {
       const { openForContinuation } = await System.import(debuggerModule);
       return openForContinuation(continuation, System.global.$world, callbacks);
     }),
+    /** Show `message` as a status message of the world, or without a world in the console. */
+    notify (message) {
+      const world = System.global.$world;
+      try {
+        if (typeof world?.setStatusMessage === 'function') { world.setStatusMessage(message); return; }
+      } catch (error) { /* A world that cannot show the message leaves it to the console. */ }
+      console.warn(message);
+    },
     /**
      * The result of a captured computation for its caller: a completion as it is, or the promise of the result of the
      * debugger that a stop opens. A debugger statement stops automatically. An exception opens the debugger only for a
@@ -64,26 +87,26 @@ export function installModuleDebugger (System, { open } = {}) {
      * A thenable that the computation returns (see ReturnCompletion) settles the promise as it settles.
      * When the debugger cannot open, the computation continues as without the debugger: it runs past its stops, and
      * its exceptions, also the one it stopped at, reach the caller after the finally blocks around them ran.
-     * While the debugger window of a stop is open or opening, another call of the function whose call started its
-     * computation that reaches the same stop runs past it as without the debugger, unless debugged code makes the
-     * call directly (`direct`), as it calls an async function: the caller that calls the function again, such as a
-     * renderer, a timer or a loop of native code, receives the result of the call rather than another debugger.
+     * While the debugger window of a stop is open or opening, a call of the function whose call started its
+     * computation that starts a computation after the window opened and reaches the same stop runs past it as without
+     * the debugger, with a message (see notify), unless debugged code makes the call directly (`direct`), as it calls
+     * an async function: the caller that calls the function again, such as a renderer, a timer or a loop of native
+     * code, receives the result of the call rather than another debugger. A call whose computation started before,
+     * such as a hook that calls itself again through a property setter before its own stop, stops there.
      */
     deliver (result, passOn = false, direct = false) {
-      if (result?.isThrowCompletion) throw result.error;
-      if (result?.isReturnCompletion) return result.value;
-      if (!result?.isContinuation) return result;
-      if (result.reason === 'exception' && (passOn || !(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?.explicitDebugging))) throw result.exception;
-      const stop = stopOf(result);
-      if (!direct && openStops.some(({node, entry}) => node === stop.node && entry === stop.entry)) {
-        if (!warnedStops.has(stop.node)) {
-          warnedStops.add(stop.node);
-          console.warn(`Lively debugger: ${result.currentFrame.func.name() || '<anonymous>'} runs past its stop: the debugger window of that stop is open`);
-        }
+      for (let open; ;) {
+        if (result?.isThrowCompletion) throw result.error;
+        if (result?.isReturnCompletion) return result.value;
+        if (!result?.isContinuation) return result;
+        if (result.reason === 'exception' && (passOn || !(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?.explicitDebugging))) throw result.exception;
+        if (direct || !(open = openStopFor(result))) break;
+        runPastOpenStop(open, result);
         if (result.reason === 'exception') continueWithoutStopping(result);
-        const next = result.resume();
-        return typeof next?.then === 'function' ? next.then(next => runtime.deliver(next, passOn)) : runtime.deliver(next, passOn);
+        result = result.resume();
+        if (typeof result?.then === 'function') return result.then(next => runtime.deliver(next, passOn));
       }
+      const stop = stopOf(result);
       openStops.push(stop);
       let complete, fail;
       const promise = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
@@ -96,14 +119,17 @@ export function installModuleDebugger (System, { open } = {}) {
         release();
         if (value?.isThrowCompletion) fail(value.error); else complete(value?.isReturnCompletion ? value.value : value);
       };
-      const runPast = completion => typeof completion?.then === 'function' ? completion.then(runPast)
-        : completion?.isContinuation ? runPast(completion.resume()) : completion;
+      const runPast = completion => {
+        while (typeof completion?.then !== 'function' && completion?.isContinuation) completion = completion.resume();
+        return typeof completion?.then === 'function' ? completion.then(runPast) : completion;
+      };
       const runOn = error => {
         console.warn('Lively debugger: the debugger cannot open, so the computation runs on without stopping:', error);
         continueWithoutStopping(result);
         new Promise(resolve => resolve(runPast(result))).then(settle, error => { release(); fail(error); });
       };
-      new Promise(resolve => resolve(runtime.open(result.suspend(), { onComplete: settle, onCancel: () => settle(undefined) }))).catch(runOn);
+      new Promise(resolve => resolve(runtime.open(result.suspend(), { onComplete: settle, onCancel: () => settle(undefined) })))
+        .then(() => { stop.shown = true; }, runOn);
       return promise;
     },
     /** The result for the caller of a computation that unwound with `error` (see deliver). */
@@ -183,7 +209,7 @@ export function installModuleDebugger (System, { open } = {}) {
         }));
         const async = isAsync(compiled);
         // A call from instrumented code continues the captured computation.
-        if (debugSupportEnabled() && !async && !nativeCaller() && !fromNativeCaller) return invoke();
+        if (debugSupportEnabled() && !async && !nativeCaller() && !fromNativeCaller) return withoutAssignments(invoke);
         // The compiled function continues the call inside the computation that the call starts below.
         classified.native = false;
         // So does the call of a class's constructor method by the constructor function that instrumented code

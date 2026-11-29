@@ -4,9 +4,14 @@
 // callback or in a for loop, a morph's onChange reads its caption, and the setter that lively.bindings installs on a
 // connected instance of a debugged class calls the setter of the class. In a callback of an Array method and behind the
 // setter of lively.bindings the accessor is the call of a native caller (Native callers in the README); otherwise, in
-// rewritten code, it stays in the computation (UNWOUND_ACCESSOR in known.js).
+// rewritten code, it stays in the computation (UNWOUND_ACCESSOR in known.js). So does the getter of a class behind the
+// getter that lively.bindings installs on a connected instance, or behind an own accessor that forwards to it, which
+// debugged code reads, also in a template literal, a destructuring or a loop; where the setter of lively.bindings reads
+// it for the old value of an assignment of debugged code, it is the call of a native caller
+// (connectedGetterStopsForAssignment), but not where a setter of debugged code with that key reads it
+// (connectedGetterReadBySetterOfSameKey).
 import { connect } from 'lively.bindings';
-import { NativeSource, NativeSignaler, NativeList, ReadingMorph } from './dep.js';
+import { NativeSource, NativeSignaler, NativeList, ReadingMorph, forwardAccessor } from './dep.js';
 
 class Zoom {
   constructor (log) { this.log = log; this._level = 1; }
@@ -37,6 +42,22 @@ class Meter {
   get level () { return this._level; }
   set level (v) { this.log.push('meter ' + v); if (v > 5) throw new RangeError('meter too high ' + v); if (v > 1) debugger; this._level = v; }
 }
+class Thermo {
+  constructor (log, t) { this.log = log; this._t = t; }
+  get temp () { this.log.push('read ' + this._t); if (this._t > 20) debugger; return this._t; }
+  set temp (v) { this.log.push('set ' + v); this._t = v; }
+}
+class Tank {
+  static get properties () {
+    return { level: { get () { this.log.push('level read'); debugger; return this._level; }, set (v) { this.log.push('level ' + v); this._level = v; } } };
+  }
+  constructor (log) { this.log = log; this._level = 3; }
+}
+class Relay {
+  constructor (log, source) { this.log = log; this.source = source; }
+  set temp (v) { this.log.push('relay ' + v); this.copied = this.source.temp + v; }
+}
+const observer = log => ({ seen: v => log.push('seen ' + v) });
 class Captioned extends ReadingMorph {
   get caption () { if (this.props.extent > 1) throw new RangeError('caption ' + this.props.extent); return 'c'; }
 }
@@ -57,5 +78,25 @@ export const scenarios = {
     connect(m, 'level', { onLevel: v => log.push('seen ' + v) }, 'onLevel');
     try { m.level = 9; } catch (err) { log.push('caught ' + err.name + ': ' + err.message); }
     return m._level;
+  },
+  connectedGetterRead: log => { const t = new Thermo(log, 21); connect(t, 'temp', observer(log), 'seen'); const x = t.temp; return x + 1; },
+  connectedGetterInTemplate: log => { const t = new Thermo(log, 21); connect(t, 'temp', observer(log), 'seen'); return `t=${t.temp}`; },
+  connectedGetterDestructured: log => { const t = new Thermo(log, 21); connect(t, 'temp', observer(log), 'seen'); const { temp } = t; return temp * 2; },
+  connectedGetterAfterAssignments: log => {
+    const t = new Thermo(log, 19);
+    connect(t, 'temp', observer(log), 'seen');
+    let sum = 0;
+    for (let i = 0; i < 3; i++) { t.temp = 19 + i; sum += t.temp; }
+    return sum;
+  },
+  connectedManagedGetter: log => { const k = new Tank(log); connect(k, 'level', observer(log), 'seen'); return k.level * 2; },
+  forwardedGetterRead: log => { const t = forwardAccessor(new Thermo(log, 21), 'temp'); return t.temp + 1; },
+  connectedGetterStopsForAssignment: log => { const t = new Thermo(log, 21); connect(t, 'temp', observer(log), 'seen'); t.temp = 25; return t._t; },
+  connectedGetterReadBySetterOfSameKey: log => {
+    const t = new Thermo(log, 21);
+    connect(t, 'temp', observer(log), 'seen');
+    const r = new Relay(log, t);
+    r.temp = 1;
+    return r.copied;
   }
 };

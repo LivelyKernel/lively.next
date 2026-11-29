@@ -424,18 +424,19 @@ const stopsRunPast = debuggerState.stopsRunPast ||= new WeakSet();
  * the caller receives an exception (see cannotWaitError).
  */
 export function continuePastStops(continuation, synchronous = false) {
-  if (typeof continuation?.then === 'function') return continuation.then(continuation => continuePastStops(continuation));
-  if (continuation?.isThrowCompletion) throw continuation.error;
-  if (continuation?.isReturnCompletion) return continuation.value;
-  if (!continuation?.isContinuation) return continuation;
-  if (continuation.reason === 'exception') throw continuation.exception;
-  if (synchronous && ['await', 'bindings'].includes(continuation.reason)) throw cannotWaitError(continuation);
-  const frames = continuation.frames(), entry = frames[frames.length - 1].func.node;
-  if (!['await', 'bindings'].includes(continuation.reason) && !stopsRunPast.has(entry)) {
-    stopsRunPast.add(entry);
-    console.warn(`Lively debugger: ${frames[frames.length - 1].func.name() || '<anonymous>'} runs past its stop: its native caller cannot wait for the debugger`);
+  for (;; continuation = continuation.resume({wait: !synchronous})) {
+    if (typeof continuation?.then === 'function') return continuation.then(continuation => continuePastStops(continuation));
+    if (continuation?.isThrowCompletion) throw continuation.error;
+    if (continuation?.isReturnCompletion) return continuation.value;
+    if (!continuation?.isContinuation) return continuation;
+    if (continuation.reason === 'exception') throw continuation.exception;
+    if (synchronous && ['await', 'bindings'].includes(continuation.reason)) throw cannotWaitError(continuation);
+    const frames = continuation.frames(), entry = frames[frames.length - 1].func.node;
+    if (!['await', 'bindings'].includes(continuation.reason) && !stopsRunPast.has(entry)) {
+      stopsRunPast.add(entry);
+      console.warn(`Lively debugger: ${frames[frames.length - 1].func.name() || '<anonymous>'} runs past its stop: its native caller cannot wait for the debugger`);
+    }
   }
-  return continuePastStops(continuation.resume({wait: !synchronous}), synchronous);
 }
 
 /**

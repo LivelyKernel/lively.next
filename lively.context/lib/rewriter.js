@@ -2505,7 +2505,8 @@ export class RewriteVisitor extends BaseVisitor {
    * The assignment or update `n` of the member `target`, evaluated as JavaScript does with its getter and setter
    * as implicit calls that can stop: the object and key once, the current value as a read of `target` (except
    * for `=`), then the assigned value `value(current)`, which is recorded with the assignment as the pending
-   * node before the setter runs. A logical assignment assigns only when its current value requires it.
+   * node before the setter runs. A logical assignment assigns only when its current value requires it. While the
+   * setter runs, the assignment marks its key (see __lvAssigning).
    */
   memberUpdate(n, target, rewriter, value) {
       const node = (type, properties) => rewriter.newNode(type, properties), sequence = expressions => node('SequenceExpression', {expressions});
@@ -2513,8 +2514,8 @@ export class RewriteVisitor extends BaseVisitor {
       const slot = name => node('MemberExpression', {object: node('Identifier', {name: '__lvComputed'}), property: node('Literal', {value: name}), computed: true});
       const result = slot('__setterResult_' + n.astIndex), setup = [];
       let object = this.patternExpression(target.object, rewriter), key = target.computed ? this.patternExpression(target.property, rewriter) : node('Identifier', {name: target.property.name});
-      if (n.operator !== '=') {
-          // The read and the write use the object and key that were evaluated once.
+      if (n.operator !== '=' || target.computed) {
+          // The read and the write, and the mark of a computed key, use the object and key that were evaluated once.
           setup.push(assign(rewriter.computationReference(target.object.astIndex), object));
           object = rewriter.computationReference(target.object.astIndex);
           if (target.computed) {
@@ -2525,7 +2526,10 @@ export class RewriteVisitor extends BaseVisitor {
       const member = () => node('MemberExpression', {object, property: key, computed: target.computed});
       const current = rewriter.computationReference(target.astIndex);
       const read = assign(current, sequence([rewriter.lastNodeExpression(target.astIndex), member()]));
-      const write = (recorded, assigned = result) => assign(member(), sequence([assign(result, recorded), rewriter.lastNodeExpression(n.astIndex), assigned]));
+      const call = (name, args) => node('CallExpression', {callee: node('Identifier', {name}), arguments: args});
+      const mark = target.computed ? rewriter.computationReference(target.property.astIndex) : target.property.type === 'PrivateIdentifier' ? node('Identifier', {name: 'undefined'}) : node('Literal', {value: target.property.name});
+      const write = (recorded, assigned = result) => call('__lvAssigned', [assign(member(), sequence([assign(result, recorded),
+          rewriter.lastNodeExpression(n.astIndex), call('__lvAssigning', [mark, assigned])]))]);
       if (n.type === 'UpdateExpression') {
           // ++ and -- convert the current value to a Number or BigInt.
           read.right.expressions[1] = node('CallExpression', {callee: node('Identifier', {name: '__lvToNumeric'}), arguments: [member()]});
@@ -2534,7 +2538,7 @@ export class RewriteVisitor extends BaseVisitor {
               arguments: [current, n.operator === '++' ? one : node('UnaryExpression', {operator: '-', prefix: true, argument: one})]});
           return sequence([...setup, read, n.prefix ? write(next) : write(current, next), result]);
       }
-      if (n.operator === '=') return write(value());
+      if (n.operator === '=') return setup.length ? sequence([...setup, write(value())]) : write(value());
       const logical = {'&&=': current, '||=': node('UnaryExpression', {operator: '!', prefix: true, argument: current}),
           '??=': node('BinaryExpression', {operator: '==', left: current, right: node('Literal', {value: null})})}[n.operator];
       if (logical) return sequence([...setup, read, node('ConditionalExpression', {test: logical, consequent: write(value(current)), alternate: current})]);

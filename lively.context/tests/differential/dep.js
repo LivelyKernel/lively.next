@@ -73,6 +73,12 @@ export class NativeSource {
   constructor (log) { this.log = log; this.value = 0; }
   world () { return { logError: err => this.log.push('logged ' + caught(err)) }; }
 }
+/** Gives `object` an own accessor `key` that forwards to the accessor `key` of its prototype, as observing wrappers do. */
+export function forwardAccessor (object, key) {
+  const { get, set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(object), key);
+  Object.defineProperty(object, key, { get () { return get.call(this); }, set (v) { set.call(this, v); }, configurable: true });
+  return object;
+}
 /** A source whose value setter signals 'changed' to its lively.bindings connections, as widget setters signal. */
 export class NativeSignaler extends NativeSource {
   get value () { return this._value; }

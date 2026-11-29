@@ -5,6 +5,7 @@ import { serialize, deserialize } from 'lively.serializer2';
 import { installModuleDebugger } from '../lib/module-debugger.js';
 import { run } from '../lib/stackReification.js';
 import { Closure } from 'lively.lang';
+import { runEval } from 'lively.vm';
 
 const nativeMethods = Object.fromEntries(['sort', 'filter', 'forEach', 'some', 'every', 'map', 'reduce', 'reduceRight']
   .map(name => [name, Array.prototype[name]]));
@@ -281,9 +282,9 @@ describe('intercepted module semantics', function () {
   it('runs past a stop that native callers reach again while its debugger window is open, and stops there again once it closes', async () => {
     // An uninstrumented renderer reads the stopping fill getter of a swatch in three frames, as lively.morphic reads the
     // fill of a dirty morph in each frame until it renders, and a debugged method reads the getter meanwhile.
-    const swatch = new fixture.Swatch(), warn = console.warn, warnings = [];
+    const swatch = new fixture.Swatch(), notify = runtime.notify, notices = [];
     const render = () => { const fill = swatch.fill; return typeof fill === 'string' ? fill : 'no color'; };
-    console.warn = (...args) => warnings.push(args.map(String).join(' '));
+    runtime.notify = message => notices.push(message);
     try {
       expect([render(), render(), render()], 'the later frames receive the fill').deep.equals(['no color', 'green', 'green']);
       const stop = await nextStop();
@@ -296,8 +297,45 @@ describe('intercepted module semantics', function () {
       await finish(stop);
       expect(render(), 'a read after the window closed stops again').equals('no color');
       await finish(await nextStop());
-    } finally { console.warn = warn; }
-    expect([swatch.reads, warnings.filter(warning => warning.includes('fill runs past its stop')).length]).deep.equals([6, 1]);
+    } finally { runtime.notify = notify; }
+    expect([swatch.reads, notices.filter(notice => notice.includes('fill runs past its stop')).length]).deep.equals([6, 1]);
+  });
+
+  it('tells when a later call of another instance or of a workspace doit runs past a stop whose window is opening or open', async () => {
+    // A native reader reads the stopping fill getter of one swatch, which opens a window, and again while the window
+    // opens; while it is open, it reads the fill of another swatch and of the first one. A workspace doit reads the fill
+    // of a new swatch while the window of a later stop is open. Each window tells once that calls run past its stop.
+    const first = new fixture.Swatch(), second = new fixture.Swatch(), notify = runtime.notify, notices = [];
+    const read = swatch => { const fill = swatch.fill; return typeof fill === 'string' ? fill : 'no color'; };
+    const message = state => `Lively debugger: get fill runs past its stop: the debugger window of that stop is ${state}`;
+    runtime.notify = message => notices.push(message);
+    try {
+      expect([read(first), read(first)], 'the second read runs past while the window opens').deep.equals(['no color', 'green']);
+      let stop = await nextStop();
+      expect([read(second), read(first)], 'the reads of both swatches run past while the window is open').deep.equals(['green', 'green']);
+      expect(notices, 'one message for the window').deep.equals([message('opening')]);
+      await finish(stop);
+      expect(read(second), 'a read after the window closed stops again').equals('no color');
+      stop = await nextStop();
+      const doit = await runEval('new Swatch().fill', { System, targetModule: id });
+      expect([doit.value, notices], 'the doit runs past the stop of the open window').deep.equals(['green', [message('opening'), message('open')]]);
+      await finish(stop);
+    } finally { runtime.notify = notify; }
+    expect([first.reads, second.reads]).deep.equals([3, 2]);
+  });
+
+  it('runs past each hit of a stop in a loop, while the window of that stop is open or in a conversion', async () => {
+    // A native caller sums 20000 numbers with a stop in each iteration while the window of a first sum is open, and
+    // debugged code converts an object whose valueOf stops in each of 20000 iterations.
+    const notify = runtime.notify, nativeCall = (f, n) => f(n), warn = console.warn;
+    runtime.notify = () => {};
+    console.warn = () => {};
+    try {
+      const first = nativeCall(fixture.sumWithStops, 2), stop = await nextStop();
+      expect([nativeCall(fixture.sumWithStops, 20000), fixture.tallied()]).deep.equals([199990000, 20000]);
+      await finish(stop);
+      expect(await first).equals(1);
+    } finally { runtime.notify = notify; console.warn = warn; }
   });
 
   it('stops in a handler that lively.bindings calls after the method that created and called it returned, without that method\'s frame', async () => {

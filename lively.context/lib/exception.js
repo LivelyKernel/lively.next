@@ -45,24 +45,64 @@ const lexicalBindings = debuggerState.lexicalBindings ||= new WeakMap();
 const capturedScopes = debuggerState.capturedScopes ||= new WeakMap();
 
 const suspendedComputations = debuggerState.suspendedComputations ||= new WeakSet();
+const computationNumbers = debuggerState.computationNumbers ||= new WeakMap();
 
 /**
  * A new captured computation: a token that the continuations of one computation and the closures that its rewritten
  * and interpreted code creates share. The computation is suspended while a debugger holds one of its continuations
  * (see suspendComputation): only then do snapshots save the closures that it created. A computation that a call of the
  * module debugger or of a function without module starts for its caller has `passOn`: whether its exceptions reach
- * that caller as they are (see exceptionStops in interpreter.js).
+ * that caller as they are (see exceptionStops in interpreter.js). Computations are numbered in the order in which
+ * they are created (see computationNumber).
  */
-export function newComputation(passOn) { return passOn === undefined ? {} : {passOn}; }
+export function newComputation(passOn) {
+  const computation = passOn === undefined ? {} : {passOn};
+  computationNumbers.set(computation, debuggerState.computationCount = (debuggerState.computationCount || 0) + 1);
+  return computation;
+}
+
+/** The number of `computation` in the order of creation (see newComputation), Infinity for one that a restore created. */
+export function computationNumber(computation) { return computationNumbers.get(computation) ?? Infinity; }
+
+/** The number of the computation created last (see newComputation). */
+export function lastComputationNumber() { return debuggerState.computationCount || 0; }
 
 /** The computation that instrumented code runs in (see newComputation), or undefined. */
 export function currentComputation() { return debuggerState.computation; }
 
-/** Run `body` in `computation`. */
+/** Run `body` in `computation`, where no member assignment of rewritten code runs yet (see __lvAssigning). */
 export function withComputation(computation, body) {
   const previous = debuggerState.computation;
   debuggerState.computation = computation;
-  try { return body(); } finally { debuggerState.computation = previous; }
+  try { return withoutAssignments(body); } finally { debuggerState.computation = previous; }
+}
+
+/**
+ * Run `body`, the code that a call enters, without the marks of the member assignments that run around it (see
+ * __lvAssigning).
+ */
+export function withoutAssignments(body) {
+  const assigning = debuggerState.assigning;
+  debuggerState.assigning = undefined;
+  try { return body(); } finally { debuggerState.assigning = assigning; }
+}
+
+/**
+ * Mark the property key `key` while a member assignment of rewritten code in the current computation assigns `value`
+ * (see memberUpdate in rewriter.js), until __lvAssigned: a getter of debugged code that an uninstrumented setter
+ * reads behind an earlier property with that key is a native caller's call (see isAccessorCall), as the setter that
+ * lively.bindings installs on a connected instance reads the old value with the getter of the class before it assigns
+ * and updates the connections. A key other than a string, a number or a symbol marks nothing.
+ */
+export function __lvAssigning(key, value) {
+  (debuggerState.assigning ||= []).push(typeof key === 'number' ? String(key) : typeof key === 'string' || typeof key === 'symbol' ? key : undefined);
+  return value;
+}
+
+/** The value `value` of a member assignment of rewritten code that has assigned (see __lvAssigning). */
+export function __lvAssigned(value) {
+  debuggerState.assigning?.pop();
+  return value;
 }
 
 /** Mark `computation` suspended, as while a debugger holds one of its continuations, or (`suspended` false) settled. */
@@ -882,12 +922,14 @@ const shadows = (object, holder, key) => {
  * Whether JavaScript calls the instrumented `func` with `receiver` and `args` as an accessor or a proxy trap of
  * `receiver`, as for a property read or assignment of the code that runs: `func` is the getter, called without
  * arguments, or the setter, called with one argument, of a property along the prototype chain of `receiver`, or the
- * value of a property named like a proxy trap, called with as many arguments as that trap, the first of them an object,
- * and that property is the first with its key along the chain, which a read or an assignment uses. Other code calls a
- * function that a property holds behind an earlier property with the same key, such as the setter of a class whose
- * instance has the setter that lively.bindings installs for a connection from that property. The properties along the
- * chain with the key where `func` was found last are read first; where none holds `func`, the own properties of the
- * objects along the chain are read up to the first that holds it, without running a getter.
+ * value of a property named like a proxy trap, called with as many arguments as that trap, the first of them an object.
+ * A setter counts only where its property is the first with its key along the chain, which an assignment uses: other
+ * code calls a setter behind an earlier property with the same key, such as the setter of a class whose instance has
+ * the setter that lively.bindings installs for a connection from that property, which then updates the connections.
+ * A getter or a trap behind such a property counts, as the getters that lively.bindings installs return its value,
+ * except a getter that is read while rewritten code assigns its key (see __lvAssigning). The
+ * properties along the chain with the key where `func` was found last are read first; where none holds `func`, the own
+ * properties of the objects along the chain are read up to the first that holds it, without running a getter.
  */
 export function isAccessorCall(func, receiver, args) {
   if (receiver === null || receiver === undefined || args.length > 4) return false;
@@ -905,7 +947,7 @@ export function isAccessorCall(func, receiver, args) {
     }
     if (!kind) return false;
     receiverKeys.set(func, key);
-    if (shadowed) return false;
+    if (shadowed && (kind === 'set' || kind === 'get' && debuggerState.assigning?.includes(key))) return false;
     if (kind !== 'value') return args.length === (kind === 'get' ? 0 : 1);
     return trapArities.get(key) === args.length && (typeof args[0] === 'object' && args[0] !== null || typeof args[0] === 'function');
   } catch (error) { return false; /* A proxy whose trap throws holds no accessor. */ }
@@ -1149,7 +1191,7 @@ export function __lvTemplateObject(namespace, idx, astIndex) {
   return sites.get(astIndex);
 }
 
-Object.assign(Global, {__lvTemplateObject, __lvObject, __lvToNumeric, __lvIncrement});
+Object.assign(Global, {__lvTemplateObject, __lvObject, __lvToNumeric, __lvIncrement, __lvAssigning, __lvAssigned});
 
 /** The first statement of the function `ast` that runs: hoisted function declarations run at its start. */
 function firstStatement(ast) {

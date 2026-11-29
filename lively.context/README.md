@@ -7,7 +7,8 @@ Rewriting JavaScript code to introduce first-class contexts and tools to manipul
 In the IDE, calling a function of a module that contains a `debugger;` statement, from a button, a
 callback or a workspace, stops at the statement and opens a debugger window with the stack, the
 scopes, the module source and a workspace, while the world keeps running; the first window of a
-session takes about 15 to 25 seconds to open, as the IDE loads the debugger. A thrown Error opens it
+session takes about 15 to 25 seconds to open, as the IDE loads the debugger; while a window opens or
+is open, later calls of its function run past its stop (Native callers). A thrown Error opens it
 only in a module whose interception is enabled explicitly (Interception) and in a computation of
 `run` (API). **Proceed**, the steps, **Run to Cursor**, **Return**, **Restart Frame** and **Apply
 Saved Method** continue the computation; closing the window abandons it: the pending `finally`
@@ -166,14 +167,13 @@ go on with the next hook or connection, and an Inspector whose read of a getter 
 shows `[object Promise]`. Closing the debugger resolves the promise to `undefined`. The exceptions
 of the function reach the native caller as they are; when it returns a promise, also without being
 async, the debugger's promise settles as that one does. Several windows open at the same position,
-the last on top. Until the window of a stop closes or its computation completes, native callers'
-further calls of the function whose call opened the window run past that stop as without the
-debugger, with a one-time warning, and stop elsewhere: the renderer, which reads a stopping `fill`
-getter in each frame until the morph renders, a timer or a tooltip opens one window, and only its
-first call receives a promise. A call of another function that reaches the stop, such as a debugged
-method that reads the getter, opens a window of its own, as does each stop of an async function that
-debugged code calls directly. A window removed without closing, as with its world, keeps its stop
-running past and the promise pending until the page reloads.
+the last on top. While a stop's window is opening or open and its computation runs, native callers'
+later calls of the function whose call opened it, of any receiver or closure, run past that stop
+with status messages: the renderer reading a stopping `fill` getter in each frame, a timer, a
+tooltip, a click or a workspace doit opens one window, and only its first call receives a promise.
+Earlier calls, as of a hook that its assignment calls again, other functions' calls and each stop of
+an async function that debugged code calls directly open windows of their own. A window removed
+without closing keeps its stop running past and its promise pending until the page reloads.
 
 What debugged code calls or runs itself stays in the computation, also through `call`, `apply`,
 `Reflect.apply`, `Reflect.construct` or a function that it bound to a debugged one: the getters,
@@ -188,13 +188,13 @@ code and the class system are native callers (Appendix). An async function owns 
 stops open a debugger of their own while its caller continues with its promise, which rejects with
 its exceptions also after a stop and Proceed or a step, and Step Into steps over its call.
 
-In rewritten code, an uninstrumented getter or setter that a read or an assignment of debugged code
-runs keeps the getters and setters of debugged code that it reads or assigns in the computation,
-outside the callbacks of these Array methods, where they belong to the first property with their key
-along the receiver's chain, also through `signal` of lively.bindings or an uninstrumented `onChange`
-hook: their stops unwind through the uninstrumented code, whose rest does not run, and a `catch`
-there receives their stops and exceptions as `[UNWIND] …` objects; the setter of a debugged class
-behind the one that lively.bindings installs on a connected instance is a native caller's call.
+In rewritten code, an uninstrumented accessor that debugged code runs keeps in the computation,
+outside the callbacks of these Array methods, the debugged getters that it reads, unless shadowed
+while debugged code assigns their key, and the unshadowed debugged setters that it assigns, also
+through `signal` of lively.bindings or an uninstrumented `onChange` hook: their stops unwind through
+the uninstrumented code, whose rest does not run, and a `catch` there receives stops and exceptions
+as `[UNWIND] …` objects. So a connected property's class getter stops with the reading frame, but
+its read for an assignment by lively.bindings and the class setter are native callers' calls.
 
 ## API
 
@@ -298,11 +298,11 @@ of the bundle (`_object_spread$v`), or their module.
   source pane marks no current line, and Run to Cursor refuses, while it shows a draft, a saved edit
   before Apply Saved Method or Restart Frame, or a reloaded module's changed file.
 - **Workspaces.** The first doit of a JavaScript workspace imports the workspace module and so runs
-  the whole workspace text (#1841); when that text contains `debugger;`, the module is intercepted
-  and this run stops there, before the doit runs its code a second time. A `debugger;` statement of
-  a doit stops only in the function declarations and class methods that the doit defines, and the
-  doit that calls one prints the pending promise of the call's result; in the function expressions,
-  object methods and arrow functions that a doit defines and at its top level it does not stop.
+  the whole workspace text (#1841): that run stops at a `debugger;` of the text, which intercepts
+  the module, and in the functions that the text calls, whose stops the doit runs past. A
+  `debugger;` of a doit stops only in the function declarations and class methods that it defines,
+  and a doit that calls one prints the pending promise of its result; in the function expressions,
+  object methods and arrow functions that it defines and at its top level it does not stop.
 - **Stepping and resuming.** Resuming adds microtasks, so the interleaving with unrelated promise
   chains can differ from native execution; the effects of each chain keep their order. Closures that
   an interpreted (resumed or stepped) frame creates stay interpreted, also generators and functions

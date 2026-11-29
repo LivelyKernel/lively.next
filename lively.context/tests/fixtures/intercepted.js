@@ -394,6 +394,11 @@ export class Swatch {
   get fill () { this.reads++; debugger; return 'green'; }
   shade () { return 'shade of ' + this.fill; }
 }
+/** The sum of the numbers below `n`, with a stop in each iteration. */
+export function sumWithStops (n) { let sum = 0; for (let i = 0; i < n; i++) { debugger; sum += i; } return sum; }
+/** A count whose valueOf stops in each of its iterations. */
+export class Tally { valueOf () { let count = 0; for (let i = 0; i < 20000; i++) { debugger; count++; } return count; } }
+export function tallied () { return +new Tally(); }
 function priceOf (item, pause) { if (pause) debugger; return item * 2; }
 /** Sums the prices of `items` in a for…of loop; a price that stops is a promise, which counts 100. */
 export function totalOf (items, pause) {

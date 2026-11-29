@@ -706,11 +706,16 @@ describe('lively debugger', function () {
         if (requests.length <= 2) models.push(await debuggerFor(continuation, callbacks));
       };
       console.error = (...args) => /Error rendering morphs/.test(String(args[0])) ? renderErrors.push(String(args[1])) : error.apply(console, args);
+      // The world tells in a status message that the renderer's reads run past the stop.
+      const statusMessages = [], setStatusMessage = $world.setStatusMessage;
+      $world.setStatusMessage = function (message, ...rest) { statusMessages.push(String(message)); return setStatusMessage.call(this, message, ...rest); };
       const swatch = $world.addMorph(new Swatch({ extent: pt(40, 40) }));
       const background = () => swatch.env.renderer.getNodeForMorph(swatch)?.style.background;
       try {
         await frames(10);
         expect([requests.length, renderErrors.length], 'one window for ten frames, of which the first fails').deep.equals([1, 1]);
+        expect(statusMessages.filter(message => message.includes('runs past its stop: the debugger window of that stop is opening')),
+          'one status message for the reads while the window opens').length(1);
         await promise.waitFor(5000, () => models.length);
         await frames(5);
         const [model] = models, pane = model.ui.sourcePane, green = background();
@@ -728,6 +733,8 @@ describe('lively debugger', function () {
         swatch.remove();
         for (const callbacks of requests.slice(2)) callbacks.onCancel();
         console.error = error;
+        delete $world.setStatusMessage;
+        if ($world.setStatusMessage !== setStatusMessage) $world.setStatusMessage = setStatusMessage;
         runtime.open = open;
       }
     }));

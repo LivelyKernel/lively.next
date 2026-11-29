@@ -4,7 +4,9 @@
 // (Gauge) stays in the computation, and so does, in rewritten code, a getter of debugged code that an uninstrumented
 // getter reads (getterReadsStoppingGetter). A native caller that calls a function again, which reaches the same stop
 // while the debugger window of that stop is open, receives the result of the call (rendererReadsStoppingGetter,
-// nativeCallbackReachesStop); the scenarios leave out the result of the first call, which stops.
+// nativeCallbackReachesStop); the scenarios leave out the result of the first call, which stops. A call that started
+// before that window opened stops there too: a hook whose assignment calls it again before its own stop, an owner's
+// hook that adjusts a sibling, and a recursion through native code.
 import { NativeMorph, renderFrames, each } from './dep.js';
 
 class Box extends NativeMorph {
@@ -39,6 +41,30 @@ class Gauge extends NativeMorph {
   set level (value) { this.log.push('level ' + value); debugger; this.props.level = value; this.extent = value; }
 }
 
+class Snapper extends NativeMorph {
+  onChange (change) {
+    this.log.push('snap ' + change.value);
+    if (change.value % 10) this.extent = Math.round(change.value / 10) * 10;
+    debugger;
+    this.log.push('snapped ' + change.value);
+  }
+}
+class Row extends NativeMorph {
+  onSubmorphChange (change, morph) {
+    this.log.push('row sees ' + morph.name + ' ' + change.value);
+    if (morph.name === 'a') this.b.extent = change.value + 1;
+    debugger;
+    this.log.push('row aligned ' + morph.name);
+  }
+}
+function walk (log, node) {
+  log.push('enter ' + node.name);
+  each(node.children, walk.bind(null, log));
+  debugger;
+  log.push('leave ' + node.name);
+  return node.name;
+}
+
 class Swatch extends NativeMorph {
   get fill () { this.log.push('fill ' + this.name); debugger; return 'green'; }
 }
@@ -65,5 +91,13 @@ export const scenarios = {
   debuggedSetterCallsHook: log => { const g = new Gauge(log, 'gauge'); g.level = 2; log.push('level ' + g.level); return g.extent; },
   getterReadsStoppingGetter: log => { const p = new Panel(log, 'panel'); const title = p.title; log.push(title); return title; },
   rendererReadsStoppingGetter: log => renderFrames(new Swatch(log, 'swatch'), 3).slice(1),
-  nativeCallbackReachesStop: log => each([1, 2, 3], count => tick(log, count)).slice(1)
+  nativeCallbackReachesStop: log => each([1, 2, 3], count => tick(log, count)).slice(1),
+  hookAssignsItsPropertyAgain: log => { const s = new Snapper(log, 's'); s.extent = 13; return s.extent; },
+  ownerHookAdjustsSibling: log => {
+    const r = new Row(log, 'row'), a = r.addMorph(new NativeMorph(log, 'a'));
+    r.b = r.addMorph(new NativeMorph(log, 'b'));
+    a.extent = 5;
+    return r.b.extent;
+  },
+  recursionThroughNativeCaller: log => each([{ name: 'root', children: [{ name: 'leaf', children: [] }] }], walk.bind(null, log))[0]
 };

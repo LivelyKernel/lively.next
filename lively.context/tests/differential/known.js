@@ -2,14 +2,20 @@
 // suite and scenario names, where `*` in a suite name matches any text; actions are action names, `stops` (every action
 // that drives a debugger window at a stop) or `*`. Each reason names the README section that describes the difference,
 // or describes it itself. A listed case that matches native fails the test, so that its entry is removed, and so does a
-// case listed for a reason of `runsPast` whose result or effects differ from the native ones.
+// case listed for a reason of `runsPast` whose result or effects differ from the native ones, and a case listed for a
+// reason of `windowPerStop` that opens other than one debugger window per stop of the native run.
 const readme = (section, text) => `README ${section}: ${text}`;
 const NATIVE_ITERATION = readme('Limits / Stops that cannot wait', 'a generator that the debugger interprets runs past its stops when a spread, Array.from, a destructuring or a natively running for…of requests its values');
 const CANNOT_WAIT = readme('Limits / Stops that cannot wait', 'conversions to primitives and parameter default values cannot wait for the debugger; what they call runs past its stops');
-const OPEN_STOP = readme('Native callers', 'a native caller\'s call of a function that reaches a stop while the debugger window of that stop in ' +
-  'that function is open runs past the stop');
+const OPEN_STOP = readme('Native callers', 'a native caller\'s call of a function that starts while the debugger window of a stop in that ' +
+  'function is opening or open, with any receiver, and reaches that stop runs past it with a status message');
 /** The reasons of cases that run past stops that the native run reaches, with the native result and effects. */
 export const runsPast = [NATIVE_ITERATION, CANNOT_WAIT, OPEN_STOP];
+const NESTED_NATIVE_CALLERS = readme('Native callers', 'a native caller\'s call that started before the debugger window of a stop in its ' +
+  'function opened, such as a hook that its own assignment calls again or a recursion through native code, opens a window of its own at ' +
+  'that stop; the native callers continue with promises, so the effects after the stops come later');
+/** The reasons of cases that open a debugger window for each stop that the native run reaches. */
+export const windowPerStop = [NESTED_NATIVE_CALLERS];
 const NATIVE_CALLER = readme('Native callers', 'a callback of a built-in without debug replacement or of uninstrumented code opens a debugger of its own, and the caller continues with a promise');
 const ASYNC = readme('Native callers', 'an async function owns its suspension: its stops open a debugger of their own, and its caller continues');
 const REFLECT_CONSTRUCT = readme('Native callers', 'with Reflect.construct, a stop in the constructor gives the promise of the instance');
@@ -76,10 +82,10 @@ const READER_BINDINGS = readme('Desktop scope reader', 'a call of a closure with
   'fails without the reader with Missing closure bindings') + '; a native iteration of a generator that the debugger interprets, such as a spread, ' +
   'cannot wait for the reader, also in the desktop app, so the request of a value fails with Missing closure bindings and ends the generator';
 const UNWOUND_ACCESSOR = readme('Native callers', 'in rewritten code, the getter or setter of debugged code of the first property with its key along ' +
-  'the receiver\'s chain that uninstrumented code reads or assigns other than in a callback of sort, filter, forEach, some, every, map, reduce or ' +
-  'reduceRight, while that code runs for a read or an assignment of debugged code, stays in the computation: its stop unwinds through the ' +
-  'uninstrumented code, whose rest does not run, a catch there receives the stop and the exceptions of the accessor as an [UNWIND] object, and ' +
-  'the read of debugged code gives the value of the stopped getter');
+  'the receiver\'s chain, or a getter behind it that debugged code does not assign the key of, that uninstrumented code reads or assigns other ' +
+  'than in a callback of sort, filter, forEach, some, every, map, reduce or reduceRight, while that code runs for a read or an assignment of ' +
+  'debugged code, stays in the computation: its stop unwinds through the uninstrumented code, whose rest does not run, a catch there receives ' +
+  'the stop and the exceptions of the accessor as an [UNWIND] object, and the read of debugged code gives the value of the stopped getter');
 const TOP_LEVEL_ARROW = 'a top-level arrow function of an intercepted module, which the debugger compiles from its own source, reads an undefined this as globalThis ' +
   'where it runs rewritten';
 
@@ -197,7 +203,11 @@ export const known = {
   'nativehooks@toggled/setterCallsThrowingHook noStop': CAUGHT_OUTSIDE,
   'nativeaccessors,nativeaccessors@toggledDebug/signalToStoppingSetter,listLoopReadsStoppingGetter stops openFails': UNWOUND_ACCESSOR,
   'nativeaccessors/signalToThrowingSetter,hookReadsThrowingGetter noStop': UNWOUND_ACCESSOR,
-  'nativeaccessors*/connectionFromStoppingSetter roundtrip': RESTORED_CONNECTIONS,
+  'nativeaccessors@interpreted/connectedGetterRead,connectedGetterInTemplate,connectedGetterDestructured,connectedGetterAfterAssignments,connectedManagedGetter,forwardedGetterRead,connectedGetterReadBySetterOfSameKey stops': NATIVE_CALLER,
+  'nativeaccessors*/connectionFromStoppingSetter,connectedGetterRead,connectedGetterInTemplate,connectedGetterDestructured,connectedGetterAfterAssignments,connectedManagedGetter,connectedGetterStopsForAssignment,connectedGetterReadBySetterOfSameKey roundtrip': RESTORED_CONNECTIONS,
+  'nativeaccessors,nativeaccessors@toggledDebug/forwardedGetterRead roundtrip': ACCESSOR_READS,
   'nativeaccessors@toggled/connectionToThrowingSetter,listMapsThrowingGetter,signalToThrowingSetter,hookReadsThrowingGetter,connectionFromThrowingSetter noStop': CAUGHT_OUTSIDE,
-  'nativehooks*/rendererReadsStoppingGetter,nativeCallbackReachesStop proceed roundtrip': OPEN_STOP
+  'nativehooks*/rendererReadsStoppingGetter,nativeCallbackReachesStop proceed roundtrip': OPEN_STOP,
+  'nativehooks*/hookAssignsItsPropertyAgain,ownerHookAdjustsSibling,recursionThroughNativeCaller stops': NESTED_NATIVE_CALLERS,
+  'nativehooks,nativehooks@toggledDebug/hookAssignsItsPropertyAgain,ownerHookAdjustsSibling openFails': NATIVE_CALLER
 };
