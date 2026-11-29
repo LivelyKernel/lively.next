@@ -821,27 +821,32 @@ const nativeBoundaries = {
   construct(target, args, newTarget) { return callAtNativeBoundary(() => Reflect.construct(target, args, newTarget)); }
 };
 
-const conversionMethods = ['valueOf', 'toString', '[Symbol.toPrimitive]'], conversionHints = ['string', 'number', 'default'];
-const ordinaryConversionKeys = ['valueOf', 'toString'], exoticConversionKeys = [Symbol.toPrimitive], noKeys = [];
+const conversionMethods = ['valueOf', 'toString', '[Symbol.toPrimitive]'];
 /**
  * Whether a call of the instrumented `func` with `receiver` and `args`, which instrumented code does not make directly,
  * converts `receiver` to a primitive value, as JavaScript does for an operator, a template literal or a property key:
  * `func` is named valueOf, toString or [Symbol.toPrimitive], or the conversion method of `receiver` that the call
  * matches, valueOf or toString without arguments or Symbol.toPrimitive with a hint, whichever name it has, such as a
- * function assigned to a prototype or a method with a computed key. The method is the value of the first data property
- * with its key along the prototype chain of `receiver`; finding it reads property descriptors and runs no getter.
- * Such a call cannot wait for the debugger.
+ * function assigned to a prototype or a method with a computed key. The method is the value of the first property with
+ * its key along the prototype chain of `receiver`, where that property is no accessor. One walk up the chain finds the
+ * method for every key that the call matches: it reads the own property descriptors of each object for the keys that it
+ * has not found yet, runs no getter, and ends where it has found them all, for most chains at Object.prototype, which
+ * has both valueOf and toString. Such a call cannot wait for the debugger.
  */
 export function isImplicitConversion(func, receiver, args) {
   if (conversionMethods.includes(func.name)) return true;
   if (receiver === null || typeof receiver !== 'object' && typeof receiver !== 'function') return false;
-  // A loop rather than the Array methods, which debug support replaces with interpreted ones.
-  const keys = args.length === 0 ? ordinaryConversionKeys : args.length === 1 && conversionHints.includes(args[0]) ? exoticConversionKeys : noKeys;
+  let key, otherKey;
+  if (args.length === 0) { key = 'valueOf'; otherKey = 'toString'; }
+  else if (args.length === 1 && (args[0] === 'string' || args[0] === 'number' || args[0] === 'default')) key = Symbol.toPrimitive;
+  else return false;
   try {
-    for (let i = 0; i < keys.length; i++) {
-      let holder = receiver, descriptor;
-      while (holder && !(descriptor = Object.getOwnPropertyDescriptor(holder, keys[i]))) holder = Object.getPrototypeOf(holder);
-      if (descriptor && descriptor.value === func) return true;
+    for (let holder = receiver; holder; holder = Object.getPrototypeOf(holder)) {
+      const descriptor = key && Object.getOwnPropertyDescriptor(holder, key);
+      const otherDescriptor = otherKey && Object.getOwnPropertyDescriptor(holder, otherKey);
+      if (descriptor) { if (descriptor.value === func) return true; key = undefined; }
+      if (otherDescriptor) { if (otherDescriptor.value === func) return true; otherKey = undefined; }
+      if (!key && !otherKey) return false;
     }
   } catch (error) { /* A proxy whose trap throws holds no conversion method. */ }
   return false;

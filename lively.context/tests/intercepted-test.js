@@ -320,6 +320,21 @@ describe('intercepted module semantics', function () {
     expect([await pending, log]).deep.equals([5, ['valueOf', 'sum 3', 'valueOf']]);
   });
 
+  it('reads each object along the prototype chain of the receiver once when native code calls a method without arguments', async () => {
+    const itemsId = 'local://intercepted-chain/items.js';
+    await resource(itemsId).write('export class Item { count () { return 1; } }\n');
+    try {
+      const { Item } = await System.import(itemsId);
+      await moduleEnv(itemsId).setDebuggingEnabled(true);
+      // A proxy between the receiver and the class prototype logs what the call reads of it to tell a conversion.
+      const log = [], between = new Proxy(Object.create(Item.prototype), {
+        getOwnPropertyDescriptor (target, key) { log.push('own ' + String(key)); return Reflect.getOwnPropertyDescriptor(target, key); },
+        getPrototypeOf (target) { log.push('prototype'); return Reflect.getPrototypeOf(target); }
+      });
+      expect([Object.create(between).count(), log, stops.length]).deep.equals([1, ['own valueOf', 'own toString', 'prototype'], 0]);
+    } finally { await moduleEnv(itemsId).unload(); await resource(itemsId).remove(); }
+  });
+
   it('continues the computation through bound methods and getters that instrumented code calls', async () => {
     const log = [], pending = fixture.stopInBoundAndGetter(log);
     const stop = await nextStop();
