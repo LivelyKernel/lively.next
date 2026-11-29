@@ -496,6 +496,57 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restarts and applies the saved constructor method in a live and in a restored stop of a class constructor, with and without super', async () => {
+    const file = resource('local://closure-persistence/constructors.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    // Each constructor records its steps in the instance, the receiver that a live and a restored frame hold. Plain has
+    // no superclass, Square stops after super(…), and Tall stops in a call that computes the argument of super(…).
+    const source = 'class Shape { constructor (n) { (this.trace ||= []).push("shape " + n); } }\n' +
+      'class Plain { constructor (n) { this.trace = []; debugger; this.trace.push("plain " + n); } }\n' +
+      'class Square extends Shape { constructor (n) { super(n * 2); debugger; this.trace.push("square " + n); } }\n' +
+      'function twice (n) { debugger; return n * 2; }\n' +
+      'class Tall extends Shape { constructor (n) { super(twice(n)); this.trace.push("tall " + n); } }\n' +
+      'export function make (name) { return new ({Plain, Square, Tall})[name](1).trace; }\n';
+    const edited = source.replace('"plain "', '"plain edited "').replace('"square "', '"square edited "').replace('"tall "', '"tall edited "');
+    await file.write(source);
+    try {
+      const {make} = await System.import(file.url), results = {live: [], restored: []};
+      for (const [kind, outcomes] of Object.entries(results)) {
+        for (const name of ['Plain', 'Square', 'Tall']) {
+          for (const [action, edit] of [['restartFrame', false], ['applySavedMethod', false], ['restartFrame', true], ['applySavedMethod', true]]) {
+            // A restart of Tall stops again in twice.
+            if (name === 'Tall' && action === 'restartFrame') continue;
+            await mod.changeSource(source, {doSave: false});
+            const pending = make(name), {continuation, callbacks} = stops.shift();
+            const current = name === 'Tall' ? await continuation.stepOut() : continuation;
+            const stopped = kind === 'restored' ? roundTrip(current) : current;
+            if (edit) await mod.changeSource(edited, {doSave: false});
+            let result, failure;
+            try { result = await stopped[action](); } catch (error) { failure = error.message; }
+            for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
+            callbacks.onComplete(result?.isContinuation ? undefined : result);
+            outcomes.push([name, action, edit, failure || await pending]);
+          }
+        }
+      }
+      const expected = [
+        ['Plain', 'restartFrame', false, ['plain 1']], ['Plain', 'applySavedMethod', false, ['plain 1']],
+        ['Plain', 'restartFrame', true, ['plain edited 1']], ['Plain', 'applySavedMethod', true, ['plain edited 1']],
+        ['Square', 'restartFrame', false, ['shape 2', 'shape 2', 'square 1']], ['Square', 'applySavedMethod', false, ['shape 2', 'square 1']],
+        ['Square', 'restartFrame', true, ['shape 2', 'shape 2', 'square edited 1']], ['Square', 'applySavedMethod', true, ['shape 2', 'square edited 1']],
+        ['Tall', 'applySavedMethod', false, ['shape 2', 'tall 1']], ['Tall', 'applySavedMethod', true, ['shape 2', 'tall edited 1']]];
+      expect(results, JSON.stringify(results)).deep.equals({live: expected, restored: expected});
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await file.remove();
+    }
+  });
+
   it('saves the classes and functions that the modules of saved frames hold by reference and warns about other functions', async () => {
     const dir = 'local://closure-persistence/held/', warn = console.warn, warnings = [];
     const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
