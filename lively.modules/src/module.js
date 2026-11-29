@@ -940,12 +940,15 @@ class ModuleInterface {
 
   /**
    * Enables (`true`) or disables debugging of the loaded module without evaluating it again. The setting is also the
-   * module's last setting, which the code of its earlier evaluations follows, also after later reloads and unloads
-   * (see explicitDebugging). On an interface that a reload or an unload replaced, it sets that last setting for the code
-   * of every earlier evaluation and leaves the interface that the module has as it is; enabling there wraps none of the
-   * earlier code, whose recorder is gone. Enabling records for debugging, as compiled code for debugging records them, the classes and functions that the
-   * module's evaluation of its source created for its class and function declarations, for its default export and for
-   * its top-level variables declared with an arrow function or a function expression that only their declaration
+   * module's last setting, which the code of its earlier evaluations follows, also after later reloads and unloads (see
+   * explicitDebugging). On an interface that a reload or an unload replaced, it sets that last setting for the code of
+   * every earlier evaluation and leaves the setting of the interface that the module has as it is. Enabling there wraps
+   * none of the earlier code, whose recorder is gone, but records an anonymous `export default function` of the current
+   * module that is not intercepted yet as code of the replaced interface, which follows the last setting rather than
+   * the setting of the interface that the module has: it stops, also at exceptions, even while that interface reads
+   * false. Enabling records for debugging, as compiled code for debugging records them, the classes and functions that
+   * the module's evaluation of its source created for its class and function declarations, for its default export and
+   * for its top-level variables declared with an arrow function or a function expression that only their declaration
    * assigns. Other functions of its top-level declarations, such as the methods of object literals or the functions
    * that a workspace doit or other code outside the module assigned, run natively and are named in one warning.
    */

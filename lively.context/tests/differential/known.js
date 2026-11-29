@@ -37,7 +37,7 @@ const COMPOUND_STEP = 'after Step Into a call in x += f(), the assignment reads 
 const RUN_CALLBACKS = 'the callbacks of a run() computation that native code calls later (Promise.then, setTimeout) run past their stops without a warning';
 const SYMBOL_KEYS = readme('Appendix / Saving', 'save and restore drop the symbol-keyed properties of plain objects in frames');
 const BIGINT_SAVE = 'a stopped function containing a BigInt literal cannot resume after a save and restore';
-const ACCESSOR_READS = readme('Appendix / Saving', 'saving a debugger reads the accessors of plain objects its frames hold: a getter with a stop opens a debugger ' +
+const ACCESSOR_READS = readme('Appendix / Saving; Native callers', 'saving a debugger reads the accessors of plain objects its frames hold: a getter with a stop opens a debugger ' +
   'during the save, and the saved value is left out; while that debugger is open, a later save runs past the stop and saves the value');
 const SUPER_ACCESSOR = readme('Appendix / Native callers', 'the class system calls the getters and setters that debugged code reaches through super: a stop in them ' +
   'gives the expression the promise of its result');
@@ -72,8 +72,9 @@ const LABELLED_CONTINUE = 'in a function that the debugger interprets, a continu
   'undefined, also without a stop; continue with the label of the loop continues it';
 const RETRY = readme('Interception', 'at an exception stop, Retry evaluates the throwing expression again') + '; the next() of a generator that threw ' +
   'answers that it is done';
-const READER_BINDINGS = readme('Desktop scope reader; Appendix / Native callers', 'a call of a closure with a debugger statement whose variables only the reader supplies ' +
-  'fails without the reader with Missing closure bindings, also when native code iterates a generator that the debugger interprets');
+const READER_BINDINGS = readme('Desktop scope reader', 'a call of a closure with a debugger statement whose variables only the reader supplies ' +
+  'fails without the reader with Missing closure bindings') + '; a native iteration of a generator that the debugger interprets, such as a spread, ' +
+  'cannot wait for the reader, also in the desktop app, so the request of a value fails with Missing closure bindings and ends the generator';
 const UNWOUND_ACCESSOR = readme('Native callers', 'in rewritten code, the getter or setter of debugged code of the first property with its key along ' +
   'the receiver\'s chain that uninstrumented code reads or assigns other than in a callback of sort, filter, forEach, some, every, map, reduce or ' +
   'reduceRight, while that code runs for a read or an assignment of debugged code, stays in the computation: its stop unwinds through the ' +
