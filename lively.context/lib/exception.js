@@ -870,29 +870,42 @@ const receiverKeys = debuggerState.receiverKeys ||= new WeakMap();
 /** How the property `descriptor` holds `func`: as its 'value', its getter ('get') or its setter ('set'), or not at all. */
 const holding = (descriptor, func) => !descriptor ? undefined : descriptor.value === func ? 'value' : descriptor.get === func ? 'get'
   : descriptor.set === func ? 'set' : undefined;
+/** Whether an object along the prototype chain of `object` before `holder` has an own property `key`. */
+const shadows = (object, holder, key) => {
+  for (let other = object; other !== holder; other = Object.getPrototypeOf(other)) {
+    if (Object.prototype.hasOwnProperty.call(other, key)) return true;
+  }
+  return false;
+};
 
 /**
  * Whether JavaScript calls the instrumented `func` with `receiver` and `args` as an accessor or a proxy trap of
  * `receiver`, as for a property read or assignment of the code that runs: `func` is the getter, called without
  * arguments, or the setter, called with one argument, of a property along the prototype chain of `receiver`, or the
- * value of a property named like a proxy trap, called with as many arguments as that trap, the first of them an object.
- * The first property along the chain with the key where `func` was found last is read first; where that property does
- * not hold `func`, each own property of each object along the chain is read, without running a getter.
+ * value of a property named like a proxy trap, called with as many arguments as that trap, the first of them an object,
+ * and that property is the first with its key along the chain, which a read or an assignment uses. Other code calls a
+ * function that a property holds behind an earlier property with the same key, such as the setter of a class whose
+ * instance has the setter that lively.bindings installs for a connection from that property. The properties along the
+ * chain with the key where `func` was found last are read first; where none holds `func`, the own properties of the
+ * objects along the chain are read up to the first that holds it, without running a getter.
  */
 export function isAccessorCall(func, receiver, args) {
   if (receiver === null || receiver === undefined || args.length > 4) return false;
   try {
     const object = Object(receiver);
-    let key = receiverKeys.get(func), kind;
-    for (let holder = object; key !== undefined && holder; holder = Object.getPrototypeOf(holder)) {
+    let key = receiverKeys.get(func), kind, shadowed = false;
+    for (let holder = object; key !== undefined && !kind && holder; holder = Object.getPrototypeOf(holder)) {
       const descriptor = Object.getOwnPropertyDescriptor(holder, key);
-      if (descriptor) { kind = holding(descriptor, func); break; }
+      if (descriptor && !(kind = holding(descriptor, func))) shadowed = true;
     }
     for (let holder = object; !kind && holder; holder = Object.getPrototypeOf(holder)) {
-      for (const own of Reflect.ownKeys(holder)) if ((kind = holding(Object.getOwnPropertyDescriptor(holder, own), func))) { key = own; break; }
+      for (const own of Reflect.ownKeys(holder)) {
+        if ((kind = holding(Object.getOwnPropertyDescriptor(holder, own), func))) { key = own; shadowed = shadows(object, holder, own); break; }
+      }
     }
     if (!kind) return false;
     receiverKeys.set(func, key);
+    if (shadowed) return false;
     if (kind !== 'value') return args.length === (kind === 'get' ? 0 : 1);
     return trapArities.get(key) === args.length && (typeof args[0] === 'object' && args[0] !== null || typeof args[0] === 'function');
   } catch (error) { return false; /* A proxy whose trap throws holds no accessor. */ }

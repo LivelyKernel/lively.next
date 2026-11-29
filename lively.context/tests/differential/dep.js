@@ -1,4 +1,5 @@
 // A module without interception that the fixtures import.
+import { signal } from 'lively.bindings';
 export let depCount = 0;
 export function bump (n = 1) { depCount = depCount + n; return depCount; }
 export function reset () { depCount = 0; }
@@ -19,6 +20,8 @@ export function unescape (s) { return 'dep unescape ' + s; }
 export function guardedLookup (name) {
   try { return lvDiffUndeclaredDep(name); } catch (error) { return typeof lvDiffAbsentDep + ' ' + error.name + ' ' + name; }
 }
+/** How a catch clause logs the value `err` that it receives. */
+const caught = err => err instanceof Error ? err.name + ': ' + err.message : 'non-error ' + String(err);
 /** Calls the change hooks of `morph` and of its owners inside a try/catch, as informMorph in lively.morphic/changes.js does. */
 function informMorph (change, morph) {
   try {
@@ -26,7 +29,7 @@ function informMorph (change, morph) {
     morph.log.push('signal ' + change.prop);
     for (let owner = morph.owner; owner; owner = owner.owner) owner.onSubmorphChange(change, morph);
   } catch (err) {
-    morph.log.push('informMorph caught ' + (err instanceof Error ? err.name + ': ' + err.message : 'non-error ' + String(err)));
+    morph.log.push('informMorph caught ' + caught(err));
   }
 }
 /**
@@ -55,4 +58,30 @@ export class NativeMorph {
   labelText () { return this.name; }
   get title () { return 'title:' + this.caption; }
   get caption () { return this.name; }
+}
+/** A morph whose onChange reads its caption, as uninstrumented hooks read overridable properties. */
+export class ReadingMorph extends NativeMorph {
+  onChange (change) { this.log.push('reads ' + this.caption); }
+}
+/**
+ * The source of lively.bindings connections from its data property `value`, whose world logs the errors of the
+ * connection updates, as lively.bindings passes them to the world of a morph.
+ */
+export class NativeSource {
+  constructor (log) { this.log = log; this.value = 0; }
+  world () { return { logError: err => this.log.push('logged ' + caught(err)) }; }
+}
+/** A source whose value setter signals 'changed' to its lively.bindings connections, as widget setters signal. */
+export class NativeSignaler extends NativeSource {
+  get value () { return this._value; }
+  set value (v) { this._value = v; signal(this, 'changed', v); }
+}
+/** A list whose item setters read the label of each item inside a try/catch, with map or with an indexed loop, as list morphs render their items. */
+export class NativeList {
+  constructor (log) { this.log = log; this.count = 0; }
+  set items (items) { this.render(() => items.map(item => item.label)); }
+  set itemsLoop (items) { this.render(() => { const labels = []; for (let i = 0; i < items.length; i++) labels.push(items[i].label); return labels; }); }
+  render (labels) {
+    try { this.count = labels().length; this.log.push('rendered ' + this.count); } catch (err) { this.log.push('list caught ' + caught(err)); }
+  }
 }

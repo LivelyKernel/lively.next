@@ -109,13 +109,24 @@ const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
 const nativeArrayMethods = debuggerState.nativeArrayMethods ||= {}, rewrittenArrayMethods = debuggerState.rewrittenArrayMethods ||= {};
 
 /**
+ * The result of the native Array method `name` with `receiver` and `args`, which a replacement runs for a call other
+ * than a direct call of instrumented code (see enableDebugSupport). While instrumented code runs, as for a setter that
+ * an assignment of instrumented code runs, the native method is the native caller of its callbacks.
+ */
+function arrayNative(name, receiver, args) {
+  const method = nativeArrayMethods[name];
+  return debuggerState.nativeCaller === null ? withNativeCaller(method, () => Reflect.apply(method, receiver, args))
+    : Reflect.apply(method, receiver, args);
+}
+
+/**
  * The variables of the Array replacements below. A saved frame of a replacement refers to them by an expression,
  * which restores the helpers of the debugger that loads the frame.
  * The top-level definitions of this module also apply to values that exist already: the bundle chunk runs again over
  * the exports of the module revived from source (see debuggerState in exception.js).
  */
 export const arrayHelpers = {arrayObject, arrayLength, arrayCallback, arraySpeciesCreate, arrayDefine, arraySet, arrayDelete, arraySortString,
-  nativeArrayMethods, rewrittenArrayMethods, debuggerState};
+  arrayNative, nativeArrayMethods, rewrittenArrayMethods, debuggerState};
 Object.defineProperty(arrayHelpers, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool) {
   return pool.expressionSerializer.exprStringEncode({__expr__: '__lvArrayHelpers',
     bindings: {'lively.context/lib/stackReification.js': [{exported: 'arrayHelpers', local: '__lvArrayHelpers'}]}});
@@ -319,12 +330,12 @@ export function enableDebugSupport(astRegistry) {
               // Native methods keep null/undefined receivers; the compiled body needs a directive outside its
               // generated try/catch for that too. Called other than directly by instrumented code (see enterCall),
               // such as by an uninstrumented helper or a setter that an assignment of instrumented code runs, it
-              // runs the native method, whose exceptions and callbacks stay native.
+              // runs the native method, whose exceptions and callbacks stay native (see arrayNative).
               if (!closure.ast.callsNativeMethod) closure.ast.body.body.unshift(
                   {type: 'ExpressionStatement', directive: 'use strict', expression: {type: 'Literal', value: 'use strict'}},
                   ...parseFunction('function () { if (__livelyClosureFrameState[1].debuggerState.nativeCaller || ' +
                       '__livelyClosureFrameState[1].debuggerState.directCallee !== __livelyClosureFrameState[1].rewrittenArrayMethods.' + method +
-                      ') return Reflect.apply(__livelyClosureFrameState[1].nativeArrayMethods.' + method + ', this, arguments); }').body.body);
+                      ') return __livelyClosureFrameState[1].arrayNative("' + method + '", this, arguments); }').body.body);
               closure.ast.callsNativeMethod = true;
               // A native caller of a replacement runs the native method instead.
               spec.rewritten = closure.getRewrittenFunc(false);

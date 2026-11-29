@@ -346,6 +346,63 @@ export class Thrower extends Morph {
     }
   });
 
+  it('runs a setter and a getter of debugged code that lively.bindings assigns and reads as calls of a native caller', async () => {
+    // An intercepted view connects the value of an uninstrumented slider to its zoom accessors, and a method of the view
+    // assigns the slider's value: lively.bindings reads the zoom and assigns it in a connection update, whose errors it
+    // passes to the world of the slider. Then a connection from the zoom of the view installs the setter of
+    // lively.bindings on the view, which calls the zoom setter of the class when a method of the view assigns the zoom.
+    const sliderId = 'local://intercepted-bindings/slider.js', viewId = 'local://intercepted-bindings/view.js';
+    await resource(sliderId).write(`export class Slider {
+  constructor (log) { this.log = log; this.value = 0; }
+  world () { return { logError: err => this.log.push('logged ' + (err instanceof Error ? err.name + ': ' + err.message : 'non-error ' + err)) }; }
+}\n`);
+    await resource(viewId).write(`import { connect } from 'lively.bindings';
+import { Slider } from './slider.js';
+export class ZoomView {
+  constructor (log) { this.log = log; this._zoom = 1; this.slider = new Slider(log); connect(this.slider, 'value', this, 'zoom'); }
+  get zoom () { if (this.stopsOnRead) debugger; return this._zoom; }
+  set zoom (value) {
+    this.log.push('zoom ' + value);
+    if (value > 5) throw new RangeError('zoom too big ' + value);
+    if (value === 2) debugger;
+    this._zoom = value;
+    this.log.push('zoomed ' + value);
+  }
+  reset (value) { this.slider.value = value; this.log.push('reset ' + value); return this._zoom; }
+  zoomTo (value) { this.zoom = value; this.log.push('zoomTo ' + value); return this._zoom; }
+}\n`);
+    const {connect} = await System.import('lively.bindings');
+    try {
+      const {ZoomView} = await System.import(viewId), log = [], view = new ZoomView(log);
+      expect(view.reset(2), 'the method continues while the setter waits for its debugger').equals(1);
+      let stop = await nextStop();
+      expect(stop.continuation.frames().length, 'the debugger of the setter holds its frame only').equals(1);
+      await finish(stop);
+      expect([view._zoom, log]).deep.equals([2, ['zoom 2', 'reset 2', 'zoomed 2']]);
+      log.length = 0;
+      expect(view.reset(9), 'lively.bindings catches the exception of the setter').equals(2);
+      expect([log, stops.length]).deep.equals([['zoom 9', 'logged RangeError: zoom too big 9', 'reset 9'], 0]);
+      log.length = 0;
+      view.stopsOnRead = true;
+      expect(view.reset(3), 'the connection assigns the zoom while the getter waits for its debugger').equals(3);
+      stop = await nextStop();
+      await finish(stop);
+      expect(log).deep.equals(['zoom 3', 'zoomed 3', 'reset 3']);
+      const zoomed = [];
+      connect(view, 'zoom', {onZoom: value => zoomed.push(value)}, 'onZoom');
+      log.length = 0;
+      view.stopsOnRead = false;
+      expect(view.zoomTo(2), 'the method continues while the setter of the class waits for its debugger').equals(3);
+      stop = await nextStop();
+      expect([stop.continuation.frames().length, zoomed], 'the setter of lively.bindings updates the connection').deep.equals([1, [2]]);
+      await finish(stop);
+      expect([view._zoom, log]).deep.equals([2, ['zoom 2', 'zoomTo 2', 'zoomed 2']]);
+    } finally {
+      for (const name of [viewId, sliderId]) await moduleEnv(name).unload();
+      await resource('local://intercepted-bindings/').remove();
+    }
+  });
+
   it('intercepts the accessors of an object that an intercepted function created when native code uses them later', async () => {
     const account = fixture.makeAccount();
     let caught;

@@ -138,9 +138,10 @@ module retains runtime closures; the saved `charge` frame proceeds.
   to 15 % longer than one of the current code, a third longer while it runs natively. Inside a
   computation, the debugger tells a getter, a setter or a trap from a native caller's call, such as
   a hook that an uninstrumented setter calls (Native callers), by the property of the receiver's
-  chain where it found the function last, else by each one until one holds it, about 60 µs for 450
-  properties that do not. Remove `debugger;` statements after debugging; Lively's package sources
-  outside tests, examples and docs have none (`debugger-boot-test.mjs` checks this).
+  chain where it found the function last, else by reading the properties along the chain until one
+  holds it: about 70 µs for a chain of 450 properties without it. Remove `debugger;` statements after
+  debugging; Lively's package sources outside tests, examples and docs have none
+  (`debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements; references to native
   functions taken before it was enabled stay native. A function with syntax that the debugger does
   not run, such as class syntax, `super`, `import()`, `import.meta` or a direct `eval`, runs
@@ -156,9 +157,11 @@ module retains runtime closures; the saved `charge` frame proceeds.
 ## Native callers
 
 A native caller, an uninstrumented function or a built-in, is the boundary of a captured
-computation, also a getter or a setter that a read or an assignment of debugged code runs, such as
-a property setter of lively.morphic, which calls `onChange` of the morph and `onSubmorphChange` of
-its owners inside a `try`/`catch`. These calls stay in the computation:
+computation, also a getter or a setter that a read or an assignment of debugged code runs: a
+property setter of lively.morphic, which calls `onChange` of the morph and `onSubmorphChange` of its
+owners inside a `try`/`catch`, or the setter that lively.bindings installs for the connections from
+a property, which updates each of them inside a `try`/`catch`. What debugged code calls or runs
+itself stays in the computation:
 
 - calls that debugged code makes through `call`, `apply`, `Reflect.apply`, `Reflect.construct` or a
   function that it bound with `.bind` to a debugged function;
@@ -179,13 +182,27 @@ exceptions also after a stop and Proceed or a step, and Step Into steps over its
 A function that a native caller calls and that stops opens a debugger window of its own, without the
 frames of the computation around the native caller, and returns the promise of the debugger's
 result; the native caller continues with it (`find` takes it as a match, `Map#forEach` visits the
-next entry, a lively.morphic setter calls the next hooks), and closing the debugger abandons the
-computation and resolves it to `undefined`. The exceptions of the function reach the native caller
-as they are; when it returns a promise, also without being async, the promise of the debugger's
-result settles as that one does. If the window cannot open, the module debugger warns, and the
-computation runs on as without it, also past an exception stop, settling the promise. While an
-action runs, such as a Proceed that waits for an `await`, the debugger ignores other actions; closed
-meanwhile, it still delivers the completion, or `undefined` after a new stop or a failure.
+next entry, a lively.morphic setter calls the next hooks, a lively.bindings setter updates the next
+connections), and closing the debugger abandons the computation and resolves it to `undefined`.
+The exceptions of the function reach the native caller as they are; when it returns a promise, also
+without being async, the promise of the debugger's result settles as that one does. If the window
+cannot open, the module debugger warns, and the computation runs on as without it, also past an
+exception stop, settling the promise. While an action runs, such as a Proceed that waits for an
+`await`, the debugger ignores other actions; closed meanwhile, it still delivers the completion, or
+`undefined` after a new stop or a failure.
+
+Inside a computation, a getter or a setter of debugged code that debugged code does not call itself
+is the computation's own where it is the getter or setter of the first property with its key along
+the receiver's prototype chain, the property that a read or an assignment uses. So in rewritten
+code, one that uninstrumented code reads or assigns other than in a callback of the Array methods
+above, while that code runs for a read or an assignment of debugged code, stays in the
+computation: an uninstrumented getter or setter reads or assigns it, calls the `signal` of
+lively.bindings for a connection to its property, or calls an `onChange` hook that reads it. Its
+stop unwinds through the uninstrumented code, whose rest does not run, and a `catch` there receives
+the stop and the exceptions of the accessor as an `[UNWIND] …` object instead of an Error. The
+setter of a debugged class that the setter of a lively.bindings connection on its instance calls is
+a native caller's call, and interpreted frames run uninstrumented getters and setters as native
+callers.
 
 ## API
 
@@ -346,7 +363,9 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
 - **Native callers.** Without the module debugger, which the IDE installs when the studio starts and
   lively.modules when it intercepts a module, a stop under a native caller runs past with a one-time
   warning. Functions that rewritten code binds through `Function.prototype.bind.call` are native
-  callers, except in resumed and stepped frames. The class system runs field initializers natively
+  callers, except in resumed and stepped frames. In resumed and stepped frames, the proxy traps of
+  debugged code are native callers' calls: a trap that stops gives the operation the promise of its
+  result, so a `has` trap makes `in` give `true`. The class system runs field initializers natively
   before the constructor and calls the accessors that debugged code reaches through `super`, which
   Step Into steps over: a stop in what an initializer calls or in a `super` getter or setter gives
   the initializer or the `super` read the promise of its result, and a `super` assignment completes

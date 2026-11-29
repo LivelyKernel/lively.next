@@ -60,7 +60,8 @@ const PROMISES = readme('Limits / Saved values', 'Promises restore as undefined'
 const DESKTOP_READER = readme('Desktop scope reader', 'Step Into a class method of a module without interception that uses module variables, ' +
   'such as Closure of lively.lang or Group of lively.bindings, needs the reader and fails with Missing closure bindings');
 const RESTORED_CONNECTIONS = readme('Limits / Saved values', 'a restored frame holds copies of the objects that it held') + '; loading the copies ' +
-  'of objects that a lively.bindings connection of a signal joins fires the connection once with undefined';
+  'of objects that a lively.bindings connection of a signal joins fires the connection once with undefined, and loading the copy of the source of ' +
+  'a connection from a property with a setter runs that setter with the value of the property';
 const OWN_NAME_IDENTITY = 'inside a named function expression of an intercepted module, its own name is the function that the debugger ' +
   'compiles, not the function that the module holds';
 const STEP_ITERATORS = 'a step that passes an exception to a caller or out of the computation leaves open the for…of iterators that the exception leaves: ' +
@@ -71,9 +72,11 @@ const RETRY = readme('Interception', 'at an exception stop, Retry evaluates the 
   'answers that it is done';
 const READER_BINDINGS = readme('Desktop scope reader; Appendix / Native callers', 'a call of a closure with a debugger statement whose variables only the reader supplies ' +
   'fails without the reader with Missing closure bindings, also when native code iterates a generator that the debugger interprets');
-const UNWOUND_ACCESSOR = 'in rewritten code, a getter or setter of debugged code that an uninstrumented getter or setter of the receiver reads or ' +
-  'assigns stays in the computation, as the debugger tells an accessor by the property of the receiver that holds it: its stop unwinds through ' +
-  'the uninstrumented accessor, whose rest does not run, and the read of debugged code gives the value of the stopped getter';
+const UNWOUND_ACCESSOR = readme('Native callers', 'in rewritten code, the getter or setter of debugged code of the first property with its key along ' +
+  'the receiver\'s chain that uninstrumented code reads or assigns other than in a callback of sort, filter, forEach, some, every, map, reduce or ' +
+  'reduceRight, while that code runs for a read or an assignment of debugged code, stays in the computation: its stop unwinds through the ' +
+  'uninstrumented code, whose rest does not run, a catch there receives the stop and the exceptions of the accessor as an [UNWIND] object, and ' +
+  'the read of debugged code gives the value of the stopped getter');
 const TOP_LEVEL_ARROW = 'a top-level arrow function of an intercepted module, which the debugger compiles from its own source, reads an undefined this as globalThis ' +
   'where it runs rewritten';
 
@@ -188,5 +191,9 @@ export const known = {
   'nativehooks*/setterCallsStoppingHook,setterCallsStoppingOwnerHook,setterCallsStoppingHookAfterStop,setterWithoutCatchCallsStoppingHook,setterIteratesWithStoppingHook,getterCallsStoppingMethod stops openFails': NATIVE_CALLER,
   'nativehooks@interpreted/getterReadsStoppingGetter stops': NATIVE_CALLER,
   'nativehooks,nativehooks@toggledDebug/getterReadsStoppingGetter stops openFails': UNWOUND_ACCESSOR,
-  'nativehooks@toggled/setterCallsThrowingHook noStop': CAUGHT_OUTSIDE
+  'nativehooks@toggled/setterCallsThrowingHook noStop': CAUGHT_OUTSIDE,
+  'nativeaccessors,nativeaccessors@toggledDebug/signalToStoppingSetter,listLoopReadsStoppingGetter stops openFails': UNWOUND_ACCESSOR,
+  'nativeaccessors/signalToThrowingSetter,hookReadsThrowingGetter noStop': UNWOUND_ACCESSOR,
+  'nativeaccessors*/connectionFromStoppingSetter roundtrip': RESTORED_CONNECTIONS,
+  'nativeaccessors@toggled/connectionToThrowingSetter,listMapsThrowingGetter,signalToThrowingSetter,hookReadsThrowingGetter,connectionFromThrowingSetter noStop': CAUGHT_OUTSIDE
 };
