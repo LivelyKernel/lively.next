@@ -608,6 +608,53 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restarts and applies the saved getter or setter in a live and in a restored stop of a class accessor', async () => {
+    const file = resource('local://closure-persistence/accessors.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    // The stops are in the getter and in the setter of Gauge.
+    const source = 'class Gauge { constructor () { this._v = 2; }\n' +
+      '  get value () { debugger; return this._v + 1; }\n' +
+      '  set value (v) { debugger; this._v = v * 2; } }\n' +
+      'export const scenarios = {\n' +
+      '  getter: () => new Gauge().value,\n' +
+      '  setter: () => { const g = new Gauge(); g.value = 5; return g._v; }\n' +
+      '};\n';
+    const edited = source.replace('return this._v + 1;', 'return this._v + 100;').replace('this._v = v * 2;', 'this._v = v * 3;');
+    await file.write(source);
+    try {
+      const {scenarios} = await System.import(file.url), results = {live: [], restored: []};
+      for (const [kind, outcomes] of Object.entries(results)) {
+        for (const name of ['getter', 'setter']) {
+          for (const [action, edit] of [['restartFrame', false], ['applySavedMethod', false], ['restartFrame', true], ['applySavedMethod', true]]) {
+            await mod.changeSource(source, {doSave: false});
+            const pending = scenarios[name](), {continuation, callbacks} = stops.shift();
+            const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+            if (edit) await mod.changeSource(edited, {doSave: false});
+            let result, failure;
+            try { result = await stopped[action](); } catch (error) { failure = error.message.split(':')[0]; }
+            for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
+            callbacks.onComplete(result?.isContinuation ? undefined : result);
+            outcomes.push([name, action, edit, failure || await Promise.resolve(pending).catch(error => 'rejected: ' + error.message)]);
+          }
+        }
+      }
+      const expected = [
+        ['getter', 'restartFrame', false, 3], ['getter', 'applySavedMethod', false, 3],
+        ['getter', 'restartFrame', true, 102], ['getter', 'applySavedMethod', true, 102],
+        ['setter', 'restartFrame', false, 10], ['setter', 'applySavedMethod', false, 10],
+        ['setter', 'restartFrame', true, 15], ['setter', 'applySavedMethod', true, 15]];
+      expect(results, JSON.stringify(results)).deep.equals({live: expected, restored: expected});
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await file.remove();
+    }
+  });
+
   it('saves the classes and functions that the modules of saved frames hold by reference and warns about other functions', async () => {
     const dir = 'local://closure-persistence/held/', warn = console.warn, warnings = [];
     const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];

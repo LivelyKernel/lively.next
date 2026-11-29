@@ -1131,20 +1131,22 @@ function step(continuation, action, frame) {
  * the wrapper that intercepts the method of a debugged module. The lookup starts at the holder of the frame's method
  * (see methodHolderOfFrame). The method of a constructor frame is the initializer (`lively-instance-initialize`) of
  * the prototype, under which the class system (lively.classes) installs the constructor method of a class: the
- * `constructor` of the prototype is the class itself. A frame without a receiver, or with the global object as
- * receiver, runs a function rather than a method. Rewritten, interpreted and restored functions are code that the
- * debugger runs, not saved source.
+ * `constructor` of the prototype is the class itself. The method of a getter or setter frame, which runtimeFunctionAst
+ * names `get <key>` or `set <key>`, is the getter or setter of the property `<key>`. A frame without a receiver, or
+ * with the global object as receiver, runs a function rather than a method. Rewritten, interpreted and restored
+ * functions are code that the debugger runs, not saved source.
  */
 function savedMethodForFrame(frame) {
   const original = frame.func.originalFunction || frame.func.asFunction();
+  const [, kind = 'value', key] = /^([gs]et) (.+)$/.exec(frame.func.name() || '') || [];
   const name = frame.constructorInvocation ? Symbol.for('lively-instance-initialize')
-    : original && (original.methodName || original.displayName || original.name);
+    : key || original && (original.methodName || original.displayName || original.name);
   const meta = original?.[Symbol.for('lively-object-meta')];
   let owner = methodHolderOfFrame(frame);
   while (owner && name) {
       const descriptor = Object.getOwnPropertyDescriptor(owner, name);
       if (descriptor) {
-          const method = descriptor.value;
+          const method = descriptor[kind];
           const unchanged = method === original || !!meta && method?.[Symbol.for('lively-object-meta')] === meta;
           return typeof method === 'function' && !unchanged && !isDebuggerCode(method) ? method : undefined;
       }
