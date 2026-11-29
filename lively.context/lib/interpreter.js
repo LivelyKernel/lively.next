@@ -141,8 +141,8 @@ const strictArrowForwarder = globalThis.Function('call', "'use strict'; return (
 export function RestoredFunction() {
   // A call of the restored closure continues as the call of the function of its interpreted function (see continueCall).
   const fn = markInstrumented(strictForwarder((receiver, args) => {
-    const target = fn.interpretedFunction.asFunction(), {direct, conversion} = callOf(fn, receiver, args);
-    return continueCall(target, {direct, passOn: !!nativeCaller() || direct, conversion}, () => Reflect.apply(target, receiver, args));
+    const target = fn.interpretedFunction.asFunction(), {direct, conversion, native} = callOf(fn, receiver, args);
+    return continueCall(target, {direct, passOn: !!nativeCaller() || direct || native, conversion, native}, () => Reflect.apply(target, receiver, args));
   }));
   Object.defineProperty(fn, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool, snapshots, path) {
     return savesClosure(this.interpretedFunction) ? serializeManagedFunction(this, this.interpretedFunction, pool, snapshots, path) : undefined;
@@ -442,7 +442,7 @@ export class Interpreter {
   /**
    * Whether the interpreter calls the accessor `func` itself, as an implicit call that can stop and that Step Into
    * enters: an accessor of debugged code or one with a debugger statement. Other accessors run natively, through
-   * the traps of proxies.
+   * the traps of proxies, as the native callers of the functions that they call.
    */
   callsAccessor(func) {
     return !!func && (isInstrumented(func) || func.livelyDebuggingEnabled === true || this.functionHasDebugger(func));
@@ -473,8 +473,11 @@ export class Interpreter {
       state.currentFrame.setArguments(obj);
     } else if (state.currentFrame.isStrict() && obj != null) {
       // A strict assignment that cannot set the property throws, as for a frozen object or a primitive value.
-      if (!Reflect.set(Object(obj), prop, value, obj))
+      const assign = () => Reflect.set(Object(obj), prop, value, obj);
+      if (!(setter ? withNativeCaller(setter, assign) : assign()))
         throw new TypeError("Cannot assign to read only property '" + String(prop) + "' of " + (typeof obj === 'object' ? 'object' : typeof obj));
+    } else if (setter) {
+      withNativeCaller(setter, () => { obj[prop] = value; });
     } else {
       obj[prop] = value;
     }
@@ -843,7 +846,8 @@ export class Interpreter {
       }
       delete frame.alreadyComputed[site.astIndex];
       const getter = object != null && lookupAccessor(object, key, 'get');
-      const value = this.callsAccessor(getter) ? this.invokeImplicitly(site, object, getter, [], state) : object[key];
+      const value = this.callsAccessor(getter) ? this.invokeImplicitly(site, object, getter, [], state)
+        : getter ? withNativeCaller(getter, () => object[key]) : object[key];
       if (typeof value !== 'function' || value.isInterpretableFunction) frame.alreadyComputed[site.astIndex] = value;
       return value;
     } catch (e) { throw this.unwindAt(site, e, frame); }
@@ -1848,7 +1852,7 @@ export class Interpreter {
     if (this.callsAccessor(getter)) {
       state.result = this.invokeImplicitly(node, object, getter, [], state);
     } else {
-      state.result = object[property];
+      state.result = getter ? withNativeCaller(getter, () => object[property]) : object[property];
     }
   }
 
@@ -2261,8 +2265,9 @@ export class Function {
    */
   callFromOutside(thisObj, argValues, newTarget) {
     if (this.lexicalScope?.debugModule()) return this.apply(thisObj, argValues, undefined, newTarget);
-    const {direct, continued, conversion} = callOf(this._cachedFunction, newTarget === undefined ? thisObj : undefined, argValues);
-    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), isAsyncFunction(this.node), conversion, direct || !!continued?.direct);
+    const {direct, continued, conversion, native} = callOf(this._cachedFunction, newTarget === undefined ? thisObj : undefined, argValues);
+    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), isAsyncFunction(this.node), conversion,
+      direct || !!continued?.direct, native);
   }
 
   argNames() {

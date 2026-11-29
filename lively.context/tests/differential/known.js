@@ -71,6 +71,9 @@ const RETRY = readme('Interception', 'at an exception stop, Retry evaluates the 
   'answers that it is done';
 const READER_BINDINGS = readme('Desktop scope reader; Appendix / Native callers', 'a call of a closure with a debugger statement whose variables only the reader supplies ' +
   'fails without the reader with Missing closure bindings, also when native code iterates a generator that the debugger interprets');
+const UNWOUND_ACCESSOR = readme('Native callers', 'in rewritten code, a getter or setter of debugged code that uninstrumented code reads or assigns ' +
+  'while debugged code reads or assigns another property, as an uninstrumented getter that reads it, stays in the computation: its stop unwinds ' +
+  'through that code, and the read of debugged code gives the value of the stopped getter');
 const TOP_LEVEL_ARROW = 'a top-level arrow function of an intercepted module, which the debugger compiles from its own source, reads an undefined this as globalThis ' +
   'where it runs rewritten';
 
@@ -181,5 +184,9 @@ export const known = {
   'collectionloops*/mapIteratorLoop,nativeGeneratorLoop roundtrip rtTwice rtStepOver': NATIVE_ITERATOR_SAVE,
   'readerbindings*/spreadReaderClosure,arrayFromReaderClosure,destructureReaderClosure,nativeLoopReaderClosure,debuggedLoopReaderClosure noStop': READER_BINDINGS,
   'latecalls*/closureCalledThenConverted proceed roundtrip': CANNOT_WAIT,
-  'latecalls/asyncClosureAcrossStop,awaitedAsyncClosureAcrossStop,asyncDeclarationAcrossStop stepInto': MICROTASKS
+  'latecalls/asyncClosureAcrossStop,awaitedAsyncClosureAcrossStop,asyncDeclarationAcrossStop stepInto': MICROTASKS,
+  'nativehooks*/setterCallsStoppingHook,setterCallsStoppingOwnerHook,setterCallsStoppingHookAfterStop,setterWithoutCatchCallsStoppingHook,setterIteratesWithStoppingHook,getterCallsStoppingMethod stops openFails': NATIVE_CALLER,
+  'nativehooks@interpreted/getterReadsStoppingGetter stops': NATIVE_CALLER,
+  'nativehooks,nativehooks@toggledDebug/getterReadsStoppingGetter stops openFails': UNWOUND_ACCESSOR,
+  'nativehooks@toggled/setterCallsThrowingHook noStop': CAUGHT_OUTSIDE
 };

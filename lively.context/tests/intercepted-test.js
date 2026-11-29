@@ -297,6 +297,55 @@ describe('intercepted module semantics', function () {
     }
   });
 
+  it('stops in an onChange hook that the setter of an uninstrumented morph calls in a debugger of its own, while the setter informs the others', async () => {
+    // A module without interception holds a morph class whose setter informs the morph, its change connections and its
+    // owners as informMorph in lively.morphic/changes.js does; an intercepted module subclasses it.
+    const morphId = 'local://intercepted-morph/morph.js', boxId = 'local://intercepted-morph/box.js';
+    await resource(morphId).write(`import { signal } from 'lively.bindings';
+function informMorph (change, morph) {
+  try {
+    morph.onChange(change);
+    signal(morph, 'change', change);
+    for (let owner = morph.owner; owner; owner = owner.owner) owner.onSubmorphChange(change, morph);
+  } catch (err) { console.error('Error in informMorph: ' + err.stack); }
+}
+export class Morph {
+  constructor (log, owner = null) { this.log = log; this.owner = owner; this._extent = 0; }
+  get extent () { return this._extent; }
+  set extent (value) { this._extent = value; informMorph({ prop: 'extent', value }, this); this.log.push('rendered ' + value); }
+  onChange (change) { this.log.push('base onChange'); }
+  onSubmorphChange (change, morph) { this.log.push('owner sees ' + change.value); }
+}\n`);
+    await resource(boxId).write(`import { Morph } from './morph.js';
+export class Box extends Morph {
+  onChange (change) { super.onChange(change); this.log.push('box onChange'); if (change.value > 1) debugger; this.log.push('box relayout'); }
+  grow (value) { this.extent = value; this.log.push('grown ' + this.extent); return this.extent; }
+}
+export class Thrower extends Morph {
+  onChange (change) { throw new RangeError('too big ' + change.value); }
+  grow (value) { this.extent = value; return this.extent; }
+}\n`);
+    const {connect} = await System.import('lively.bindings'), errors = [], error = console.error;
+    console.error = (...args) => errors.push(args.join(' '));
+    try {
+      const {Morph} = await System.import(morphId), {Box, Thrower} = await System.import(boxId), log = [];
+      const box = new Box(log, new Morph(log));
+      connect(box, 'change', {seen: change => log.push('connection ' + change.value)}, 'seen');
+      expect(box.grow(2), 'the method continues after the setter').equals(2);
+      const stop = await nextStop();
+      expect(stop.continuation.frames().map(frame => frame.func.name()), 'the debugger of the hook holds its frame only').deep.equals(['onChange']);
+      expect(log, 'the setter informs the connection and the owner').deep.equals(['base onChange', 'box onChange', 'connection 2', 'owner sees 2', 'rendered 2', 'grown 2']);
+      await finish(stop);
+      expect([log.slice(6), errors]).deep.equals([['box relayout'], []]);
+      expect(new Thrower(log).grow(3), 'the setter catches the exception of the hook').equals(3);
+      expect([errors.length, errors[0]?.startsWith('Error in informMorph: RangeError: too big 3'), stops.length]).deep.equals([1, true, 0]);
+    } finally {
+      console.error = error;
+      for (const name of [boxId, morphId]) await moduleEnv(name).unload();
+      await resource('local://intercepted-morph/').remove();
+    }
+  });
+
   it('intercepts the accessors of an object that an intercepted function created when native code uses them later', async () => {
     const account = fixture.makeAccount();
     let caught;

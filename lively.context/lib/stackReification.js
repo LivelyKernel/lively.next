@@ -2,7 +2,7 @@
 import { arr, Closure, string } from "lively.lang";
 import { ReplaceVisitor, custom, escodegen, parse, parseFunction, query, withMozillaAstDo } from "lively.ast";
 import { Interpreter, Function as AcornFunction, Scope, exceptionStops, GeneratorReturn, FrameAbandon } from "./interpreter.js";
-import { __createClosure, __closeIteratorsAfterCatch, evaluateInGlobalScope, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation, passExceptionsOn } from "./exception.js";
+import { __createClosure, __closeIteratorsAfterCatch, evaluateInGlobalScope, withNativeCaller, instrumentedCodeRuns, nativeCallerCannotWait, continueCall, isImplicitConversion, originalFunctions, frameFunctions, isControlSignal, capturedBindingMappings, freeVariableNames, runtimeFunctionSource, runtimeFunctionAst, removeRuntimeClosureAnnotations, newComputation, currentComputation, withComputation, suspendComputation, passExceptionsOn } from "./exception.js";
 import { getCurrentASTRegistry, rewriteFunction } from "lively.context";
 import { runsNatively, inferFunctionNames } from "./rewriter.js";
 
@@ -105,8 +105,8 @@ function arraySortString(value) {
 
 // The state that every copy of the debugger modules shares (see debuggerState in exception.js).
 const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
-// The Array methods that the replacements below stand in for while debug support is enabled.
-const nativeArrayMethods = debuggerState.nativeArrayMethods ||= {};
+// The Array methods that the replacements below stand in for while debug support is enabled, and the replacements.
+const nativeArrayMethods = debuggerState.nativeArrayMethods ||= {}, rewrittenArrayMethods = debuggerState.rewrittenArrayMethods ||= {};
 
 /**
  * The variables of the Array replacements below. A saved frame of a replacement refers to them by an expression,
@@ -115,7 +115,7 @@ const nativeArrayMethods = debuggerState.nativeArrayMethods ||= {};
  * the exports of the module revived from source (see debuggerState in exception.js).
  */
 export const arrayHelpers = {arrayObject, arrayLength, arrayCallback, arraySpeciesCreate, arrayDefine, arraySet, arrayDelete, arraySortString,
-  nativeArrayMethods, debuggerState};
+  nativeArrayMethods, rewrittenArrayMethods, debuggerState};
 Object.defineProperty(arrayHelpers, Symbol.for('lively-serialize-closure'), {configurable: true, value(pool) {
   return pool.expressionSerializer.exprStringEncode({__expr__: '__lvArrayHelpers',
     bindings: {'lively.context/lib/stackReification.js': [{exported: 'arrayHelpers', local: '__lvArrayHelpers'}]}});
@@ -317,12 +317,14 @@ export function enableDebugSupport(astRegistry) {
           if (spec.astRegistry !== astRegistry) {
               const closure = asRewrittenClosure(spec.dbg, arrayHelpers, astRegistry);
               // Native methods keep null/undefined receivers; the compiled body needs a directive outside its
-              // generated try/catch for that too. Called by a native caller, such as an uninstrumented helper, it
+              // generated try/catch for that too. Called other than directly by instrumented code (see enterCall),
+              // such as by an uninstrumented helper or a setter that an assignment of instrumented code runs, it
               // runs the native method, whose exceptions and callbacks stay native.
               if (!closure.ast.callsNativeMethod) closure.ast.body.body.unshift(
                   {type: 'ExpressionStatement', directive: 'use strict', expression: {type: 'Literal', value: 'use strict'}},
-                  ...parseFunction('function () { if (__livelyClosureFrameState[1].debuggerState.nativeCaller) return Reflect.apply(' +
-                      '__livelyClosureFrameState[1].nativeArrayMethods.' + method + ', this, arguments); }').body.body);
+                  ...parseFunction('function () { if (__livelyClosureFrameState[1].debuggerState.nativeCaller || ' +
+                      '__livelyClosureFrameState[1].debuggerState.directCallee !== __livelyClosureFrameState[1].rewrittenArrayMethods.' + method +
+                      ') return Reflect.apply(__livelyClosureFrameState[1].nativeArrayMethods.' + method + ', this, arguments); }').body.body);
               closure.ast.callsNativeMethod = true;
               // A native caller of a replacement runs the native method instead.
               spec.rewritten = closure.getRewrittenFunc(false);
@@ -337,7 +339,7 @@ export function enableDebugSupport(astRegistry) {
           if (!replacements.Array.hasOwnProperty(method)) continue;
           var spec = replacements.Array[method];
           nativeArrayMethods[method] = Array.prototype[method];
-          Array.prototype[method] = spec.rewritten;
+          Array.prototype[method] = rewrittenArrayMethods[method] = spec.rewritten;
       }
   } catch(e) {
       disableDebugSupport();
@@ -364,14 +366,15 @@ export function setNativeBoundaryRuntime(runtime) {
 
 /**
  * Call an instrumented function without module (`invoke` runs it): instrumented code continues its
- * computation in it. A native caller, or no computation, makes it the boundary of its own computation:
- * its exceptions reach the caller as they are, its stops go to the native boundary runtime, without one it
- * runs past them, and an async function returns a promise. A `conversion` (see isImplicitConversion) is
- * such a boundary for every caller, and so is a `direct` call of an async function by instrumented code: as
- * natively, its caller continues at its first await with the promise of its result.
+ * computation in it. A native caller, also one that an operation of instrumented code runs (`native`, see
+ * callOf), or no computation, makes it the boundary of its own computation: its exceptions reach the caller as
+ * they are, its stops go to the native boundary runtime, without one it runs past them, and an async function
+ * returns a promise. A `conversion` (see isImplicitConversion) is such a boundary for every caller, and so is a
+ * `direct` call of an async function by instrumented code: as natively, its caller continues at its first await
+ * with the promise of its result.
  */
-export function callAtNativeBoundary(invoke, async = false, conversion = false, direct = false) {
-  if (instrumentedCodeRuns() && !conversion && !(async && direct)) return invoke();
+export function callAtNativeBoundary(invoke, async = false, conversion = false, direct = false, native = false) {
+  if (instrumentedCodeRuns() && !conversion && !native && !(async && direct)) return invoke();
   // A conversion and a call by native iteration or parameter initialization cannot wait for the debugger: they run past their stops.
   const runtime = conversion || nativeCallerCannotWait() ? null : undefined;
   // The exceptions of what the boundary runs reach the native caller as they are (see passExceptionsOn); without a
@@ -444,8 +447,12 @@ export function run(func, astRegistry, args, optMapping) {
       func = stackCaptureMode(func, optMapping, astRegistry);
   enableDebugSupport(astRegistry);
   try {
-      // run captures the computation it starts, also when intercepted code calls it, and returns it suspended.
-      return { isContinuation: false, returnValue: withComputation(newComputation(), () => withNativeCaller(null, () => func.apply(optMapping && optMapping.this, args || []))) };
+      // run captures the computation it starts, also when intercepted code calls it, and returns it suspended. Its call
+      // of the function is neither a direct call nor a native caller's call (see callOf).
+      const receiver = optMapping && optMapping.this, call = {direct: false, passOn: false, native: false,
+        conversion: isImplicitConversion(func, receiver, args || [])};
+      return { isContinuation: false, returnValue: withComputation(newComputation(), () => withNativeCaller(null, () =>
+        continueCall(func, call, () => func.apply(receiver, args || [])))) };
   } catch (e) {
       // e will not be an UnwindException in rewritten system (gets unwrapped)
       if (!e?.isUnwindException && !e?.unwindException) throw e;

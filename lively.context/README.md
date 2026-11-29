@@ -111,8 +111,9 @@ module retains runtime closures; the saved `charge` frame proceeds.
   before the toggle or a natively running async function after its first `await`; it receives the
   promise of the debugger's result, which closing the debugger resolves to `undefined` without
   running a `catch` around an `await` of it. An exception passes as natively, without a debugger,
-  through a natively running function of the module to a native caller that debugged code called,
-  such as a built-in, and to debugged code that calls the function directly, also an async function.
+  through a natively running function of the module to a native caller that debugged code called
+  or ran, such as a built-in or a property setter, and to debugged code that calls the function
+  directly, also an async function.
 - At an exception stop, Proceed, Retry and Step Over evaluate the throwing expression again, also in
   a later iteration of a loop: an undeclared name, a member read, a call, a destructuring, a spread,
   `in`, `instanceof` or a `throw` statement. Its operands run again with the calls in them
@@ -133,7 +134,11 @@ module retains runtime closures; the saved `charge` frame proceeds.
   natively: in Node after about 625 rewritten or 263 interpreted calls, in the browser after about
   490 to 585 or 243. On a call without arguments from outside debugged code, such as a getter read,
   the debugger reads the receiver's prototype chain to recognise a conversion: 5 % more time with
-  one class level, 25 to 30 % with ten. Remove `debugger;` statements after debugging; Lively's
+  one class level, 25 to 30 % with ten. Inside a computation, a call that debugged code does not
+  make itself, such as a getter read or a hook that an uninstrumented setter calls, first reads the
+  property of the receiver that held the function at its last such call (Native callers); where
+  that one does not hold it, it reads every property along the chain, about 60 µs for 450
+  properties. Remove `debugger;` statements after debugging; Lively's
   package sources outside tests, examples and docs have none (`debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements; references to native
   functions taken before it was enabled stay native. A function with syntax that the debugger does
@@ -148,28 +153,41 @@ module retains runtime closures; the saved `charge` frame proceeds.
 ## Native callers
 
 A native caller, an uninstrumented function or a built-in, is the boundary of a captured
-computation. These calls stay in the computation:
+computation, also one that debugged code runs without calling it, as an assignment runs a setter:
+a property setter of lively.morphic, which calls `onChange` of the morph and `onSubmorphChange` of
+its owners inside a `try`/`catch`, and a getter that calls an overridable method are the native
+callers of these methods. These calls stay in the computation:
 
 - calls that debugged code makes through `call`, `apply`, `Reflect.apply`, `Reflect.construct` or a
   function that it bound with `.bind` to a debugged function;
 - the getters and setters of debugged code, also the getters that destructuring, an object spread
-  or a method call reads (`const { a } = o`, `{ ...o }`, `o.handler()`), and the constructor of a
-  class that debugged code instantiates with `new` (a constructor that stops gives
-  `Reflect.construct` and a `new` in native code the promise of the instance);
+  or a method call reads (`const { a } = o`, `{ ...o }`, `o.handler()`), the traps of a proxy
+  handler of debugged code, and the constructor of a class that debugged code instantiates with
+  `new` (a constructor that stops gives `Reflect.construct` and a `new` in native code the promise
+  of the instance);
 - the callbacks of the Array methods `sort`, `filter`, `forEach`, `some`, `every`, `map`, `reduce`
-  and `reduceRight`, which have rewritten and interpreted versions in captured computations: Step
+  and `reduceRight` that debugged code calls, which have rewritten and interpreted versions in
+  captured computations, while uninstrumented code calls the native methods: Step
   Into such a call enters its first callback, and Step Out of the callback stops in the frame of the
   method, which shows the debugger's version of the method with its variables.
 
 Other built-ins, functions bound by other code and the class system are native callers (Appendix).
-An async function owns its suspension: its stops open a debugger of their own while its caller
-continues with its promise, which rejects with its exceptions also after a stop and Proceed or a
-step, and Step Into steps over its call.
+The debugger tells a getter, a setter or a trap from another function by the property of the
+receiver that holds it. So in rewritten code, a getter or setter of debugged code that
+uninstrumented code reads or assigns while debugged code reads or assigns another property, as an
+uninstrumented getter that reads it, stays in the computation as well: its stop unwinds through
+that code, and the read of debugged code gives the value of the stopped getter. Interpreted frames
+run the uninstrumented getters and setters as native callers. An async function owns its
+suspension: its stops open a debugger of their own while its caller continues with its promise,
+which rejects with its exceptions also after a stop and Proceed or a step, and Step Into steps over
+its call.
 
-A function that a native caller calls and that stops opens a debugger window and returns the promise
-of the debugger's result; the native caller continues with it (`find` takes it as a match,
-`Map#forEach` visits the next entry), and closing the debugger abandons the computation and resolves
-it to `undefined`. When the function returns a promise, also without being async, the promise of the
+A function that a native caller calls and that stops opens a debugger window of its own, without
+the frames of the computation around the native caller, and returns the promise of the debugger's
+result; the native caller continues with it (`find` takes it as a match, `Map#forEach` visits the
+next entry, the setter of lively.morphic calls the next hooks), and closing the debugger abandons
+the computation and resolves it to `undefined`. The exceptions of the function reach the native
+caller as they are. When the function returns a promise, also without being async, the promise of the
 debugger's result settles as that one does. If the window cannot open, the module debugger warns,
 and the computation runs on as without it, also past an exception stop, settling the promise. While
 an action runs, such as a Proceed that waits for an `await`, the debugger ignores other actions;
@@ -358,7 +376,9 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   `new` in interpreted frames and, with a `prototype`, after a restore. Proxy `get` and `set` traps
   do not run for accessors of debugged code, and property reads and assignments of interpreted
   frames also run `getOwnPropertyDescriptor` and `getPrototypeOf` traps, and so can conversions of a
-  proxy and calls without arguments of debugged functions on it that native code makes. Error stacks
+  proxy, calls without arguments of debugged functions on it that native code makes and, inside a
+  computation, calls of debugged functions on it that debugged code does not make itself, which can
+  run its `ownKeys` trap as well. Error stacks
   can start at lively.context helpers (`__lvCall`, `__lvMethod`, …) and name `eval at
   evaluateInGlobalScope` for rewritten frames, and the stack of an error that the top-level code of
   any module throws holds frames of lively.modules (`evaluateOwnSource`). Destructuring errors can

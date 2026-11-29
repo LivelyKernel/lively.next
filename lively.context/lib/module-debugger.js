@@ -18,8 +18,9 @@ function initializesNativeCaller(func) {
 }
 
 // A native caller is the boundary of a captured computation: outside a computation, or inside one
-// when the caller is an uninstrumented function that instrumented code called. If it suspends,
-// return a promise so awaiters receive the eventual result, not a continuation.
+// when the caller is an uninstrumented function that instrumented code called or that an operation
+// of instrumented code runs, such as a setter (see callOf). If it suspends, return a promise so
+// awaiters receive the eventual result, not a continuation.
 export function installModuleDebugger (System, { open } = {}) {
   const env = System.get('@lively-env');
   if (env.moduleDebugger) {
@@ -124,14 +125,15 @@ export function installModuleDebugger (System, { open } = {}) {
         // A call by native iteration or parameter initialization and a conversion cannot wait for the debugger: a function
         // that instrumented code created runs a conversion past its stops here, the compiled function of another one as
         // the call that it continues (see callOf).
-        const {direct, conversion, continued} = callOf(proxy, receiver, args);
+        const {direct, conversion, continued, native: fromNativeCaller} = callOf(proxy, receiver, args);
         if (conversion && (func.livelyDebuggingEnabled || func.isInterpretableFunction) || nativeCallerCannotWait())
           return runWithoutDebugger(receiver, args, newTarget, false);
         // The exceptions of a computation that the call starts reach a caller in debugged code as they are: a native
-        // caller that debugged code called, such as a natively running function or a built-in, and debugged code that
-        // calls the function directly, as an async function (see deliver). The call of the compiled function of another
-        // module function continues that call (see continueCall).
-        const classified = {...continued || {direct, passOn: !!nativeCaller() || direct}, conversion}, {passOn} = classified;
+        // caller that debugged code called, such as a natively running function, a built-in or a setter that it
+        // assigns (see callOf), and debugged code that calls the function directly, as an async function (see
+        // deliver). The call of the compiled function of another module function continues that call (see continueCall).
+        const classified = {...continued || {direct, passOn: !!nativeCaller() || direct || fromNativeCaller}, conversion, native: fromNativeCaller};
+        const {passOn} = classified;
         const compiled = prepare();
         if (native) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => continueCall(compiled, classified, () => {
@@ -150,7 +152,9 @@ export function installModuleDebugger (System, { open } = {}) {
         }));
         const async = isAsync(compiled);
         // A call from instrumented code continues the captured computation.
-        if (debugSupportEnabled() && !async && !nativeCaller()) return invoke();
+        if (debugSupportEnabled() && !async && !nativeCaller() && !fromNativeCaller) return invoke();
+        // The compiled function continues the call inside the computation that the call starts below.
+        classified.native = false;
         // So does the call of a class's constructor method by the constructor function that instrumented code
         // constructs (see initializesNativeCaller), with debug support, which frames that the debugger interprets
         // run without.

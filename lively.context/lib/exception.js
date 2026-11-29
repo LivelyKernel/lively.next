@@ -514,7 +514,8 @@ Object.assign(Global, { __createLexicalScope, __initializeBinding, __initializat
 
 // Native boundaries: an instrumented function that native, uninstrumented code calls inside a
 // captured computation is the boundary of that computation. Instrumented calls record the
-// uninstrumented function they call as the native caller while it runs.
+// uninstrumented function they call as the native caller while it runs; the uninstrumented code
+// that an operation of instrumented code runs, such as a setter, is told by its calls (see callOf).
 const instrumentedFunctions = debuggerState.instrumentedFunctions ||= new WeakSet();
 const {call: functionCall, apply: functionApply, bind: functionBind} = Function.prototype;
 
@@ -815,10 +816,13 @@ const nativeBoundaries = {
     return Reflect.get(target, key, receiver);
   },
   apply(target, receiver, args) {
-    const {direct, conversion} = callOf(target[boundaryProxy], receiver, args);
-    return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), isAsyncFunction(target._cachedAst), conversion, direct);
+    const {direct, conversion, native} = callOf(target[boundaryProxy], receiver, args);
+    return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), isAsyncFunction(target._cachedAst), conversion, direct, native);
   },
-  construct(target, args, newTarget) { return callAtNativeBoundary(() => Reflect.construct(target, args, newTarget)); }
+  construct(target, args, newTarget) {
+    const {native} = callOf(target[boundaryProxy], undefined, args);
+    return callAtNativeBoundary(() => Reflect.construct(target, args, newTarget), false, false, false, native);
+  }
 };
 
 const conversionMethods = ['valueOf', 'toString', '[Symbol.toPrimitive]'];
@@ -852,12 +856,50 @@ export function isImplicitConversion(func, receiver, args) {
   return false;
 }
 
+/** The number of arguments that a proxy passes to the trap of each name of its handler. */
+const trapArities = new Map([['get', 3], ['set', 4], ['has', 2], ['deleteProperty', 2], ['defineProperty', 3],
+  ['getOwnPropertyDescriptor', 2], ['ownKeys', 1], ['getPrototypeOf', 1], ['setPrototypeOf', 2], ['isExtensible', 1],
+  ['preventExtensions', 1], ['apply', 3], ['construct', 3]]);
+/** The key of the property that held each instrumented function where isAccessorCall last found it. */
+const receiverKeys = debuggerState.receiverKeys ||= new WeakMap();
+/** How the property `descriptor` holds `func`: as its 'value', its getter ('get') or its setter ('set'), or not at all. */
+const holding = (descriptor, func) => !descriptor ? undefined : descriptor.value === func ? 'value' : descriptor.get === func ? 'get'
+  : descriptor.set === func ? 'set' : undefined;
+
+/**
+ * Whether JavaScript calls the instrumented `func` with `receiver` and `args` as an accessor or a proxy trap of
+ * `receiver`, as for a property read or assignment of the code that runs: `func` is the getter, called without
+ * arguments, or the setter, called with one argument, of a property along the prototype chain of `receiver`, or the
+ * value of a property named like a proxy trap, called with as many arguments as that trap, the first of them an object.
+ * The first property along the chain with the key where `func` was found last is read first; where that property does
+ * not hold `func`, each own property of each object along the chain is read, without running a getter.
+ */
+export function isAccessorCall(func, receiver, args) {
+  if (receiver === null || receiver === undefined || args.length > 4) return false;
+  try {
+    const object = Object(receiver);
+    let key = receiverKeys.get(func), kind;
+    for (let holder = object; key !== undefined && holder; holder = Object.getPrototypeOf(holder)) {
+      const descriptor = Object.getOwnPropertyDescriptor(holder, key);
+      if (descriptor) { kind = holding(descriptor, func); break; }
+    }
+    for (let holder = object; !kind && holder; holder = Object.getPrototypeOf(holder)) {
+      for (const own of Reflect.ownKeys(holder)) if ((kind = holding(Object.getOwnPropertyDescriptor(holder, own), func))) { key = own; break; }
+    }
+    if (!kind) return false;
+    receiverKeys.set(func, key);
+    if (kind !== 'value') return args.length === (kind === 'get' ? 0 : 1);
+    return trapArities.get(key) === args.length && (typeof args[0] === 'object' && args[0] !== null || typeof args[0] === 'function');
+  } catch (error) { return false; /* A proxy whose trap throws holds no accessor. */ }
+}
+
 /**
  * Run `body`, which calls or constructs `func`, the compiled function that the module debugger invokes for a call of a
  * module function, such as the rewritten function that a module wraps as well or the boundary of its native callers,
- * or the function of the interpreted function of a restored closure (see RestoredFunction in interpreter.js): the call
- * of `func` continues that `call`, `{direct, passOn, conversion}`, which instrumented code makes directly or not, whose
- * exceptions reach its caller as they are or not, and which is an implicit conversion or not (see callOf).
+ * the function of the interpreted function of a restored closure (see RestoredFunction in interpreter.js), or the
+ * function that `run` starts: the call of `func` continues that `call`, `{direct, passOn, conversion, native}`, which
+ * instrumented code makes directly or not, whose exceptions reach its caller as they are or not, which is an implicit
+ * conversion or not, and which is the call of a native caller in a computation or not (see callOf).
  */
 export function continueCall(func, call, body) {
   debuggerState.continuedCall = {func, call};
@@ -866,19 +908,28 @@ export function continueCall(func, call, body) {
 
 /**
  * How instrumented code calls the instrumented `func` with `receiver` and `args`: whether it calls it directly
- * (consuming the direct call), the call that the call of `func` continues (see continueCall), and whether the call is
- * an implicit conversion (see isImplicitConversion). A continued call is a conversion where the call that it continues
- * is one, or where that call is not direct and `func` has the name of a conversion method: the compiled function of a
- * class method has the name of the method, while the module function that the class holds has a name of its own.
- * Every call that this classifies consumes the continued call.
+ * (consuming the direct call), the call that the call of `func` continues (see continueCall), whether the call is
+ * an implicit conversion (see isImplicitConversion), and whether it is the call of a native caller inside a
+ * computation (`native`). While instrumented code runs, a call that it neither makes directly nor continues is one of
+ * three: the call of an accessor or a trap of the receiver for an operation of instrumented code, such as a property
+ * read (see isAccessorCall), which is no conversion; a conversion; or the call of an uninstrumented function that such
+ * an operation runs, such as a setter that calls a hook of the object that it assigns, which is a native caller.
+ * A continued call is a conversion where the call that it continues is one, or where that call is not direct and
+ * `func` has the name of a conversion method: the compiled function of a class method has the name of the method,
+ * while the module function that the class holds has a name of its own. It is the call of a native caller where the
+ * call that it continues is one. Every call that this classifies consumes the continued call.
  */
 export function callOf(func, receiver, args = []) {
   const continued = debuggerState.continuedCall?.func === func ? debuggerState.continuedCall.call : null;
   debuggerState.continuedCall = null;
   const direct = isDirectCall(func);
-  const conversion = !direct && (continued ? !continued.direct && (continued.conversion || conversionMethods.includes(func.name))
-    : isImplicitConversion(func, receiver, args));
-  return {direct, continued, conversion};
+  if (continued) {
+    const conversion = !direct && !continued.direct && (continued.conversion || conversionMethods.includes(func.name));
+    return {direct, continued, conversion, native: !conversion && !!continued.native};
+  }
+  const implicit = !direct && instrumentedCodeRuns(), accessor = implicit && isAccessorCall(func, receiver, args);
+  const conversion = !direct && !accessor && isImplicitConversion(func, receiver, args);
+  return {direct, continued, conversion, native: implicit && !accessor && !conversion};
 }
 
 /**
