@@ -338,6 +338,21 @@ describe('intercepted module semantics', function () {
     } finally { runtime.notify = notify; console.warn = warn; }
   });
 
+  it('ends with an Error for its native caller a call that runs past a stop which each of its resumes reaches again', async () => {
+    // A native caller resizes a size twice, as a drag handler does. Its resize assigns the width with an array pattern,
+    // whose stopping setter runs and stops again at each resume: the first call opens a window, and the second call runs
+    // past that stop until the debugger ends its computation after 100000 stops.
+    const notify = runtime.notify, size = new fixture.Size();
+    runtime.notify = () => {};
+    try {
+      const first = size.resize(2, 3), stop = await nextStop();
+      expect(() => size.resize(3, 3)).throws(Error, 'Lively debugger: a computation ran past 100000 stops without ' +
+        'completing, so the debugger ends it; it may reach its stop in set width again at every resume');
+      stop.callbacks.onCancel();
+      expect(await first, 'closing the window resolves the first call').equals(undefined);
+    } finally { runtime.notify = notify; }
+  });
+
   it('stops in a handler that lively.bindings calls after the method that created and called it returned, without that method\'s frame', async () => {
     // The user proceeds or steps through a stop in setup, which calls the handler; a later change of the model calls it again.
     const {connect} = await System.import('lively.bindings');

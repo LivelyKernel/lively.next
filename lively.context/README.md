@@ -127,7 +127,7 @@ module retains runtime closures; the saved `charge` frame proceeds.
   native caller of what it calls (Native callers): where `price(item)` returns `item * 2` and stops
   for 2 and 3, `for (const item of [1, 2, 3]) total += this.price(item)` gives `'2[object
   Promise]6'`, as the call for 3 runs past the stop whose debugger is open, an indexed `for` loop or
-  `reduce` `12`, each with one debugger.
+  `reduce` `12`, each with one debugger. A call that runs past 100,000 stops ends with an Error.
 - Rewritten code records scopes and expression results: computation-heavy code runs 100 to 1,000
   times slower, and a recursion overflows the stack 15 to 25 times sooner than natively: in Node
   after about 625 rewritten or 263 interpreted calls, in the browser after about 490 to 585 or 243.

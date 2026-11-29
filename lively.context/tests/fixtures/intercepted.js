@@ -398,6 +398,13 @@ export class Swatch {
 export function sumWithStops (n) { let sum = 0; for (let i = 0; i < n; i++) { debugger; sum += i; } return sum; }
 /** A count whose valueOf stops in each of its iterations. */
 export class Tally { valueOf () { let count = 0; for (let i = 0; i < 20000; i++) { debugger; count++; } return count; } }
+/** A size whose resize assigns its width and height with an array pattern; the width setter stops. */
+export class Size {
+  constructor () { this._w = 0; this._h = 0; }
+  set width (w) { debugger; this._w = w; }
+  set height (h) { this._h = h; }
+  resize (w, h) { [this.width, this.height] = [w, h]; return this._w * this._h; }
+}
 export function tallied () { return +new Tally(); }
 function priceOf (item, pause) { if (pause) debugger; return item * 2; }
 /** Sums the prices of `items` in a for…of loop; a price that stops is a promise, which counts 100. */

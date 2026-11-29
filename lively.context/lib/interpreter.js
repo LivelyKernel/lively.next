@@ -2404,8 +2404,9 @@ export class Frame {
 
   __additionally_serialize__(snapshot, ref, pool, addFn) {
     const resumed = this.resumedComputations();
+    // The keys that member assignments keep for their marks are left out (see memberUpdate in rewriter.js).
     const computed = Object.fromEntries(Object.entries(this.alreadyComputed)
-      .filter(([key, value]) => !isThenable(value) && (!resumed || !/^\d+$/.test(key) || resumed.has(Number(key)))));
+      .filter(([key, value]) => !isThenable(value) && !key.startsWith('__assignKey_') && (!resumed || !/^\d+$/.test(key) || resumed.has(Number(key)))));
     addFn('alreadyComputed', computed);
     warnUnsavedFunction(pool, 'the receiver', this.thisObj);
     if (this.arguments) Array.from(this.arguments).forEach((value, index) => warnUnsavedFunction(pool, 'argument ' + index, value));

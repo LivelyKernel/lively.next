@@ -415,6 +415,19 @@ export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoun
   return runtime ? runtime.capture(unwind, false, direct) : continuePastStops(Continuation.fromUnwindException(unwind), synchronous);
 }
 
+/** The number of stops that a computation runs past in one synchronous run at most (see resumePast). */
+const runPastLimit = 100000;
+/**
+ * Resume the stopped `continuation` with `options`, whose computation ran past `count` stops without completing.
+ * After runPastLimit stops, the computation ends with an Error for its native caller instead: each resume of a
+ * computation can reach a stop again, as a stopping setter that a destructuring target assigns does.
+ */
+export function resumePast(continuation, count, options) {
+  if (count < runPastLimit) return continuation.resume(options);
+  throw new Error(`Lively debugger: a computation ran past ${runPastLimit} stops without completing, so the debugger ends ` +
+    `it; it may reach its stop in ${continuation.currentFrame.func.name() || '<anonymous>'} again at every resume`);
+}
+
 const stopsRunPast = debuggerState.stopsRunPast ||= new WeakSet();
 /**
  * Resume the stopped `continuation` until its computation completes, for a native caller that cannot wait
@@ -424,7 +437,7 @@ const stopsRunPast = debuggerState.stopsRunPast ||= new WeakSet();
  * the caller receives an exception (see cannotWaitError).
  */
 export function continuePastStops(continuation, synchronous = false) {
-  for (;; continuation = continuation.resume({wait: !synchronous})) {
+  for (let count = 0; ; continuation = resumePast(continuation, count++, {wait: !synchronous})) {
     if (typeof continuation?.then === 'function') return continuation.then(continuation => continuePastStops(continuation));
     if (continuation?.isThrowCompletion) throw continuation.error;
     if (continuation?.isReturnCompletion) return continuation.value;

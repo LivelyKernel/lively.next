@@ -94,7 +94,10 @@ const fixtures = {
   supercalls: { module: [...entries.module, 'rtStepOver', 'rtStepInto', 'rtTwice', 'roundtripSave'],
     interpreted: [...entries.interpreted, 'stepOut', 'rtStepOver'], toggledDebug: ['proceed', 'stepOut', 'roundtrip', 'rtStepOver'] },
   nativeaccessors: { module: [...entries.module, 'openFails'], interpreted: entries.interpreted, toggled: ['noStop'],
-    toggledDebug: ['proceed', 'stepOver', 'roundtrip', 'retryClose', 'openFails'] }
+    toggledDebug: ['proceed', 'stepOver', 'roundtrip', 'retryClose', 'openFails'] },
+  assignloops: { module: [...entries.module, 'rtStepOver', 'openFails'], interpreted: entries.interpreted,
+    toggledDebug: ['proceed', 'stepOver', 'stepInto', 'stepOut', 'roundtrip', 'retryClose', 'openFails'] },
+  repeatedstops: { module: ['noStop', 'proceed', 'openFails'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));

@@ -45,7 +45,7 @@ const lexicalBindings = debuggerState.lexicalBindings ||= new WeakMap();
 const capturedScopes = debuggerState.capturedScopes ||= new WeakMap();
 
 const suspendedComputations = debuggerState.suspendedComputations ||= new WeakSet();
-const computationNumbers = debuggerState.computationNumbers ||= new WeakMap();
+const numberKey = Symbol.for('lively-computation-number');
 
 /**
  * A new captured computation: a token that the continuations of one computation and the closures that its rewritten
@@ -53,16 +53,15 @@ const computationNumbers = debuggerState.computationNumbers ||= new WeakMap();
  * (see suspendComputation): only then do snapshots save the closures that it created. A computation that a call of the
  * module debugger or of a function without module starts for its caller has `passOn`: whether its exceptions reach
  * that caller as they are (see exceptionStops in interpreter.js). Computations are numbered in the order in which
- * they are created (see computationNumber).
+ * they are created, under a symbol key, which snapshots leave out (see computationNumber).
  */
 export function newComputation(passOn) {
-  const computation = passOn === undefined ? {} : {passOn};
-  computationNumbers.set(computation, debuggerState.computationCount = (debuggerState.computationCount || 0) + 1);
-  return computation;
+  const number = debuggerState.computationCount = (debuggerState.computationCount || 0) + 1;
+  return passOn === undefined ? {[numberKey]: number} : {passOn, [numberKey]: number};
 }
 
 /** The number of `computation` in the order of creation (see newComputation), Infinity for one that a restore created. */
-export function computationNumber(computation) { return computationNumbers.get(computation) ?? Infinity; }
+export function computationNumber(computation) { return computation?.[numberKey] ?? Infinity; }
 
 /** The number of the computation created last (see newComputation). */
 export function lastComputationNumber() { return debuggerState.computationCount || 0; }
@@ -72,9 +71,10 @@ export function currentComputation() { return debuggerState.computation; }
 
 /** Run `body` in `computation`, where no member assignment of rewritten code runs yet (see __lvAssigning). */
 export function withComputation(computation, body) {
-  const previous = debuggerState.computation;
+  const previous = debuggerState.computation, assigning = debuggerState.assigning;
   debuggerState.computation = computation;
-  try { return withoutAssignments(body); } finally { debuggerState.computation = previous; }
+  debuggerState.assigning = undefined;
+  try { return body(); } finally { debuggerState.computation = previous; debuggerState.assigning = assigning; }
 }
 
 /**

@@ -1,4 +1,4 @@
-import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary } from './stackReification.js';
+import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary, resumePast } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
 import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, callOf, continueCall, writtenToString, adoptConstructor, withComputation, newComputation, computationNumber, lastComputationNumber, withoutAssignments } from './exception.js';
 
@@ -95,7 +95,7 @@ export function installModuleDebugger (System, { open } = {}) {
      * such as a hook that calls itself again through a property setter before its own stop, stops there.
      */
     deliver (result, passOn = false, direct = false) {
-      for (let open; ;) {
+      for (let open, count = 0; ;) {
         if (result?.isThrowCompletion) throw result.error;
         if (result?.isReturnCompletion) return result.value;
         if (!result?.isContinuation) return result;
@@ -103,7 +103,7 @@ export function installModuleDebugger (System, { open } = {}) {
         if (direct || !(open = openStopFor(result))) break;
         runPastOpenStop(open, result);
         if (result.reason === 'exception') continueWithoutStopping(result);
-        result = result.resume();
+        result = resumePast(result, count++);
         if (typeof result?.then === 'function') return result.then(next => runtime.deliver(next, passOn));
       }
       const stop = stopOf(result);
@@ -120,7 +120,7 @@ export function installModuleDebugger (System, { open } = {}) {
         if (value?.isThrowCompletion) fail(value.error); else complete(value?.isReturnCompletion ? value.value : value);
       };
       const runPast = completion => {
-        while (typeof completion?.then !== 'function' && completion?.isContinuation) completion = completion.resume();
+        for (let count = 0; typeof completion?.then !== 'function' && completion?.isContinuation;) completion = resumePast(completion, count++);
         return typeof completion?.then === 'function' ? completion.then(runPast) : completion;
       };
       const runOn = error => {

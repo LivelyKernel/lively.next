@@ -2513,21 +2513,24 @@ export class RewriteVisitor extends BaseVisitor {
       const assign = (left, right) => node('AssignmentExpression', {operator: '=', left, right});
       const slot = name => node('MemberExpression', {object: node('Identifier', {name: '__lvComputed'}), property: node('Literal', {value: name}), computed: true});
       const result = slot('__setterResult_' + n.astIndex), setup = [];
+      // The mark takes a computed key that was evaluated once from a slot of its own, which a resumed frame neither
+      // reads nor saves: the frame evaluates the key again, as it does in each iteration of a loop.
+      const keySlot = () => slot('__assignKey_' + n.astIndex);
       let object = this.patternExpression(target.object, rewriter), key = target.computed ? this.patternExpression(target.property, rewriter) : node('Identifier', {name: target.property.name});
-      if (n.operator !== '=' || target.computed) {
-          // The read and the write, and the mark of a computed key, use the object and key that were evaluated once.
+      if (n.operator !== '=') {
+          // The read and the write use the object and key that were evaluated once.
           setup.push(assign(rewriter.computationReference(target.object.astIndex), object));
           object = rewriter.computationReference(target.object.astIndex);
           if (target.computed) {
-              setup.push(assign(rewriter.computationReference(target.property.astIndex), key));
-              key = rewriter.computationReference(target.property.astIndex);
+              setup.push(assign(keySlot(), key));
+              key = keySlot();
           }
-      }
+      } else if (target.computed) key = assign(keySlot(), key);
       const member = () => node('MemberExpression', {object, property: key, computed: target.computed});
       const current = rewriter.computationReference(target.astIndex);
       const read = assign(current, sequence([rewriter.lastNodeExpression(target.astIndex), member()]));
       const call = (name, args) => node('CallExpression', {callee: node('Identifier', {name}), arguments: args});
-      const mark = target.computed ? rewriter.computationReference(target.property.astIndex) : target.property.type === 'PrivateIdentifier' ? node('Identifier', {name: 'undefined'}) : node('Literal', {value: target.property.name});
+      const mark = target.computed ? keySlot() : target.property.type === 'PrivateIdentifier' ? node('Identifier', {name: 'undefined'}) : node('Literal', {value: target.property.name});
       const write = (recorded, assigned = result) => call('__lvAssigned', [assign(member(), sequence([assign(result, recorded),
           rewriter.lastNodeExpression(n.astIndex), call('__lvAssigning', [mark, assigned])]))]);
       if (n.type === 'UpdateExpression') {
@@ -2538,7 +2541,7 @@ export class RewriteVisitor extends BaseVisitor {
               arguments: [current, n.operator === '++' ? one : node('UnaryExpression', {operator: '-', prefix: true, argument: one})]});
           return sequence([...setup, read, n.prefix ? write(next) : write(current, next), result]);
       }
-      if (n.operator === '=') return setup.length ? sequence([...setup, write(value())]) : write(value());
+      if (n.operator === '=') return write(value());
       const logical = {'&&=': current, '||=': node('UnaryExpression', {operator: '!', prefix: true, argument: current}),
           '??=': node('BinaryExpression', {operator: '==', left: current, right: node('Literal', {value: null})})}[n.operator];
       if (logical) return sequence([...setup, read, node('ConditionalExpression', {test: logical, consequent: write(value(current)), alternate: current})]);
