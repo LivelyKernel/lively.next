@@ -3,7 +3,7 @@ import { expect } from 'mocha-es6';
 import { resource } from 'lively.resources';
 import { runEval } from 'lively.vm';
 import { prepareSystem } from './helpers.js';
-import module from '../src/module.js';
+import module, { updateBundledModules } from '../src/module.js';
 import { removeSystem, prepareSystem as reinitializeSystem } from '../src/system.js';
 import { registerPackage, importPackage, reloadPackage } from '../src/packages/package.js';
 import { installModuleDebugger } from '../../lively.context/lib/module-debugger.js';
@@ -647,38 +647,53 @@ describe('module debugger interception', function () {
   }
 
   // The main module of a package, compiled for debugging, has a function that throws, one with a debugger statement,
-  // one that creates a closure with a debugger statement and a class whose method throws; the module toggle enables its
-  // interception. After one or two reloads that give the module new interfaces, the module toggle of the current
-  // interface turns interception off: the functions and the instance from before the reloads, a closure that a function
-  // from before them created after them and one that it creates while interception is off run natively, without a stop.
-  // Turned on again, all of them stop again, at exceptions as at debugger statements, except the closure created while
-  // interception was off, which runs natively.
+  // one that creates a closure with a debugger statement and a class whose method throws.
+  const toggledSource = n => `import { join } from './dep.js';
+    const SCALE = ${n};
+    export function boom (o) { return o.missing.value * SCALE; }
+    export function pause (p) { if (p) debugger; return SCALE; }
+    export function maker () { return p => { if (p) debugger; return join(SCALE, p); }; }
+    export class Item { area () { return this.size.w * SCALE; } }`;
+  /** Writes and registers the package whose main module has `toggledSource(2)`, and answers its locations. */
+  const toggledPackage = async () => {
+    const pkg = dir + 'pkg', main = pkg + '/index.js', dep = pkg + '/dep.js';
+    await resource(pkg + '/package.json').write(JSON.stringify({ name: 'pkg', version: '0.1.0', main: 'index.js' }));
+    await resource(dep).write('export function join (a, b) { return a + ":" + b; }');
+    await resource(main).write(toggledSource(2));
+    await registerPackage(S, pkg);
+    return { pkg, main, dep };
+  };
+  const outcome = call => { try { return call(); } catch (error) { return error.constructor.name; } };
+  /** Expects one stop at an exception of `call`; closing the debugger resolves the native caller's promise to undefined. */
+  const expectExceptionStop = async call => {
+    const pending = call();
+    await ticks(() => stops.length, 30);
+    expect([stops.length, stops[0]?.continuation.reason]).deep.equals([1, 'exception']);
+    stops.shift().callbacks.onCancel();
+    expect(await pending).equals(undefined);
+  };
+
+  // The module toggle enables interception of the package's main module (toggledPackage). After one or two reloads
+  // that give the module new interfaces, the module toggle of the current interface turns interception off: the
+  // functions and the instance from before the reloads, a closure that a function from before them created after them
+  // and one that it creates while interception is off run natively, without a stop. Turned on again, all of them stop
+  // again, at exceptions as at debugger statements, except the closure created while interception was off, which runs
+  // natively.
   for (const names of [['a package reload'], ['a hard reload of an imported module'], ['a reload with the default options'],
     ['a package reload', 'a reload with the default options']]) {
     it(`turns interception of the code from before ${names.join(' and ')} off and on with the module toggle`, async () => {
-      const pkg = dir + 'pkg', main = pkg + '/index.js', dep = pkg + '/dep.js';
-      const source = n => `import { join } from './dep.js';
-        const SCALE = ${n};
-        export function boom (o) { return o.missing.value * SCALE; }
-        export function pause (p) { if (p) debugger; return SCALE; }
-        export function maker () { return p => { if (p) debugger; return join(SCALE, p); }; }
-        export class Item { area () { return this.size.w * SCALE; } }`;
-      await resource(pkg + '/package.json').write(JSON.stringify({ name: 'pkg', version: '0.1.0', main: 'index.js' }));
-      await resource(dep).write('export function join (a, b) { return a + ":" + b; }');
-      await resource(main).write(source(2));
-      await registerPackage(S, pkg);
+      const locations = await toggledPackage(), { pkg, main } = locations;
       const old = [await importPackage(S, pkg)];
       await module(S, main).setDebuggingEnabled(true);
       const items = [new old[0].Item()];
       for (const [i, name] of names.entries()) {
         if (i) { old.push(S.get(main)); items.push(new old[i].Item()); }
-        await resource(main).write(source(i + 3));
-        await reloads[name]({ pkg, main, dep });
+        await resource(main).write(toggledSource(i + 3));
+        await reloads[name](locations);
       }
       const early = old.map(ns => ns.maker());
       expect([await module(S, main).setDebuggingEnabled(false), stops.length]).deep.equals([false, 0]);
       const late = old.map(ns => ns.maker());
-      const outcome = call => { try { return call(); } catch (error) { return error.constructor.name; } };
       const natively = old.map((ns, i) => [outcome(() => ns.boom({})), ns.pause(true), outcome(() => items[i].area()),
         early[i](true), late[i](true)]);
       expect([natively, stops.length]).deep.equals([old.map((ns, i) => ['TypeError', i + 2, 'TypeError', `${i + 2}:true`, `${i + 2}:true`]), 0]);
@@ -687,18 +702,64 @@ describe('module debugger interception', function () {
         await expectStop(ns.pause(true), i + 2);
         await expectStop(early[i](true), `${i + 2}:true`);
         await expectStop(ns.maker()(true), `${i + 2}:true`);
-        for (const call of [() => ns.boom({}), () => items[i].area()]) {
-          const pending = call();
-          await ticks(() => stops.length, 30);
-          expect([stops.length, stops[0]?.continuation.reason]).deep.equals([1, 'exception']);
-          stops.shift().callbacks.onCancel();
-          expect(await pending).equals(undefined);
-        }
+        for (const call of [() => ns.boom({}), () => items[i].area()]) await expectExceptionStop(call);
         expect([late[i](true), stops.length]).deep.equals([`${i + 2}:true`, 0]);
       }
       expect(warnings).deep.equals([]);
     });
   }
+
+  // The module toggle enables interception of the package's main module (toggledPackage), and a reload gives the
+  // module a new interface. The module toggle of that interface turns interception off; then a package reload, or an
+  // unload of the module and an import, gives the module an interface without a setting. The functions and the
+  // instances of both earlier evaluations, and the closures that these functions create, run natively, without a stop.
+  // Turned on again, they stop again, at exceptions as at debugger statements.
+  for (const [reload, later] of [['a package reload', 'package reload'], ['a reload with the default options', 'package reload'],
+    ['a reload with the default options', 'unload and import']]) {
+    it(`keeps the module toggle's setting for the code from before ${reload} over a later ${later}`, async () => {
+      const locations = await toggledPackage(), { pkg, main } = locations;
+      const old = [await importPackage(S, pkg)];
+      await module(S, main).setDebuggingEnabled(true);
+      await resource(main).write(toggledSource(3));
+      await reloads[reload](locations);
+      old.push(S.get(main));
+      const items = old.map(ns => new ns.Item());
+      expect([await module(S, main).setDebuggingEnabled(false), stops.length]).deep.equals([false, 0]);
+      await resource(main).write(toggledSource(4));
+      if (later === 'package reload') await reloadPackage(S, pkg);
+      else { await module(S, main).unload(); await S.import(main); }
+      const natively = old.map((ns, i) => [outcome(() => ns.boom({})), ns.pause(true), outcome(() => items[i].area()), ns.maker()(true)]);
+      expect([natively, stops.length]).deep.equals([[['TypeError', 2, 'TypeError', '2:true'], ['TypeError', 3, 'TypeError', '3:true']], 0]);
+      await module(S, main).setDebuggingEnabled(true);
+      for (const [i, ns] of old.entries()) {
+        await expectStop(ns.pause(true), i + 2);
+        await expectStop(ns.maker()(true), `${i + 2}:true`);
+        for (const call of [() => ns.boom({}), () => items[i].area()]) await expectExceptionStop(call);
+      }
+      expect(warnings).deep.equals([]);
+    });
+  }
+
+  // The module toggle enables interception of a module compiled for debugging. updateBundledModules, as a frozen
+  // bundle revives a changed module, reloads it and puts the interface from before the reload back into the module
+  // system. The code of the reload's evaluation follows the module toggle of that interface: it runs natively, without
+  // a stop, after the toggle turns interception off, and stops at its debugger statement and at an exception after the
+  // toggle turns it on again.
+  it('applies the module toggle of the interface that updateBundledModules keeps to the code of its reload', async () => {
+    const source = n => `export function boom (o) { return o.missing.value; } export function task (pause) { if (pause) debugger; return ${n}; }`;
+    await load(source(2), {debug: true});
+    const kept = module(S, id), lively = globalThis.lively;
+    await resource(id).write(source(3));
+    globalThis.lively = {...lively, FreezerRuntime: {oldSystem: S, registry: {}}};
+    try { await updateBundledModules(S, [id]); } finally { globalThis.lively = lively; }
+    const reloaded = S.get(id);
+    expect(await kept.setDebuggingEnabled(false)).equals(false);
+    expect([module(S, id) === kept, outcome(() => reloaded.boom({})), reloaded.task(true), stops.length]).deep.equals([true, 'TypeError', 3, 0]);
+    await kept.setDebuggingEnabled(true);
+    await expectStop(reloaded.task(true), 3);
+    await expectExceptionStop(() => reloaded.boom({}));
+    expect(warnings).deep.equals([]);
+  });
 
   /** Loads a module with a debugger statement that a preset rejects when Babel compiles it for debugging, and that SWC compiles. */
   const loadRejectedByBabel = async () => {

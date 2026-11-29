@@ -84,6 +84,10 @@ export async function updateBundledModules (system, modulesToUpdate) {
     }
     await mod.reload();
     system.SUPPRESS_DEFINE_ERRORS = false;
+    // `mod` replaces the interface of the reload's evaluation (see explicitDebugging).
+    const evaluated = S['__lively.modules__loadedModules'][m];
+    if (evaluated && evaluated !== mod) evaluated._replaced = true;
+    mod._replaced = false;
     S['__lively.modules__loadedModules'][m] = mod; // ensure module stays here even when the source and initialization are skipped.
   }
   // finally update the frozen records that require update
@@ -424,13 +428,15 @@ class ModuleInterface {
   /**
    * Detach the module's environment from this interface, which a new interface of the module then replaces (see
    * module): its recorder and observers, and the source of its last evaluation with what the debugger read from it
-   * (see evaluatedSource, sourceScope, debugClassPlan and define). The subscription of the interface to
-   * lively.modules/modulechanged keeps the replaced interface reachable. The code of the replaced evaluation keeps
-   * using its recorder, which the interface refers to weakly (see detachedEvaluationRecorder).
+   * (see evaluatedSource, sourceScope, debugClassPlan and define). The interface is marked as replaced (see
+   * explicitDebugging). The subscription of the interface to lively.modules/modulechanged keeps the replaced interface
+   * reachable. The code of the replaced evaluation keeps using its recorder, which the interface refers to weakly (see
+   * detachedEvaluationRecorder).
    */
   unloadEnv () {
     if (this._recorder) this._detachedRecorder = new WeakRef(this._recorder);
     this._recorder = null;
+    this._replaced = true;
     this._observersOfTopLevelState = [];
     this._evaluatedSource = this._sourceScope = this._debugClassPlans = this._evaluatedFunctions = null;
     // FIXME this shouldn't be necessary anymore....
@@ -900,16 +906,19 @@ class ModuleInterface {
   get varDefinitionCallbackName () { return 'defVar_' + this.id; }
 
   /**
-   * The setting of setDebuggingEnabled that applies to the module's code, undefined where none does. The setting of
-   * the interface that the module has applies to the code of every evaluation of the module: an interface that a
-   * reload replaced (see unloadEnv) answers that setting, and its own where that interface has none.
+   * The setting of setDebuggingEnabled that applies to the code of this interface's evaluation, undefined where none
+   * does. The interface that the module has answers its own setting. An interface that a reload or an unload replaced
+   * (see unloadEnv) answers the module's last setting through any of its interfaces, which later reloads and unloads
+   * keep, so that the code of every earlier evaluation follows the toggle.
    */
   get explicitDebugging () {
-    const current = this.System.get('@lively-env').loadedModules[this.id];
-    return (current && current !== this ? current._debuggingEnabled : undefined) ?? this._debuggingEnabled;
+    return this._replaced ? this.System.get('@lively-env').debuggingSettings[this.id] : this._debuggingEnabled;
   }
 
-  get debuggingEnabled () { return this.explicitDebugging ?? this._automaticDebugging ?? false; }
+  // Each call of a wrapped function reads it; the interface that the module has reads its own field directly.
+  get debuggingEnabled () {
+    return (this._replaced ? this.explicitDebugging : this._debuggingEnabled) ?? this._automaticDebugging ?? false;
+  }
 
   get retainRuntimeClosures () { return this._retainRuntimeClosures ?? false; }
 
@@ -930,18 +939,19 @@ class ModuleInterface {
   }
 
   /**
-   * Enables (`true`) or disables debugging of the loaded module without evaluating it again, also of the code of its
-   * evaluations before a reload that was recorded for debugging (see explicitDebugging). Enabling records for
-   * debugging, as compiled code for debugging records them, the classes and functions that the module's evaluation of
-   * its source created for its class and function declarations, for its default export and for its top-level
-   * variables declared with an arrow function or a function expression that only their declaration assigns. Other
-   * functions of its top-level declarations, such as the methods of object literals or the functions that a workspace
-   * doit or other code outside the module assigned, run natively and are named in one warning.
+   * Enables (`true`) or disables debugging of the loaded module without evaluating it again. The setting is also the
+   * module's last setting, which the code of its earlier evaluations follows, also after later reloads and unloads
+   * (see explicitDebugging); on an interface that a reload or an unload replaced, it applies only to that code.
+   * Enabling records for debugging, as compiled code for debugging records them, the classes and functions that the
+   * module's evaluation of its source created for its class and function declarations, for its default export and for
+   * its top-level variables declared with an arrow function or a function expression that only their declaration
+   * assigns. Other functions of its top-level declarations, such as the methods of object literals or the functions
+   * that a workspace doit or other code outside the module assigned, run natively and are named in one warning.
    */
   async setDebuggingEnabled (enabled) {
     if (typeof enabled !== 'boolean') throw new TypeError('Expected a boolean debugger interception setting');
     if (!enabled) {
-      this._debuggingEnabled = false;
+      this._debuggingEnabled = this.System.get('@lively-env').debuggingSettings[this.id] = false;
       return this.debuggingEnabled;
     }
     await this.ensureModuleDebugger();
@@ -988,7 +998,7 @@ class ModuleInterface {
       }).map(([key]) => key));
       if (keys.size) native.push(name + '.' + (keys.size > 1 ? '{' + [...keys].join(', ') + '}' : [...keys][0]));
     }
-    this._debuggingEnabled = true;
+    this._debuggingEnabled = this.System.get('@lively-env').debuggingSettings[this.id] = true;
     for (const change of changes) change();
     this.scheduleDebuggedExports();
     runScheduledExportChanges(this.System, this.id);

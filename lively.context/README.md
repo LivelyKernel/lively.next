@@ -95,11 +95,13 @@ module retains runtime closures; the saved `charge` frame proceeds.
   stops, or run past them with a one-time warning within a captured computation, and pass on their
   exceptions unchanged. Turned on again, they intercept again, except closures created while it was
   off. The setting applies to every evaluation of the module: intercepted functions, methods and
-  instances from before a reload, and the closures that they create, follow it as the new code does;
-  `module(id).reload()` keeps it, a package reload does not. Without a setting, such code keeps the
-  interception of its own evaluation, such as its stops at `debugger;` statements that the module's
-  current source does not have. The module's variables hold the wrappers until a reload:
-  `removeEventListener` with a variable does not remove a listener that it held before the toggle.
+  instances from before a reload or an unload, and the closures that they create, follow the last
+  setting, also after later reloads and unloads. The new code of `module(id).reload()` follows it as
+  well; that of a package reload or of an import after an unload starts without a setting. Until the
+  module has a setting, code from before a reload keeps the interception of its own evaluation, such
+  as its stops at `debugger;` statements that the module's current source does not have. The
+  module's variables hold the wrappers until a reload: `removeEventListener` with a variable does
+  not remove a listener that it held before the toggle.
 - While interception is enabled explicitly, the debugger also stops at exceptions. An Error that
   leaves a captured computation to code outside debugged code opens the debugger, also where that
   code catches it. Such code is, for example, an event handler, a timer, a workspace doit, a `then`

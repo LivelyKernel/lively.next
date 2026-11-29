@@ -217,6 +217,8 @@ function livelySystemEnv (System) {
     // this is where the canonical state of the module system is held...
     packages: System['__lively.modules__packages'] || (System['__lively.modules__packages'] = {}),
     loadedModules: System['__lively.modules__loadedModules'] || (System['__lively.modules__loadedModules'] = {}),
+    // The last setting of ModuleInterface>>setDebuggingEnabled per module id, see ModuleInterface>>explicitDebugging.
+    debuggingSettings: System['__lively.modules__debuggingSettings'] || (System['__lively.modules__debuggingSettings'] = {}),
     pendingExportChanges: System['__lively.modules__pendingExportChanges'] || (System['__lively.modules__pendingExportChanges'] = {}),
     notifications: System['__lively.modules__notifications'] || (System['__lively.modules__notifications'] = []),
     notificationSubscribers: System['__lively.modules__notificationSubscribers'] || (System['__lively.modules__notificationSubscribers'] = {}),

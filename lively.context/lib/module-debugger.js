@@ -178,7 +178,7 @@ export function installModuleDebugger (System, { open } = {}) {
           if (key === Symbol.for('lively-debug-interception')) return true;
           if (key === 'toString') return writtenToString(target);
           if (key === Symbol.for('lively-debug-async')) return !preparing && module.debuggingEnabled && isAsync(prepare());
-          if (!preparing && module.debuggingEnabled && ['livelyDebuggingEnabled', '_cachedAst', '_cachedScopeObject'].includes(key)) return prepare()[key];
+          if (['livelyDebuggingEnabled', '_cachedAst', '_cachedScopeObject'].includes(key) && !preparing && module.debuggingEnabled) return prepare()[key];
           return Reflect.get(target, key, receiver);
         },
         apply (target, receiver, args) {
