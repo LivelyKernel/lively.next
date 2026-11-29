@@ -77,9 +77,8 @@ const TOP_LEVEL_ARROW = 'a top-level arrow function of an intercepted module, wh
 export const known = {
   'flow/stopInGenerator,stopInDelegatedGenerator stops': NATIVE_ITERATION,
   'flow*/spreadOfStoppingGenerator stops': NATIVE_ITERATION,
-  'flow/asyncCallOrder stepOver stepInto runToLine roundtrip': MICROTASKS,
-  'flow@run/asyncCallOrder stepOver stepInto roundtrip': MICROTASKS,
-  'flow@interpreted/asyncCallOrder roundtrip': MICROTASKS,
+  'flow/asyncCallOrder stepOver stepInto runToLine': MICROTASKS,
+  'flow@run/asyncCallOrder stepOver stepInto': MICROTASKS,
   'flow*/forOfBreakCloses roundtrip': NATIVE_ITERATOR_SAVE,
   'flow,flow@run/generatorReturnRunsFinally roundtrip': NATIVE_ITERATOR_SAVE,
   'flow*/iteratorCloseOnThrow stepInto': PATTERN_CLOSE,
@@ -180,5 +179,7 @@ export const known = {
   'retries@toggledDebug/nextAll retryClose': RETRY,
   'retries@toggledDebug/selfStopThenSum proceed stepOver': EXCEPTION_STOP,
   'collectionloops*/mapIteratorLoop,nativeGeneratorLoop roundtrip rtTwice rtStepOver': NATIVE_ITERATOR_SAVE,
-  'readerbindings*/spreadReaderClosure,arrayFromReaderClosure,destructureReaderClosure,nativeLoopReaderClosure,debuggedLoopReaderClosure noStop': READER_BINDINGS
+  'readerbindings*/spreadReaderClosure,arrayFromReaderClosure,destructureReaderClosure,nativeLoopReaderClosure,debuggedLoopReaderClosure noStop': READER_BINDINGS,
+  'latecalls*/closureCalledThenConverted proceed roundtrip': CANNOT_WAIT,
+  'latecalls/asyncClosureAcrossStop,awaitedAsyncClosureAcrossStop,asyncDeclarationAcrossStop stepInto': MICROTASKS
 };

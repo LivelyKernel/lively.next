@@ -6,6 +6,8 @@ export class Base { constructor (name) { this.name = name; } hello () { return '
 export const util = { twice: x => x * 2 };
 /** Calls `callback` for each item, as uninstrumented library code does. */
 export function each (items, callback) { const out = []; for (const item of items) out.push(callback(item)); return out; }
+/** Calls `callback` from a timer and answers a promise of its result, as uninstrumented library code does. */
+export function later (callback) { return new Promise(resolve => setTimeout(() => resolve(callback()), 0)); }
 export default function defaultHelper (x) { return 'd' + x; }
 // A module variable and a class named like globals of the browser and of Node.
 let crypto = 'dep-crypto';

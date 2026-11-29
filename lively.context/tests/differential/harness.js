@@ -87,7 +87,8 @@ const fixtures = {
   retries: { module: ['noStop', 'openFails'], toggledDebug: ['proceed', 'stepOver', 'retryClose', 'openFails'] },
   throwsites: { module: ['noStop', 'openFails'], toggledDebug: ['retryClose', 'openFails'] },
   collectionloops: { module: ['noStop', 'proceed', 'roundtrip', 'rtTwice', 'rtStepOver'], interpreted: ['noStop', 'roundtrip'] },
-  readerbindings: { module: ['noStop'], interpreted: ['noStop'] }
+  readerbindings: { module: ['noStop'], interpreted: ['noStop'] },
+  latecalls: { module: [...entries.module, 'rtStepOver'], interpreted: entries.interpreted, toggledDebug: ['proceed', 'stepOver', 'roundtrip'] }
 };
 export const plan = Object.entries(fixtures).flatMap(([fixture, paths]) => Object.entries(paths).flatMap(([entry, actions]) =>
   actions.map(action => ({ fixture, entry, action, suite: entry === 'module' ? fixture : fixture + '@' + entry }))));

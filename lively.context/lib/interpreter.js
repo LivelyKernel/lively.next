@@ -148,6 +148,8 @@ export function RestoredFunction() {
     return savesClosure(this.interpretedFunction) ? serializeManagedFunction(this, this.interpretedFunction, pool, snapshots, path) : undefined;
   }});
   defineClosureSaving(fn, () => savesClosure(fn.interpretedFunction));
+  // An interpreted caller calls an async function, which owns its suspension, without interpreting it.
+  Object.defineProperty(fn, Symbol.for('lively-debug-async'), {configurable: true, get: () => isAsyncFunction(fn.interpretedFunction?.node)});
   fn.__after_deserialize__ = function() {
     if (!fn.interpretedFunction.node) { fn.interpretedFunction._restoredFunction = fn; return; }
     // A closure restored inside a scope of its scope chain, such as a variable of that scope, completes with that scope.
@@ -540,8 +542,7 @@ export class Interpreter {
       // when it calls none.
       const interpreter = new Interpreter({captureErrors: this.captureErrors});
       if (this.shouldHaltAtNextCall()) { this.breakAtCall = false; interpreter.breakAtCall = true; }
-      replacement.setParentFrame(frame);
-      return withNativeCaller(null, () => replacement.forInterpretation(interpreter).apply(recv, argValues));
+      return withNativeCaller(null, () => replacement.forInterpretation(interpreter, undefined, frame).apply(recv, argValues));
     }
     // Async module calls must keep their own Promise/suspension boundary even
     // when their caller is being resumed by the interpreter.
@@ -555,13 +556,12 @@ export class Interpreter {
 
     const interpreted = !wrapper && this.shouldInterpret(frame, func);
     if (interpreted) {
-      func.setParentFrame(frame);
       if (this.shouldHaltAtNextCall()) {
         this.breakAtCall = false;
         this.breakAtStatement = false;
-        func = func.startHalted(this, isNew ? newTarget || origFunc : undefined);
+        func = func.startHalted(this, isNew ? newTarget || origFunc : undefined, frame);
       } else {
-        func = func.forInterpretation(new Interpreter({captureErrors: this.captureErrors}), isNew ? newTarget || origFunc : undefined);
+        func = func.forInterpretation(new Interpreter({captureErrors: this.captureErrors}), isNew ? newTarget || origFunc : undefined, frame);
       }
     }
     // An uninstrumented callee is the native caller of the instrumented functions it calls.
@@ -2198,16 +2198,17 @@ export class Function {
     // (see strictForwarder).
     const forward = this.node.type === 'ArrowFunctionExpression' ? strictArrowForwarder((receiver, args) => self.callFromOutside(receiver, args))
       : strictForwarder((receiver, args, newTarget) => self.callFromOutside(receiver, args, newTarget));
+    // forInterpretation and startHalted give the function for one call from `parentFrame`, the frame of the
+    // interpreted caller (see apply).
     var fn = obj.extend(forward, {
       isInterpretableFunction: true,
-      forInterpretation: function(interpreter, newTarget) {
-        return strictForwarder((receiver, args) => self.apply(receiver, args, interpreter, newTarget));
+      forInterpretation: function(interpreter, newTarget, parentFrame) {
+        return strictForwarder((receiver, args) => self.apply(receiver, args, interpreter, newTarget, parentFrame));
       },
       ast: function() { return self.node; },
-      setParentFrame: function(frame) { self.parentFrame = frame; },
-      startHalted: function(interpreter, newTarget) {
+      startHalted: function(interpreter, newTarget, parentFrame) {
         interpreter.haltAtNextStatement();
-        return strictForwarder((receiver, args) => self.apply(receiver, args, interpreter, newTarget));
+        return strictForwarder((receiver, args) => self.apply(receiver, args, interpreter, newTarget, parentFrame));
       },
       // TODO: reactivate when necessary
       // evaluatedSource: function() { return ...; }
@@ -2255,12 +2256,13 @@ export class Function {
 
   /**
    * Run the function for a caller outside the interpreter. A function without module is the boundary of a
-   * native caller; the module debugger wraps the function of a module.
+   * native caller; the module debugger wraps the function of a module. A direct call that a restored closure
+   * continues (see RestoredFunction) is a direct call of the function.
    */
   callFromOutside(thisObj, argValues, newTarget) {
     if (this.lexicalScope?.debugModule()) return this.apply(thisObj, argValues, undefined, newTarget);
-    const {direct, conversion} = callOf(this._cachedFunction, newTarget === undefined ? thisObj : undefined, argValues);
-    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), isAsyncFunction(this.node), conversion, direct);
+    const {direct, continued, conversion} = callOf(this._cachedFunction, newTarget === undefined ? thisObj : undefined, argValues);
+    return callAtNativeBoundary(() => this.apply(thisObj, argValues, undefined, newTarget), isAsyncFunction(this.node), conversion, direct || !!continued?.direct);
   }
 
   argNames() {
@@ -2298,7 +2300,12 @@ export class Function {
     return escodegen.generate(this.getAst());
   }
 
-  apply(thisObj, argValues, interpreter, newTarget) {
+  /**
+   * Run the function with `thisObj` and `argValues` in a frame whose caller is `parentFrame`, the frame of its
+   * interpreted caller. A call from outside the interpreter has no caller frame: the frames of rewritten callers join
+   * the stack when an unwind passes them (see shiftFrame of UnwindException), and a native caller has none.
+   */
+  apply(thisObj, argValues, interpreter, newTarget, parentFrame) {
     if (this.capturedFrameState) {
       this.lexicalScope = this.withOwnName(Scope.recreateFromFrameState(this.capturedFrameState));
       delete this.capturedFrameState;
@@ -2309,9 +2316,8 @@ export class Function {
     // if (mapping['$super'] && argNames[0] == '$super')
     //     argValues.unshift(mapping['$super']);
 
-    var parentFrame = this.parentFrame ? this.parentFrame : Frame.global(),
-        frame = parentFrame.newFrame(this, this.lexicalScope);
-    if (!parentFrame.func) frame.setParentFrame(null);
+    var frame = (parentFrame || Frame.global()).newFrame(this, this.lexicalScope);
+    if (!parentFrame?.func) frame.setParentFrame(null);
     frame.newTarget = newTarget;
     frame.constructorInvocation = !!this.originalFunction?.[Symbol.for('lively-debug-constructor')];
     // FIXME: add mapping to the new frame.getScope()

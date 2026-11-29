@@ -395,6 +395,26 @@ export function totalOf (items, pause) {
   for (const item of items) { const price = priceOf(item, pause); total += price instanceof Promise ? 100 : price; }
   return total;
 }
+/**
+ * A view model whose setup shows the model's value with a handler that it calls once and connects to the model with
+ * `connect`, the function of lively.bindings.
+ */
+export class BindingsPanel {
+  constructor () { this.model = { value: 0 }; this.label = ''; this.log = []; }
+  setup (pause, connect) {
+    if (pause) debugger;
+    const refresh = value => {
+      this.label = 'value ' + value;
+      this.log.push(this.label);
+      if (value > 1) debugger;
+      this.log.push('shown ' + value);
+      return this.label;
+    };
+    refresh(this.model.value);
+    connect(this.model, 'value', { refresh }, 'refresh');
+    return this;
+  }
+}
 /** Closures whose source lively.bindings keeps as the converter of a connection. */
 export function converters () {
   const factor = 2;

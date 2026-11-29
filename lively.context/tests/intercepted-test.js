@@ -277,6 +277,26 @@ describe('intercepted module semantics', function () {
     for (const stop of stops.splice(0)) await finish(stop);
   });
 
+  it('stops in a handler that lively.bindings calls after the method that created and called it returned, without that method\'s frame', async () => {
+    // The user proceeds or steps through a stop in setup, which calls the handler; a later change of the model calls it again.
+    const {connect} = await System.import('lively.bindings');
+    for (const action of ['none', 'resume', 'stepOver']) {
+      const panel = new fixture.BindingsPanel(), setup = panel.setup(action !== 'none', connect);
+      if (action !== 'none') {
+        const {continuation, callbacks} = await nextStop();
+        let result = continuation;
+        for (let actions = 0; result?.isContinuation && actions < 50; actions++) result = await result[action]();
+        callbacks.onComplete(result);
+        expect(await setup, action).equals(panel);
+      }
+      panel.model.value = 2;
+      const stop = await nextStop();
+      expect(stop.continuation.frames().map(frame => frame.func.name()), action).deep.equals(['refresh']);
+      await finish(stop);
+      expect([panel.label, panel.log], action).deep.equals(['value 2', ['value 0', 'shown 0', 'value 2', 'shown 2']]);
+    }
+  });
+
   it('intercepts the accessors of an object that an intercepted function created when native code uses them later', async () => {
     const account = fixture.makeAccount();
     let caught;

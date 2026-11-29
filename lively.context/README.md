@@ -414,8 +414,7 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   makes the snapshot very large. In a restored rewritten frame, a closure that a parameter default
   creates indirectly (`g = wrap(() => a)`) is `undefined`. A restored stop in an async generator
   that `for await` consumes yields its last value again. Proceed from a restored stop in a non-class
-  function called with `new` stops again and gives no instance. After a direct call of a restored
-  closure, a stopping conversion of it throws `Cannot read properties of null (reading 'astIndex')`.
+  function called with `new` stops again and gives no instance.
 
 ## Tests
 
