@@ -148,7 +148,9 @@ module retains runtime closures; the saved `charge` frame proceeds.
   cannot run … syntax`), and Step Into calls it natively.
 - Classes are intercepted where they are defined, per call for a class in a function or a method.
   Class and object methods run from their written source, lowered as lively.classes lowers it, with
-  their current line in the source pane; Step Into a `super` call enters the superclass method.
+  their current line in the source pane; Step Into a `super` call enters the superclass method, and
+  a frame that continues in the arguments of a `super(…)` or `super.m(…)` call, also after a
+  restore, looks up the superclass method again.
   Class methods with computed keys and a few other methods run natively (Appendix).
 
 ## Native callers

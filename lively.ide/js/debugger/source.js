@@ -83,7 +83,7 @@ function sourceContextForFrame (frame) {
     // Compiler transformations can change the body; never guess a source position.
     if (comparableBody(recorded.body) === comparableBody(ast.body)) {
       withMozillaAstDo(recorded, null, (next, node, state, path) => {
-        // The nodes that lowering adds have no source position.
+        // The nodes that lowering adds have the position of the written code that they stand for.
         const sourceNode = Number.isFinite(node.astIndex) && Path(path).get(ast);
         if (sourceNode?.loc) context.nodes.set(node.astIndex, sourceNode);
         next();

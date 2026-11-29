@@ -192,7 +192,12 @@ export function runtimeFunctionSource(func) {
 
 // Module code reaches the class system of lively.classes through its recorder (see addRecorderBindings).
 const classSystem = {type: 'Identifier', name: 'initializeES6ClassForLively'};
-/** The function of the class or object method `method` of module code, lowered as the class system lowers it. */
+/**
+ * The function of the class or object method `method` of module code, lowered as the class system lowers it. The code
+ * that replaces `super` has the position of the written code that it stands for: a save keeps what a frame computed
+ * in that code (see resumedComputations in interpreter.js), and a frame that resumes in the arguments of a `super(…)`
+ * or `super.m(…)` call looks up the superclass method again, which a save does not keep (see accept in interpreter.js).
+ */
 export function lowerWrittenMethod(method) { return lowerClassMethod(method, {functionNode: classSystem}); }
 
 /**

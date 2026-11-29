@@ -753,6 +753,8 @@ export class Interpreter {
 
     if (frame.isResuming()) {
       const pc = frame.getPC();
+      // A node whose position encloses the pc runs again on the way to it, also code that a lowering generates for the
+      // written code around the pc, such as the superclass method lookup of a `super` call (see lowerWrittenMethod).
       const enclosesPC = node !== pc && node.start <= pc.start && node.end >= pc.end;
       if (frame.isPCStatement(node)) frame.resumeReachedPCStatement();
       if (frame.resumesAt(node)) {

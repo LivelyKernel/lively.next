@@ -256,4 +256,22 @@ describe('class method lowering', () => {
     expect([lowered.start, lowered.end, superCall.type, source.slice(superCall.start, superCall.end)])
       .deep.equals([start, end, 'AssignmentExpression', 'super(v)']);
   });
+
+  it('gives the code that it generates the position of the written code that the code stands for', () => {
+    const methods = parse(source, { locations: true }).body[0].body.body.filter(member => member.type === 'MethodDefinition');
+    const [constructor, m] = methods.map(method => {
+      const nodes = [];
+      withMozillaAstDo(lowerClassMethod(method, opts).body, null, (next, node) => { nodes.push(node); next(); });
+      return nodes;
+    });
+    const written = node => source.slice(node.start, node.end) + ' ' + node.loc.start.column + '-' + node.loc.end.column;
+    expect([...constructor, ...m].filter(node => !Number.isFinite(node.start) || !node.loc), 'nodes without a position').deep.equals([]);
+    const [declaration, superCall] = constructor[0].body;
+    expect([declaration, superCall.expression.right, constructor[0].body.at(-1)].map(written))
+      .deep.equals(['{ 35-36', 'super(v) 37-45', '} 60-61'], 'the declaration of _this, the call of super(v) and the return of _this');
+    expect(m.filter(node => node.type === 'CallExpression').map(written)).deep.equals([
+      'super.y = super[k] + super.z(this.#x) 69-106', 'super.y = super[k] + super.z(this.#x) 69-106', 'super[k] 79-87',
+      'super[k] 79-87', 'super.z(this.#x) 90-106', 'super.z(this.#x) 90-106', 'super 90-95'], 'the calls of m');
+    expect(opts.functionNode, 'the class system node of the options').deep.equals({ type: 'Identifier', name: 'initializeClass' });
+  });
 });

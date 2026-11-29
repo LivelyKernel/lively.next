@@ -611,27 +611,62 @@ class ClassReplaceVisitor extends Visitor {
   }
 }
 
-/** Lowers like ClassReplaceVisitor, keeping classes; a node that replaces another keeps its position. */
+/**
+ * Gives `node` and the nodes in it without a source position, which the transform generates, the position `position`
+ * of the written code that they stand for: a range and, for code parsed with locations, a location. Such nodes in
+ * `node` become copies, as the transform shares some, such as `options.functionNode`, between the code that it
+ * generates for several nodes.
+ */
+function withPosition (node, position) {
+  const generated = value => typeof value?.type === 'string' && !('start' in value);
+  const fill = parent => {
+    for (const [key, value] of Object.entries(parent)) {
+      if (Array.isArray(value)) value.forEach((element, i) => { if (generated(element)) fill(value[i] = { ...element, ...position }); });
+      else if (generated(value)) fill(parent[key] = { ...value, ...position });
+    }
+  };
+  if (generated(node)) Object.assign(node, position);
+  fill(node);
+  return node;
+}
+
+/**
+ * Lowers like ClassReplaceVisitor, keeping classes. The code that replaces a node has its position, so that a debugger
+ * that runs the lowered method locates, resumes and saves it as the code that it replaces.
+ */
 class MethodReplaceVisitor extends ClassReplaceVisitor {
   accept (node, state, path) {
     if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') return node;
-    const replaced = super.accept(node, state, path);
-    if (replaced !== node && !('start' in replaced)) Object.assign(replaced, { start: node.start, end: node.end }, node.loc && { loc: node.loc });
-    return replaced;
+    const replaced = super.accept(node, state, path), { start, end, loc } = node;
+    return replaced === node ? node : withPosition(replaced, loc ? { start, end, loc } : { start, end });
   }
+}
+
+/** The position of the opening brace of the block statement `block`, or with `closing` of its closing brace. */
+function bracePosition (block, closing) {
+  const { start, end, loc } = block;
+  const range = closing ? { start: end - 1, end } : { start, end: start + 1 };
+  if (!loc) return range;
+  const brace = closing ? { line: loc.end.line, column: loc.end.column - 1 } : loc.start;
+  return { ...range, loc: { start: brace, end: { line: brace.line, column: brace.column + 1 } } };
 }
 
 /**
  * The function of the class method `method` (a MethodDefinition) as the class transform lowers it: `super`, private
- * names and the result of a constructor that calls `super(…)`. `options.functionNode` is the class system of the
- * transform. The function of `method` changes.
+ * names and the result of a constructor that calls `super(…)`, whose declaration and return of that result have the
+ * positions of the opening and the closing brace of its body. The code that replaces written code has the position of
+ * that code. `options.functionNode` is the class system of the transform. The function of `method` changes.
  */
 export function lowerClassMethod (method, options) {
   options = { nodes: acornNodes, ...options };
-  const func = method.value, { key } = method;
+  const func = method.value, { key } = method, { body } = func;
   func[methodKindSymbol] = method.static ? 'static' : 'proto';
   if (method.static && method.kind === 'get' && !method.computed && (key.name || key.value) === 'properties') func[propertiesGetterSymbol] = true;
-  if (method.kind === 'constructor') func.body = insertThisReturn(func.body, options);
+  if (method.kind === 'constructor') func.body = insertThisReturn(body, options);
+  if (func.body !== body) {
+    withPosition(func.body.body[0], bracePosition(body, false));
+    withPosition(arr.last(func.body.body), bracePosition(body, true));
+  }
   return MethodReplaceVisitor.run(func, options);
 }
 

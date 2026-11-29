@@ -611,6 +611,23 @@ describe('lively debugger', function () {
       expect(await closures.proceed()).equals(1);
     }, mod => mod.setDebuggingEnabled(true)));
 
+  it('shows the super call as the current line of a constructor that runs its superclass constructor, and steps to its end', () => withModule('shapes.js',
+    'export class Shape {\n  constructor (size) {\n    debugger;\n    this.size = size;\n  }\n}\n' +
+    'export class Square extends Shape {\n  constructor (size) {\n    super(size * 2);\n    this.square = true;\n  }\n}\n' +
+    'export function square (size) { return new Square(size); }\n',
+    async ({ square }) => {
+      const model = await debuggerFor(run(square, null, [2])), pane = model.ui.sourcePane;
+      const lines = () => model.continuation.frames().map(frame => {
+        const range = lineRangeForFrame(frame, pane.textString);
+        return range && pane.getLine(range.start.row).trim();
+      });
+      const step = async action => { await model[action](); await model.selectFrame(model.continuation.currentFrame); return lines()[0]; };
+      expect(lines()).deep.equals(['debugger;', 'super(size * 2);', 'export function square (size) { return new Square(size); }']);
+      expect([await step('stepOut'), await step('stepOver'), await step('stepOver')]).deep.equals(['super(size * 2);', 'this.square = true;', '}']);
+      const result = await model.proceed();
+      expect([result.size, result.square]).deep.equals([4, true]);
+    }));
+
   it('opens a stop in a closure that a class method created in its editable module', () => withModule('closures.js',
     'export class K {\n  mThen() {\n    return Promise.resolve(1).then(v => {\n      debugger;\n      return v + 1;\n    });\n  }\n}\n',
     async ({ K }, { mod }) => {
