@@ -388,6 +388,12 @@ export function iterationShapes (pause) {
   return [Object.prototype.toString.call(values), values instanceof stopFreeValues, [...values], readThrough(proxy, ['a']),
     Object.keys(point), total, Object.prototype.toString.call(nested), [...nested]];
 }
+/** A swatch whose fill getter stops, like a stopping derived fill of a morph that the renderer of lively.morphic reads. */
+export class Swatch {
+  constructor () { this.reads = 0; }
+  get fill () { this.reads++; debugger; return 'green'; }
+  shade () { return 'shade of ' + this.fill; }
+}
 function priceOf (item, pause) { if (pause) debugger; return item * 2; }
 /** Sums the prices of `items` in a for…of loop; a price that stops is a promise, which counts 100. */
 export function totalOf (items, pause) {

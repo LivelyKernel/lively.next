@@ -392,7 +392,7 @@ export function callAtNativeBoundary(invoke, async = false, conversion = false, 
   // debugger for its stops, so do those of the computation after a stop.
   return withComputation(newComputation(runtime === null || !debuggerState.nativeBoundaryRuntime), () => passExceptionsOn(() => withNativeCaller(null, () => {
     if (async) return new Promise((resolve, reject) => {
-      try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error, runtime)); } catch (error) { reject(error); } }
+      try { resolve(invoke()); } catch (error) { try { resolve(settleAtNativeBoundary(error, runtime, false, direct)); } catch (error) { reject(error); } }
     });
     try { return invoke(); } catch (error) { return settleAtNativeBoundary(error, runtime); }
   })));
@@ -400,9 +400,11 @@ export function callAtNativeBoundary(invoke, async = false, conversion = false, 
 
 /**
  * The result for the native caller of a function whose computation unwound with `error`: `runtime` (null:
- * none) handles a stop. A `synchronous` caller cannot receive a promise (see continuePastStops).
+ * none) handles a stop. A `synchronous` caller cannot receive a promise (see continuePastStops). The stops of a
+ * `direct` call, an async call that instrumented code makes, open debuggers of their own (see deliver of the
+ * module debugger).
  */
-export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoundaryRuntime, synchronous = false) {
+export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoundaryRuntime, synchronous = false, direct = false) {
   const unwind = error?.isUnwindException ? error : error?.unwindException;
   if (!unwind) throw error;
   if (!isControlSignal(unwind.error)) {
@@ -410,7 +412,7 @@ export function settleAtNativeBoundary(error, runtime = debuggerState.nativeBoun
     __closeIteratorsAfterCatch(unwind);
     throw unwind.release();
   }
-  return runtime ? runtime.capture(unwind) : continuePastStops(Continuation.fromUnwindException(unwind), synchronous);
+  return runtime ? runtime.capture(unwind, false, direct) : continuePastStops(Continuation.fromUnwindException(unwind), synchronous);
 }
 
 const stopsRunPast = debuggerState.stopsRunPast ||= new WeakSet();

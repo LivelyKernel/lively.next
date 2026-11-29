@@ -271,10 +271,33 @@ describe('intercepted module semantics', function () {
   });
 
   it('captures a stop below a function with a for…of loop that runs natively at the boundary of that function', async () => {
-    expect(fixture.totalOf([1, 2], true), 'each stopped price is a promise for the loop').equals(200);
+    // The loop calls priceOf for the second item while the debugger window of the stop for the first item is open.
+    expect(fixture.totalOf([1, 2], true), 'the stopped price is a promise for the loop, the next price runs past the stop').equals(104);
     for (let i = 0; i < 100 && stops.length < 2; i++) await Promise.resolve();
-    expect(stops.map(stop => stop.continuation.frames().map(frame => frame.func.name()))).deep.equals([['priceOf'], ['priceOf']]);
+    expect(stops.map(stop => stop.continuation.frames().map(frame => frame.func.name()))).deep.equals([['priceOf']]);
     for (const stop of stops.splice(0)) await finish(stop);
+  });
+
+  it('runs past a stop that native callers reach again while its debugger window is open, and stops there again once it closes', async () => {
+    // An uninstrumented renderer reads the stopping fill getter of a swatch in three frames, as lively.morphic reads the
+    // fill of a dirty morph in each frame until it renders, and a debugged method reads the getter meanwhile.
+    const swatch = new fixture.Swatch(), warn = console.warn, warnings = [];
+    const render = () => { const fill = swatch.fill; return typeof fill === 'string' ? fill : 'no color'; };
+    console.warn = (...args) => warnings.push(args.map(String).join(' '));
+    try {
+      expect([render(), render(), render()], 'the later frames receive the fill').deep.equals(['no color', 'green', 'green']);
+      const stop = await nextStop();
+      expect(stop.continuation.frames(), 'the window holds the first read').length(1);
+      const shade = swatch.shade(), own = await nextStop();
+      expect(own.continuation.frames().map(frame => frame.func.name()), 'a read of debugged code stops in a window of its own')
+        .deep.equals(['get fill', 'shade']);
+      await finish(own);
+      expect([await shade, render()], 'the window of the renderer\'s read stays open').deep.equals(['shade of green', 'green']);
+      await finish(stop);
+      expect(render(), 'a read after the window closed stops again').equals('no color');
+      await finish(await nextStop());
+    } finally { console.warn = warn; }
+    expect([swatch.reads, warnings.filter(warning => warning.includes('fill runs past its stop')).length]).deep.equals([6, 1]);
   });
 
   it('stops in a handler that lively.bindings calls after the method that created and called it returned, without that method\'s frame', async () => {

@@ -7,6 +7,8 @@ export class Base { constructor (name) { this.name = name; } hello () { return '
 export const util = { twice: x => x * 2 };
 /** Calls `callback` for each item, as uninstrumented library code does. */
 export function each (items, callback) { const out = []; for (const item of items) out.push(callback(item)); return out; }
+/** Reads the fill of `morph` in each of `frames` frames, as the renderer of lively.morphic reads the fill of a dirty morph. */
+export function renderFrames (morph, frames) { const fills = []; for (let frame = 0; frame < frames; frame++) fills.push(morph.fill); return fills; }
 /** Calls `callback` from a timer and answers a promise of its result, as uninstrumented library code does. */
 export function later (callback) { return new Promise(resolve => setTimeout(() => resolve(callback()), 0)); }
 export default function defaultHelper (x) { return 'd' + x; }

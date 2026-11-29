@@ -66,10 +66,12 @@ describe('debugger interception and runtime closures', function () {
     try {
       await LivelyWorld.prototype.initializeStudio.call(studio());
       const { returnValue: log } = run(task);
-      expect(log, 'Map#forEach visits every entry while its callbacks wait for their debuggers').deep.equals([]);
-      await promise.waitFor(5000, () => opened().filter(win => win.targetMorph?.viewModel?.continuation).length === 2);
+      // The callback of the second entry reaches the stop while the window of the first is opening.
+      expect(log, 'Map#forEach visits every entry while the first callback waits for its debugger').deep.equals(['b']);
+      await promise.waitFor(5000, () => opened().some(win => win.targetMorph?.viewModel?.continuation));
+      expect(opened().filter(win => win.targetMorph?.viewModel?.continuation)).length(1);
       for (const win of opened()) await win.targetMorph.viewModel.proceed();
-      expect(log.slice().sort()).deep.equals(['a', 'b']);
+      expect(log).deep.equals(['b', 'a']);
     } finally {
       for (const win of opened()) await win.close(false);
       env.moduleDebugger = System['__lively.modules__moduleDebugger'] = installed;

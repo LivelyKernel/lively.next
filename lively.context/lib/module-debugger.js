@@ -28,6 +28,27 @@ export function installModuleDebugger (System, { open } = {}) {
     return env.moduleDebugger;
   }
   let preparing = false;
+  // The stops whose debugger windows are open or opening, until their computations settle (see deliver): the node of
+  // each stop, its debugger statement or the expression that threw, and the node of the function whose call started
+  // its computation.
+  const openStops = [], warnedStops = new WeakSet();
+  const stopOf = continuation => {
+    const frames = continuation.frames();
+    return {node: continuation.currentFrame.getPC(), entry: frames[frames.length - 1].func.node};
+  };
+  // The computation of the stopped `continuation` continues as without the debugger.
+  const continueWithoutStopping = continuation => {
+    // The exceptions of a computation that passes them on do not stop it (see exceptionStops).
+    continuation.computation.passOn = true;
+    // The exception of an exception stop leaves the frame that threw it from its pc, the pending node around the
+    // throw, as without the debugger, rather than its expression running again; a rejection that the frame resumes
+    // with throws at its await already. A frame whose pc completed before an operation without a pending node threw
+    // (see createAndShiftFrame) resumes after the pc, where the operation throws again.
+    const frame = continuation.currentFrame, pc = frame.getPC();
+    if (continuation.reason === 'exception' && !Object.prototype.hasOwnProperty.call(frame, 'pendingThrow') &&
+        !Object.prototype.hasOwnProperty.call(frame, 'awaitRejection') && !(pc && frame.isAlreadyComputed(pc)))
+      frame.pendingThrow = {error: continuation.exception};
+  };
   const runtime = env.moduleDebugger = System['__lively.modules__moduleDebugger'] = {
     open: open || (async (continuation, callbacks) => {
       const debuggerModule = 'lively.ide/js/debugger/ui.cp.js';
@@ -43,45 +64,55 @@ export function installModuleDebugger (System, { open } = {}) {
      * A thenable that the computation returns (see ReturnCompletion) settles the promise as it settles.
      * When the debugger cannot open, the computation continues as without the debugger: it runs past its stops, and
      * its exceptions, also the one it stopped at, reach the caller after the finally blocks around them ran.
+     * While the debugger window of a stop is open or opening, another call of the function whose call started its
+     * computation that reaches the same stop runs past it as without the debugger, unless debugged code makes the
+     * call directly (`direct`), as it calls an async function: the caller that calls the function again, such as a
+     * renderer, a timer or a loop of native code, receives the result of the call rather than another debugger.
      */
-    deliver (result, passOn = false) {
+    deliver (result, passOn = false, direct = false) {
       if (result?.isThrowCompletion) throw result.error;
       if (result?.isReturnCompletion) return result.value;
       if (!result?.isContinuation) return result;
       if (result.reason === 'exception' && (passOn || !(result.exception instanceof Error) || !result.frames().some(frame => frame.getScope().debugModule()?.explicitDebugging))) throw result.exception;
+      const stop = stopOf(result);
+      if (!direct && openStops.some(({node, entry}) => node === stop.node && entry === stop.entry)) {
+        if (!warnedStops.has(stop.node)) {
+          warnedStops.add(stop.node);
+          console.warn(`Lively debugger: ${result.currentFrame.func.name() || '<anonymous>'} runs past its stop: the debugger window of that stop is open`);
+        }
+        if (result.reason === 'exception') continueWithoutStopping(result);
+        const next = result.resume();
+        return typeof next?.then === 'function' ? next.then(next => runtime.deliver(next, passOn)) : runtime.deliver(next, passOn);
+      }
+      openStops.push(stop);
       let complete, fail;
       const promise = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
       // The debugger holds the computation until it completes or the debugger abandons it.
-      const settle = value => {
+      const release = () => {
+        if (openStops.includes(stop)) openStops.splice(openStops.indexOf(stop), 1);
         result.settle();
+      };
+      const settle = value => {
+        release();
         if (value?.isThrowCompletion) fail(value.error); else complete(value?.isReturnCompletion ? value.value : value);
       };
       const runPast = completion => typeof completion?.then === 'function' ? completion.then(runPast)
         : completion?.isContinuation ? runPast(completion.resume()) : completion;
       const runOn = error => {
         console.warn('Lively debugger: the debugger cannot open, so the computation runs on without stopping:', error);
-        // The exceptions of a computation that passes them on do not stop it (see exceptionStops).
-        result.computation.passOn = true;
-        // The exception of an exception stop leaves the frame that threw it from its pc, the pending node around the
-        // throw, as without the debugger, rather than its expression running again; a rejection that the frame resumes
-        // with throws at its await already. A frame whose pc completed before an operation without a pending node threw
-        // (see createAndShiftFrame) resumes after the pc, where the operation throws again.
-        const frame = result.currentFrame, pc = frame.getPC();
-        if (result.reason === 'exception' && !Object.prototype.hasOwnProperty.call(frame, 'pendingThrow') &&
-            !Object.prototype.hasOwnProperty.call(frame, 'awaitRejection') && !(pc && frame.isAlreadyComputed(pc)))
-          frame.pendingThrow = {error: result.exception};
-        new Promise(resolve => resolve(runPast(result))).then(settle, error => { result.settle(); fail(error); });
+        continueWithoutStopping(result);
+        new Promise(resolve => resolve(runPast(result))).then(settle, error => { release(); fail(error); });
       };
       new Promise(resolve => resolve(runtime.open(result.suspend(), { onComplete: settle, onCancel: () => settle(undefined) }))).catch(runOn);
       return promise;
     },
     /** The result for the caller of a computation that unwound with `error` (see deliver). */
-    capture (error, passOn = false) {
+    capture (error, passOn = false, direct = false) {
       const unwind = error && (error.isUnwindException ? error : error.unwindException);
       if (!unwind) throw error;
       const continuation = Continuation.fromUnwindException(unwind);
       return ['await', 'bindings'].includes(continuation.reason)
-        ? continuation.resume().then(result => runtime.deliver(result, passOn)) : runtime.deliver(continuation, passOn);
+        ? continuation.resume().then(result => runtime.deliver(result, passOn, direct)) : runtime.deliver(continuation, passOn, direct);
     },
     wrapFunction (func, module) {
       if (func[Symbol.for('lively-debug-interception')]) return func;
@@ -133,7 +164,7 @@ export function installModuleDebugger (System, { open } = {}) {
         // assigns (see callOf), and debugged code that calls the function directly, as an async function (see
         // deliver). The call of the compiled function of another module function continues that call (see continueCall).
         const classified = {...continued || {direct, passOn: !!nativeCaller() || direct || fromNativeCaller}, conversion, native: fromNativeCaller};
-        const {passOn} = classified;
+        const {passOn, direct: directCall} = classified;
         const compiled = prepare();
         if (native) return runNatively(receiver, args, newTarget);
         const invoke = () => withDebugModule(module, () => continueCall(compiled, classified, () => {
@@ -168,12 +199,12 @@ export function installModuleDebugger (System, { open } = {}) {
             enableDebugSupport();
             try { resolve(invoke()); }
             catch (error) {
-              try { resolve(runtime.capture(error, passOn)); } catch (error) { reject(error); }
+              try { resolve(runtime.capture(error, passOn, directCall)); } catch (error) { reject(error); }
             } finally { disableDebugSupport(); }
           });
           enableDebugSupport();
           try { return invoke(); }
-          catch (error) { return runtime.capture(error, passOn); }
+          catch (error) { return runtime.capture(error, passOn, directCall); }
           finally { disableDebugSupport(); }
         }));
       };

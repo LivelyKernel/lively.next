@@ -128,7 +128,8 @@ module retains runtime closures; the saved `charge` frame proceeds.
   Into enters. The own exceptions of a natively running function open no debugger, and it is a
   native caller of what it calls (Native callers): where `price(item)` returns `item * 2` and stops
   for 2 and 3, `for (const item of [1, 2, 3]) total += this.price(item)` gives `'2[object
-  Promise][object Promise]'` with two debuggers, an indexed `for` loop or `reduce` `12` with one.
+  Promise]6'`, as the call for 3 runs past the stop whose debugger is open, an indexed `for` loop or
+  `reduce` `12`, each with one debugger.
 - Rewritten code records scopes and expression results: computation-heavy code runs two to three
   orders of magnitude slower, and a recursion overflows the stack 15 to 25 times sooner than
   natively: in Node after about 625 rewritten or 263 interpreted calls, in the browser after about
@@ -190,6 +191,17 @@ cannot open, the module debugger warns, and the computation runs on as without i
 exception stop, settling the promise. While an action runs, such as a Proceed that waits for an
 `await`, the debugger ignores other actions; closed meanwhile, it still delivers the completion, or
 `undefined` after a new stop or a failure.
+
+While the window of a stop is open or opening, a native caller that calls the function whose call
+opened the window again receives its result: the call runs past that stop, the same `debugger;`
+statement or throwing expression, as without the debugger, with a one-time warning, and stops
+elsewhere as usual. So a native caller that calls a stopping function again and again, such as the
+renderer, which reads a stopping `fill` getter of a morph in each frame until the morph renders, a
+timer, a tooltip that reads its text on each mouse move, or a save that reads a getter, opens one
+window, and only its first call receives a promise. A computation that reaches the stop through a
+call of another function, such as a debugged method that reads the getter, opens a window of its
+own, and so does each stop of an async function that debugged code calls directly. Once the window
+closes, the stop opens a window again.
 
 Inside a computation, a getter or a setter of debugged code that debugged code does not call itself
 is the computation's own where it is the getter or setter of the first property with its key along
@@ -450,8 +462,9 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
 - **Saving.** Not saved: timers, sockets, OS handles, symbol-keyed properties, properties whose
   getter throws and the frozen or sealed state of objects. Accessor properties restore as data
   properties (a getter that stops, or with interception enabled explicitly one that throws, opens a
-  debugger during the save, and its value is left out); template objects restore as copies like
-  arrays, undefined array elements as `null`, and instances of module classes gain an own `_state`
+  debugger during the save, and its value is left out; while that debugger is open, a later save
+  runs past the stop and saves the value); template objects restore as copies like arrays,
+  undefined array elements as `null`, and instances of module classes gain an own `_state`
   property, which rest, spread and `Object.keys` see. Dates, regular expressions (with `lastIndex`),
   Number, String and Boolean objects, ArrayBuffers, DataViews and typed arrays are saved by value in
   every snapshot, without their own properties; references to one instance share it, while views of

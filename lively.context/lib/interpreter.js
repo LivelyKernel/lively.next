@@ -2040,7 +2040,7 @@ export class ManagedGenerator {
       catch (error) {
         if (error?.isUnwindException && !isControlSignal(error.error)) { this.state = 'done'; throw error.release(); }
         // An async generator settles its awaits and stops by itself; its requests are promises.
-        if (this.async) return settleAtNativeBoundary(error, this.debuggerRuntime);
+        if (this.async) return settleAtNativeBoundary(error, this.debuggerRuntime, false, direct);
         if (direct) throw error;
         // A caller that cannot take a promise ends the generator with the exception of a computation that would wait.
         try { return settleAtNativeBoundary(error, null, true); } catch (exception) { this.state = 'done'; throw exception; }

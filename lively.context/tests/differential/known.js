@@ -6,8 +6,10 @@
 const readme = (section, text) => `README ${section}: ${text}`;
 const NATIVE_ITERATION = readme('Limits / Stops that cannot wait', 'a generator that the debugger interprets runs past its stops when a spread, Array.from, a destructuring or a natively running for…of requests its values');
 const CANNOT_WAIT = readme('Limits / Stops that cannot wait', 'conversions to primitives and parameter default values cannot wait for the debugger; what they call runs past its stops');
+const OPEN_STOP = readme('Native callers', 'a native caller\'s call of a function that reaches a stop while the debugger window of that stop in ' +
+  'that function is open runs past the stop');
 /** The reasons of cases that run past stops that the native run reaches, with the native result and effects. */
-export const runsPast = [NATIVE_ITERATION, CANNOT_WAIT];
+export const runsPast = [NATIVE_ITERATION, CANNOT_WAIT, OPEN_STOP];
 const NATIVE_CALLER = readme('Native callers', 'a callback of a built-in without debug replacement or of uninstrumented code opens a debugger of its own, and the caller continues with a promise');
 const ASYNC = readme('Native callers', 'an async function owns its suspension: its stops open a debugger of their own, and its caller continues');
 const REFLECT_CONSTRUCT = readme('Native callers', 'with Reflect.construct, a stop in the constructor gives the promise of the instance');
@@ -36,7 +38,7 @@ const RUN_CALLBACKS = 'the callbacks of a run() computation that native code cal
 const SYMBOL_KEYS = readme('Appendix / Saving', 'save and restore drop the symbol-keyed properties of plain objects in frames');
 const BIGINT_SAVE = 'a stopped function containing a BigInt literal cannot resume after a save and restore';
 const ACCESSOR_READS = readme('Appendix / Saving', 'saving a debugger reads the accessors of plain objects its frames hold: a getter with a stop opens a debugger ' +
-  'during the save, and the saved value is left out');
+  'during the save, and the saved value is left out; while that debugger is open, a later save runs past the stop and saves the value');
 const SUPER_ACCESSOR = readme('Appendix / Native callers', 'the class system calls the getters and setters that debugged code reaches through super: a stop in them ' +
   'gives the expression the promise of its result');
 const READ_BEFORE_CALL = 'an expression that reads a variable before a call, as in [n, f(), n], n + f(), a template literal or call arguments, reads it again after ' +
@@ -195,5 +197,6 @@ export const known = {
   'nativeaccessors,nativeaccessors@toggledDebug/signalToStoppingSetter,listLoopReadsStoppingGetter stops openFails': UNWOUND_ACCESSOR,
   'nativeaccessors/signalToThrowingSetter,hookReadsThrowingGetter noStop': UNWOUND_ACCESSOR,
   'nativeaccessors*/connectionFromStoppingSetter roundtrip': RESTORED_CONNECTIONS,
-  'nativeaccessors@toggled/connectionToThrowingSetter,listMapsThrowingGetter,signalToThrowingSetter,hookReadsThrowingGetter,connectionFromThrowingSetter noStop': CAUGHT_OUTSIDE
+  'nativeaccessors@toggled/connectionToThrowingSetter,listMapsThrowingGetter,signalToThrowingSetter,hookReadsThrowingGetter,connectionFromThrowingSetter noStop': CAUGHT_OUTSIDE,
+  'nativehooks*/rendererReadsStoppingGetter,nativeCallbackReachesStop proceed roundtrip': OPEN_STOP
 };

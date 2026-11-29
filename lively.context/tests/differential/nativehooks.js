@@ -2,8 +2,10 @@
 // as the property setters of lively.morphic call onChange and the onSubmorphChange of the owners through informMorph
 // inside a try/catch: each hook is the call of a native caller. A setter of debugged code that debugged code assigns
 // (Gauge) stays in the computation, and so does, in rewritten code, a getter of debugged code that an uninstrumented
-// getter reads (getterReadsStoppingGetter).
-import { NativeMorph } from './dep.js';
+// getter reads (getterReadsStoppingGetter). A native caller that calls a function again, which reaches the same stop
+// while the debugger window of that stop is open, receives the result of the call (rendererReadsStoppingGetter,
+// nativeCallbackReachesStop); the scenarios leave out the result of the first call, which stops.
+import { NativeMorph, renderFrames, each } from './dep.js';
 
 class Box extends NativeMorph {
   onChange (change) {
@@ -37,6 +39,11 @@ class Gauge extends NativeMorph {
   set level (value) { this.log.push('level ' + value); debugger; this.props.level = value; this.extent = value; }
 }
 
+class Swatch extends NativeMorph {
+  get fill () { this.log.push('fill ' + this.name); debugger; return 'green'; }
+}
+function tick (log, count) { log.push('tick ' + count); debugger; return count * 2; }
+
 /** Assigns the extent of a morph whose onChange throws, in a function that the module toggle intercepts. */
 function growStrict (log) { const s = new Strict(log, 's'); s.extent = 2; log.push('after ' + s.extent); return s.extent; }
 function growStrictAfterStop (log) { const s = new Strict(log, 's'); debugger; s.extent = 2; log.push('after ' + s.extent); return s.extent; }
@@ -56,5 +63,7 @@ export const scenarios = {
   setterCallsThrowingHookInFunction: log => growStrict(log),
   setterCallsThrowingHookAfterStop: log => growStrictAfterStop(log),
   debuggedSetterCallsHook: log => { const g = new Gauge(log, 'gauge'); g.level = 2; log.push('level ' + g.level); return g.extent; },
-  getterReadsStoppingGetter: log => { const p = new Panel(log, 'panel'); const title = p.title; log.push(title); return title; }
+  getterReadsStoppingGetter: log => { const p = new Panel(log, 'panel'); const title = p.title; log.push(title); return title; },
+  rendererReadsStoppingGetter: log => renderFrames(new Swatch(log, 'swatch'), 3).slice(1),
+  nativeCallbackReachesStop: log => each([1, 2, 3], count => tick(log, count)).slice(1)
 };

@@ -691,6 +691,47 @@ describe('lively debugger', function () {
       } finally { runtime.open = open; panel.remove(); }
     }));
 
+  // A debugged morph class derives its fill with a getter that stops, as the list items and buttons of lively.components
+  // derive theirs; the renderer reads the fill of the morph in each frame until it renders the morph.
+  it('opens one debugger for a stopping fill getter that the renderer reads, while the world keeps rendering the morph', () => withModule('swatch.js',
+    'import { Morph } from "lively.morphic";\nimport { Color } from "lively.graphics";\nexport class Swatch extends Morph {\n' +
+    '  static get properties () {\n    return { selected: { defaultValue: false }, fill: { derived: true, get () {\n      debugger;\n' +
+    '      return this.selected ? Color.red : Color.green;\n    } } };\n  }\n}\n',
+    async ({ Swatch }) => {
+      const runtime = installModuleDebugger(System), open = runtime.open, requests = [], models = [], renderErrors = [], error = console.error;
+      const frames = async count => { for (let i = 0; i < count; i++) await new Promise(resolve => requestAnimationFrame(resolve)); };
+      // The first two requests open debugger windows; the test records any further request without a window.
+      runtime.open = async (continuation, callbacks) => {
+        requests.push(callbacks);
+        if (requests.length <= 2) models.push(await debuggerFor(continuation, callbacks));
+      };
+      console.error = (...args) => /Error rendering morphs/.test(String(args[0])) ? renderErrors.push(String(args[1])) : error.apply(console, args);
+      const swatch = $world.addMorph(new Swatch({ extent: pt(40, 40) }));
+      const background = () => swatch.env.renderer.getNodeForMorph(swatch)?.style.background;
+      try {
+        await frames(10);
+        expect([requests.length, renderErrors.length], 'one window for ten frames, of which the first fails').deep.equals([1, 1]);
+        await promise.waitFor(5000, () => models.length);
+        await frames(5);
+        const [model] = models, pane = model.ui.sourcePane, green = background();
+        expect([requests.length, !!green], 'the fill renders while the window is open').deep.equals([1, true]);
+        expect(pane.getLine(lineRangeForFrame(model.continuation.currentFrame, pane.textString).start.row).trim()).equals('debugger;');
+        swatch.selected = true;
+        await frames(5);
+        expect([requests.length, background() !== green], 'a change renders while the window is open').deep.equals([1, true]);
+        expect((await model.proceed())?.equals(Color.red), 'Proceed completes the stopped read with the selected state').equals(true);
+        // Once the window is closed, the next read of the fill stops again, by the renderer or by another reader.
+        swatch.selected = false;
+        await promise.waitFor(5000, () => models.length === 2);
+        expect([requests.length, models[1].continuation.currentFrame.getPC()?.type]).deep.equals([2, 'DebuggerStatement']);
+      } finally {
+        swatch.remove();
+        for (const callbacks of requests.slice(2)) callbacks.onCancel();
+        console.error = error;
+        runtime.open = open;
+      }
+    }));
+
   it('keeps the current line visible after a save moves the code', () => withModule('moved.js',
     'export class Counter {\n task() {\n  let value = 2;\n  debugger;\n  return value;\n }\n}',
     async ({ Counter }, { file }) => {
