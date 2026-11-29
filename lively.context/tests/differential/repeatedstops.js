@@ -1,5 +1,5 @@
 // A stopping setter that a destructuring target in the first frame of a computation assigns stops again at every
-// resume of that computation (README Limits / Stepping): Proceed stops there again, and a computation that runs past
+// resume of that computation (README Appendix / Stepping): Proceed stops there again, and a computation that runs past
 // its stops, as for a conversion that cannot wait or where no debugger window can open, reaches it again and again.
 class Size {
   constructor (log) { this.log = log; this._w = 0; }
