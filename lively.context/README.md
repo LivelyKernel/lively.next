@@ -25,8 +25,8 @@ openLiveCounter();
 1. Click **Increment**. The computation stops at `if (this.pause) debugger;` and the debugger
    opens; other windows stay interactive.
 2. In the debugger workspace (F2), evaluate `this.count`, `amount` and `typeof amount`: `0`, `'1'`
-   and `'string'`. The string step is the bug. The workspace sees the frame's scopes, and of the
-   module's variables and imports only those that its function uses.
+   and `'string'`. The string step is the bug. The workspace sees the frame's scopes and the module
+   variables and imports that the frame's function uses.
 3. Evaluate `amount = Number(amount)`, **Step Over**, then **Proceed**: the count is `1`.
 4. Click **Increment**, change `var amount = this.step;` to `var amount = Number(this.step);`
    in the source pane, save with Ctrl-S (Command-S on macOS) and close the debugger, which
@@ -94,14 +94,16 @@ module retains runtime closures; the saved `charge` frame proceeds.
 - Turned off, the module's functions run natively again; closures created while it was on skip their
   stops, or run past them with a one-time warning within a captured computation, and pass on their
   exceptions unchanged. Turned on again, they intercept again, except closures created while it was
-  off. The setting applies to every evaluation of the module: intercepted functions, methods and
-  instances from before a reload or an unload, and the closures that they create, follow the last
-  setting, also after later reloads and unloads. The new code of `module(id).reload()` follows it as
-  well; that of a package reload or of an import after an unload starts without a setting. Until the
-  module has a setting, code from before a reload keeps the interception of its own evaluation, such
-  as its stops at `debugger;` statements that the module's current source does not have. The
-  module's variables hold the wrappers until a reload: `removeEventListener` with a variable does
-  not remove a listener that it held before the toggle.
+  off. Intercepted functions, methods and instances from before a reload or an unload, and the
+  closures that they create, follow the module's last setting, also after later reloads and unloads;
+  until the module has one, they keep the interception of their own evaluation, such as stops at
+  `debugger;` statements that the module's current source lacks. `module(id).reload()` passes the
+  setting of the current code on to the new code, while a package reload, which a lively.project
+  save with a git remote runs, and an import after an unload start the new code without one. The
+  System Browser's toggle sets the opposite of the current code's state: where the earlier code
+  intercepts and the new code does not, its first use reports `enabled` and a second turns both off.
+  The module's variables hold the wrappers until a reload: `removeEventListener` with a variable
+  leaves a listener that it held before the toggle.
 - While interception is enabled explicitly, the debugger also stops at exceptions. An Error that
   leaves a captured computation to code outside debugged code opens the debugger, also where that
   code catches it. Such code is, for example, an event handler, a timer, a workspace doit, a `then`
@@ -129,8 +131,10 @@ module retains runtime closures; the saved `charge` frame proceeds.
 - Rewritten code records scopes and expression results: computation-heavy code runs two to three
   orders of magnitude slower, and a recursion overflows the stack 15 to 25 times sooner than
   natively: in Node after about 625 rewritten or 263 interpreted calls, in the browser after about
-  490 to 585 or 243. Remove `debugger;` statements after debugging; Lively's package sources outside
-  tests, examples and docs have none (`debugger-boot-test.mjs` checks this).
+  490 to 585 or 243. On a call without arguments from outside debugged code, such as a getter read,
+  the debugger reads the receiver's prototype chain to recognise a conversion: 5 % more time with
+  one class level, 25 to 30 % with ten. Remove `debugger;` statements after debugging; Lively's
+  package sources outside tests, examples and docs have none (`debugger-boot-test.mjs` checks this).
 - Interception applies to function bodies, not to module top-level statements; references to native
   functions taken before it was enabled stay native. A function with syntax that the debugger does
   not run, such as class syntax, `super`, `import()`, `import.meta` or a direct `eval`, runs
@@ -293,15 +297,17 @@ API, opens no network debugging endpoint and exists only on the app's own pages.
   promise of its result with it and closes; a restored debugger, which has no caller, logs it too.
 - **Stops that cannot wait.** What these native callers call runs past its stops, natively or with a
   one-time warning: conversions to primitives for operators, template literals and property keys
-  (the `valueOf`, `toString` and `Symbol.toPrimitive` methods, also assigned functions and methods
-  with computed keys, unless debugged code calls them directly: a direct call from a workspace or
-  IDE code runs past as well), parameter default values and computed parameter keys, and the
-  iteration of a spread or an array pattern (also nested, in a catch parameter or an assignment),
-  with the iterator methods and what the body of a native generator calls. So does a synchronous
-  generator that the debugger interprets, up to its next `yield`, for other requests of its values
-  than debugged `next()` calls and interpreted `for…of` loops: a spread, `Array.from`, a
-  destructuring or a natively running `for…of` loop. The debugger window converts the values that it
-  shows to strings, so a `toString` with side effects runs several times per stop.
+  (the `valueOf`, `toString` or `Symbol.toPrimitive` method, also an assigned one or one with a
+  computed key), parameter default values and computed parameter keys, and the iteration of a
+  spread or an array pattern (also nested, in a catch parameter or an assignment), with the iterator
+  methods and what the body of a native generator calls. So does a synchronous generator that the
+  debugger interprets, up to its next `yield`, for other requests of its values than debugged
+  `next()` calls and interpreted `for…of` loops: a spread, `Array.from`, a destructuring or a
+  natively running `for…of` loop. Debugged code that calls a conversion method directly stops in it,
+  while other code, such as a workspace or IDE code, runs it past its stops, also by another name
+  without arguments (`Box.prototype.toString = Box.prototype.describe`). The debugger window
+  converts the values that it shows to strings, so a `toString` with side effects runs several times
+  per stop.
 
 ## Appendix: edge cases
 
@@ -334,26 +340,32 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   before the rest of the setter runs. A conversion that reads a stopping getter (`get toString ()`)
   gives a wrong value. Callers that cannot wait for a stop (Limits) do not wait for the reader
   either, also in the desktop app: the request of a natively iterated generator that the debugger
-  interprets fails with `Missing closure bindings: …` and ends it, a parameter default of an
-  interpreted function throws a TypeError, and a conversion of rewritten code fails (`${obj}` with
-  an interpreted `toString` throws `Cannot convert object to primitive value`).
+  interprets fails with `Missing closure bindings: …` and ends it, and a parameter default of an
+  interpreted function throws a TypeError. A conversion fails with
+  `Cannot convert object to primitive value` in rewritten code where its interpreted method waits
+  for the reader, and at a stop in its method where that is a bound function or comes from a proxy's
+  `get` trap, or in a trap of its proxy (Reflection).
 - **Closures without cells.** A function literal that uses a declaration of a `switch` case, the
   name of a class expression, or a variable of the loop head or parameter list it is in gets no
   cells: its closures that native code creates run natively without stopping and are not saved, and
   a class whose methods use such a variable runs natively and warns.
 - **Reflection.** Rewritten async functions have no `AsyncFunction` tag; interpreted generators are
-  debugger objects (`[object Object]`, another prototype); debugged functions carry helper
-  properties (enumerable `isInterpretableFunction` and `ast`, non-enumerable `_cachedAst`, …), and a
-  parameter named like the frame state of its rewritten function (`__0`, `__1`, …) holds that state.
-  Proxy `get` and `set` traps do not run for accessors of debugged code, and property reads and
-  assignments of interpreted frames also run `getOwnPropertyDescriptor` and `getPrototypeOf` traps,
-  as do calls of debugged functions on a proxy that native code or an operator makes. Error stacks
+  debugger objects (`[object Object]`, another prototype), and an interpreted async one gives an
+  interpreted caller of `next()`, `throw()` or `return()` the result itself, not a promise; debugged
+  functions carry helper properties (enumerable `isInterpretableFunction` and `ast`, non-enumerable
+  `_cachedAst`, …), and a parameter named like the frame state of its rewritten function (`__0`,
+  `__1`, …) holds that state. Restored closures have `length` 0, and arrow functions construct with
+  `new` in interpreted frames and, with a `prototype`, after a restore. Proxy `get` and `set` traps
+  do not run for accessors of debugged code, and property reads and assignments of interpreted
+  frames also run `getOwnPropertyDescriptor` and `getPrototypeOf` traps, and so can conversions of a
+  proxy and calls without arguments of debugged functions on it that native code makes. Error stacks
   can start at lively.context helpers (`__lvCall`, `__lvMethod`, …) and name `eval at
   evaluateInGlobalScope` for rewritten frames, and the stack of an error that the top-level code of
   any module throws holds frames of lively.modules (`evaluateOwnSource`). Destructuring errors can
   name internal values (`__lvPatternValue(...)`), and interpreted frames throw shorter messages that
   name values (`Cannot destructure undefined`, `1 is not a function`). Debugged object-literal
-  methods with computed keys have the name `''` and debugger labels such as `undefined`.
+  methods with computed keys have the name `''` and debugger labels such as `undefined`, and the
+  scope list of a class method frame shows its class as `__lively_class__`.
 - **Modules.** Compiled module code keeps variables named like some globals out of the recorder
   (`escape`, `atob`, `fetch`, `self`, `closed`, `performance`, …, in the browser also `URL`,
   `TextEncoder`, `Request`, `Response`): Step Into a function of a module without interception that
@@ -373,9 +385,10 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   variable that only a top-level `for (var …)` head declares. Functions, methods and instances from
   before a reload of their module, and the closures and classes that they create, run with the
   variables of its earlier evaluation, also debugged; an exported variable that they assign changes
-  only there, while natively the new module's export takes the value as well. A Save Module whose
-  evaluation throws writes the file all the same, so the next save of another edit asks whether to
-  overwrite changes made outside the debugger.
+  only there, while natively the new module's export takes the value as well. Intercepted code from
+  before a `renameTo`, as of a component or package rename, follows the toggle of `module(oldId)`. A
+  Save Module whose evaluation throws writes the file all the same, so the next save of another edit
+  asks whether to overwrite changes made outside the debugger.
 - **Stepping.** A stopping setter of debugged code that a destructuring target assigns (`[o.p] =
   items`, in an intercepted module also `({ a: o.p } = src)`) runs and stops again at each Proceed
   or step. Return runs the pending `finally` blocks of the frames above its frame as closing the
@@ -397,8 +410,9 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   rewritten code, the exception of an operation that Interception does not list, such as BigInt
   arithmetic with a number or a read of a `let` binding before its declaration, stops at the
   expression that completed last before it (or the first statement); in a loop Retry evaluates that
-  expression again, otherwise it continues after it. An exception in a function that the debugger
-  interprets stops in its rewritten caller, without its frame; Retry calls it again.
+  expression again, otherwise it continues after it, as does the computation where no window can
+  open: the operation runs twice. An exception in a function that the debugger interprets stops in
+  its rewritten caller, without its frame; Retry calls it again.
 - **Saving.** Not saved: timers, sockets, OS handles, symbol-keyed properties, properties whose
   getter throws and the frozen or sealed state of objects. Accessor properties restore as data
   properties (a getter that stops, or with interception enabled explicitly one that throws, opens a
