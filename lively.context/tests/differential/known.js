@@ -35,16 +35,18 @@ const LOCAL_CLASS_SAVE = 'an instance of a class defined in a function restores 
 const ACCESSOR_SAVE = readme('Appendix / Saving', 'accessor properties restore as data properties');
 const NO_MODULE_REFERENCE = readme('Limits / Classes', 'a debugger with a frame in a method of a class defined in a function cannot be saved');
 const CLASS_EXPRESSION = readme('Limits / Classes', 'an anonymous class expression counts as a class without module reference, so a debugger stopped in its method cannot be saved');
-const SUPER_OPTIONAL = 'super.m?.() of a debugged class method throws where m is missing';
+const SUPER_OPTIONAL = 'where m is missing, super.m?.() and super.m() of a debugged class method throw TypeError: Cannot read properties of ' +
+  'undefined (reading \'call\'), while natively the first gives undefined and the second throws … is not a function';
 const COMPOUND_EXPORT = 'compiled module code exports the right-hand side of x += … to importers, debugged code the new value';
 const UNHELD_FUNCTIONS = readme('Limits / Saved values', 'functions that no module holds restore undefined with a warning');
 const PATTERN_CLOSE = 'Step Into an array-pattern assignment whose setter throws repeats the iterator\'s return() every step';
 const COMPOUND_STEP = 'after Step Into a call in x += f(), the assignment reads x again and sees what the call assigned';
 const RUN_CALLBACKS = 'the callbacks of a run() computation that native code calls later (Promise.then, setTimeout) run past their stops without a warning';
-const SYMBOL_KEYS = readme('Appendix / Saving', 'save and restore drop the symbol-keyed properties of plain objects in frames');
+const SYMBOL_KEYS = 'save and restore drop symbol-keyed properties, also those of the plain objects in frames';
 const BIGINT_SAVE = 'a stopped function containing a BigInt literal cannot resume after a save and restore';
-const ACCESSOR_READS = readme('Appendix / Saving; Native callers', 'saving a debugger reads the accessors of plain objects its frames hold: a getter with a stop opens a debugger ' +
-  'during the save, and the saved value is left out; while that debugger is open, a later save runs past the stop and saves the value');
+const ACCESSOR_READS = readme('Native callers', 'saving a debugger reads the own accessors of the objects that its frames hold as a native caller: a ' +
+  'getter with a stop opens a debugger during the save, and the saved value is left out; while that debugger is open, a later save runs past the ' +
+  'stop and saves the value');
 const SUPER_ACCESSOR = readme('Appendix / Native callers', 'the class system calls the getters and setters that debugged code reaches through super: a stop in them ' +
   'gives the expression the promise of its result');
 const READ_BEFORE_CALL = 'an expression that reads a variable before a call, as in [n, f(), n], n + f(), a template literal or call arguments, reads it again after ' +
