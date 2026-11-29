@@ -284,9 +284,11 @@ of the bundle (`_object_spread$v`), or their module.
   class {…}`, named `__lively_class__` in the warning) or one from before a reload, is left out of
   snapshots with a warning. Saving a debugger with a frame in a method of such a class, or a
   retained runtime closure of such a class that uses `super`, throws `Cannot save super callback`.
-- **Editing.** Apply Saved Method and Restart Frame take the saved method of the frame's receiver
-  or, for a top-level function, the function that its module recorder holds under its name; the
-  status line tells whether the frame continues or restarts in the saved source. Apply Saved Method
+- **Editing.** Apply Saved Method and Restart Frame take the saved method of the class that
+  defines the frame's method, also in a frame that a subclass override reached through `super`,
+  the saved method of the frame's receiver for another method, or, for a top-level function, the
+  function that its module recorder holds under its name; the status line tells whether the
+  frame continues or restarts in the saved source. Apply Saved Method
   continues only if the executed code, the arguments, the expressions the frame has computed and the
   `let`, `const` and function declarations of the blocks around the current statement are unchanged;
   otherwise it names the change and asks for Restart Frame, which repeats the effects of what it

@@ -547,6 +547,67 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
+  it('restarts and applies the saved superclass method in a live and in a restored stop that an override reached through super', async () => {
+    const file = resource('local://closure-persistence/overrides.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    // Square overrides the method, the constructor and the static method of Shape and calls them through super; the
+    // stops are in Shape. In `bound`, a Shape instance holds a bound copy of describe as an own property.
+    const source = 'class Shape { constructor (n) { (this.trace ||= []).push("shape " + n); debugger; this.n = n; }\n' +
+      '  describe (p) { debugger; return p + ":" + this.n; }\n' +
+      '  static create (n) { debugger; return n + 1; } }\n' +
+      'class Square extends Shape { constructor (n) { super(n * 2); this.trace.push("square " + n); }\n' +
+      '  describe (p) { return super.describe("square " + p) + "!"; }\n' +
+      '  static create (n) { return super.create(n) * 10; } }\n' +
+      'const instance = (C, n) => Object.assign(Object.create(C.prototype), {n});\n' +
+      'export const scenarios = {\n' +
+      '  method: () => instance(Square, 2).describe("x"),\n' +
+      '  constructor: () => { const s = new Square(1); return [s.n, ...s.trace]; },\n' +
+      '  static: () => Square.create(1),\n' +
+      '  bound: () => { const s = instance(Shape, 1); s.describe = s.describe.bind(s); return s.describe("y"); }\n' +
+      '};\n';
+    const edited = source.replace('return p + ":" + this.n;', 'return p + ":" + this.n + " edited";')
+      .replace('this.n = n;', 'this.n = n + 100;').replace('return n + 1;', 'return n + 2;');
+    await file.write(source);
+    try {
+      const {scenarios} = await System.import(file.url), results = {live: [], restored: []};
+      for (const [kind, outcomes] of Object.entries(results)) {
+        for (const name of ['method', 'constructor', 'static', 'bound']) {
+          // A snapshot does not hold the bound copy.
+          if (name === 'bound' && kind === 'restored') continue;
+          for (const [action, edit] of [['restartFrame', false], ['applySavedMethod', false], ['restartFrame', true], ['applySavedMethod', true]]) {
+            await mod.changeSource(source, {doSave: false});
+            const pending = scenarios[name](), {continuation, callbacks} = stops.shift();
+            const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+            if (edit) await mod.changeSource(edited, {doSave: false});
+            let result, failure;
+            try { result = await stopped[action](); } catch (error) { failure = error.message; }
+            for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
+            callbacks.onComplete(result?.isContinuation ? undefined : result);
+            outcomes.push([name, action, edit, failure || await pending.catch(error => 'rejected: ' + error.message)]);
+          }
+        }
+      }
+      const expected = [
+        ['method', 'restartFrame', false, 'square x:2!'], ['method', 'applySavedMethod', false, 'square x:2!'],
+        ['method', 'restartFrame', true, 'square x:2 edited!'], ['method', 'applySavedMethod', true, 'square x:2 edited!'],
+        ['constructor', 'restartFrame', false, [2, 'shape 2', 'shape 2', 'square 1']], ['constructor', 'applySavedMethod', false, [2, 'shape 2', 'square 1']],
+        ['constructor', 'restartFrame', true, [102, 'shape 2', 'shape 2', 'square 1']], ['constructor', 'applySavedMethod', true, [102, 'shape 2', 'square 1']],
+        ['static', 'restartFrame', false, 20], ['static', 'applySavedMethod', false, 20],
+        ['static', 'restartFrame', true, 30], ['static', 'applySavedMethod', true, 30]];
+      const bound = [['bound', 'restartFrame', false, 'y:1'], ['bound', 'applySavedMethod', false, 'y:1'],
+        ['bound', 'restartFrame', true, 'y:1 edited'], ['bound', 'applySavedMethod', true, 'y:1 edited']];
+      expect(results, JSON.stringify(results)).deep.equals({live: [...expected, ...bound], restored: expected});
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await file.remove();
+    }
+  });
+
   it('saves the classes and functions that the modules of saved frames hold by reference and warns about other functions', async () => {
     const dir = 'local://closure-persistence/held/', warn = console.warn, warnings = [];
     const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];

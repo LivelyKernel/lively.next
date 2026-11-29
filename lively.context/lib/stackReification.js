@@ -1127,18 +1127,19 @@ function step(continuation, action, frame) {
 /**
  * The saved method that implements the frame's function on its receiver, or undefined when the receiver has
  * none besides the frame's own function or a function of the same definition (the same lively-object-meta), such as
- * the wrapper that intercepts the method of a debugged module. The method of a constructor frame is the initializer
- * (`lively-instance-initialize`) of the prototype, under which the class system (lively.classes) installs the
- * constructor method of a class: the `constructor` of the prototype is the class itself. A frame without a receiver,
- * or with the global object as receiver, runs a function rather than a method. Rewritten, interpreted and restored
- * functions are code that the debugger runs, not saved source.
+ * the wrapper that intercepts the method of a debugged module. The lookup starts at the holder of the frame's method
+ * (see methodHolderOfFrame). The method of a constructor frame is the initializer (`lively-instance-initialize`) of
+ * the prototype, under which the class system (lively.classes) installs the constructor method of a class: the
+ * `constructor` of the prototype is the class itself. A frame without a receiver, or with the global object as
+ * receiver, runs a function rather than a method. Rewritten, interpreted and restored functions are code that the
+ * debugger runs, not saved source.
  */
 function savedMethodForFrame(frame) {
   const original = frame.func.originalFunction || frame.func.asFunction();
   const name = frame.constructorInvocation ? Symbol.for('lively-instance-initialize')
     : original && (original.methodName || original.displayName || original.name);
   const meta = original?.[Symbol.for('lively-object-meta')];
-  let owner = frame.thisObj === Global ? undefined : frame.thisObj;
+  let owner = methodHolderOfFrame(frame);
   while (owner && name) {
       const descriptor = Object.getOwnPropertyDescriptor(owner, name);
       if (descriptor) {
@@ -1148,6 +1149,25 @@ function savedMethodForFrame(frame) {
       }
       owner = Object.getPrototypeOf(owner);
   }
+}
+
+/**
+ * The object at which savedMethodForFrame looks up the method of `frame`: for a method of a class, the class (for a
+ * static method) or its prototype, otherwise the receiver. lively.modules binds the class that defines a method as
+ * `__lively_class__` in the scope that the method is created in (see debugClassChanges), which a restored frame keeps.
+ * The holder is found on the receiver's prototype chain, behind an own property of the receiver and behind the
+ * overrides of subclasses, whose calls reach the method through super. For a receiver whose chain holds neither the
+ * class nor its prototype, such as an instance whose class has a mixin that a module evaluation created anew, it is
+ * the class for a class receiver and the prototype otherwise.
+ */
+function methodHolderOfFrame(frame) {
+  const receiver = frame.thisObj === Global ? undefined : frame.thisObj, scope = frame.func.outerScope()?.getMapping();
+  const declaring = scope && Object.prototype.hasOwnProperty.call(scope, '__lively_class__') && scope.__lively_class__;
+  if (typeof declaring !== 'function' || receiver == null) return receiver;
+  for (let owner = receiver; owner; owner = Object.getPrototypeOf(owner)) {
+      if (owner === declaring || owner === declaring.prototype) return owner;
+  }
+  return typeof receiver === 'function' ? declaring : declaring.prototype;
 }
 
 /** The module recorder that the scope `scope` or one around it binds, or undefined. */
@@ -1176,7 +1196,7 @@ function evaluatedAgainWithout(frame, recorder) {
 
 /**
  * The saved function that implements the function of `frame`, or undefined when it has not changed: the saved method
- * on the receiver (see savedMethodForFrame) or, for a top-level function of a module, the function that the module
+ * of its class or receiver (see savedMethodForFrame) or, for a top-level function of a module, the function that the module
  * recorder holds under its name. The debugger finds no saved function for another function, such as a closure: when
  * the module was evaluated again without the function as the frame runs it (see evaluatedAgainWithout), Apply Saved
  * Method and Restart Frame throw a DebuggerActionError instead of continuing in the function as the frame runs it.
