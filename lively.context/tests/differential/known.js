@@ -71,9 +71,9 @@ const RETRY = readme('Interception', 'at an exception stop, Retry evaluates the 
   'answers that it is done';
 const READER_BINDINGS = readme('Desktop scope reader; Appendix / Native callers', 'a call of a closure with a debugger statement whose variables only the reader supplies ' +
   'fails without the reader with Missing closure bindings, also when native code iterates a generator that the debugger interprets');
-const UNWOUND_ACCESSOR = readme('Native callers', 'in rewritten code, a getter or setter of debugged code that uninstrumented code reads or assigns ' +
-  'while debugged code reads or assigns another property, as an uninstrumented getter that reads it, stays in the computation: its stop unwinds ' +
-  'through that code, and the read of debugged code gives the value of the stopped getter');
+const UNWOUND_ACCESSOR = 'in rewritten code, a getter or setter of debugged code that an uninstrumented getter or setter of the receiver reads or ' +
+  'assigns stays in the computation, as the debugger tells an accessor by the property of the receiver that holds it: its stop unwinds through ' +
+  'the uninstrumented accessor, whose rest does not run, and the read of debugged code gives the value of the stopped getter';
 const TOP_LEVEL_ARROW = 'a top-level arrow function of an intercepted module, which the debugger compiles from its own source, reads an undefined this as globalThis ' +
   'where it runs rewritten';
 
