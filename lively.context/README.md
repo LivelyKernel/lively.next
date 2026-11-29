@@ -168,8 +168,9 @@ computation ends, native callers' later calls of the function whose call opened 
 closure or generator object, also from that computation after Proceed, run past that stop, at 80 to
 175 µs per call, with a status message at most every 5 s per window that names the stopping function
 (`get`, `<anonymous>`): the renderer reading a stopping `fill` getter in each frame, a timer, a
-tooltip, a click or a workspace doit opens one window, and only its first call receives a promise.
-Earlier calls, as of a hook that its assignment calls again before its stop, other functions' calls
+tooltip, a click or a workspace doit opens one window, and only its first call receives a promise; a
+redraw that a debugger window forces outside the render loop can receive one and leave an unhandled
+`TypeError` (`fill.toP3ColorString is not a function`) in the page. Earlier calls, as of a hook that its assignment calls again before its stop, other functions' calls
 and each stop of an async function that debugged code calls directly open windows of their own.
 
 What debugged code calls or runs itself stays in the computation, also through `call`, `apply`,
