@@ -5,9 +5,25 @@ use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 use crate::config::ClassToFunctionConfig;
 use crate::utils::ast_helpers::*;
+use crate::utils::source_positions::SourcePositions;
 
 fn create_this_expr() -> Expr {
     Expr::This(ThisExpr { span: DUMMY_SP })
+}
+
+/// The parameter of the function that defines a class, which passes the superclass.
+fn superclass_param(class_name: Option<&str>) -> &'static str {
+    if class_name == Some("superclass") {
+        "__lively_superclass__"
+    } else {
+        "superclass"
+    }
+}
+
+/// Whether the function that defines a class named `name` binds that name to the class,
+/// as the body of a native class does. The function's own variables keep their meaning.
+fn binds_class_name_in_body(name: &str) -> bool {
+    name != "__lively_class__" && name != "__lively_classholder__"
 }
 
 /// Transform ES6 classes to lively's class system
@@ -39,6 +55,8 @@ pub struct ClassTransform {
     /// nested classes, but uses a local class holder and does not subscribe to
     /// top-level superclass binding changes there.
     fn_depth: u32,
+    /// Converts span positions into the `start`/`end` offsets of the class metadata.
+    positions: SourcePositions,
 }
 
 struct SuperRewriter {
@@ -46,6 +64,11 @@ struct SuperRewriter {
     function_node: String,
     is_static: bool,
     saw_direct_super_call: bool,
+    /// Whether `super` in object literal methods refers to the class, as in the property
+    /// descriptors of `static get properties()`. Elsewhere it refers to the object's prototype.
+    lowers_object_method_super: bool,
+    /// The number of object literal methods around the visited node whose `super` stays native.
+    native_super_depth: u32,
 }
 
 fn parse_config_expr(source: &str) -> Expr {
@@ -69,6 +92,8 @@ impl SuperRewriter {
             function_node: function_node.to_string(),
             is_static,
             saw_direct_super_call: false,
+            lowers_object_method_super: false,
+            native_super_depth: 0,
         }
     }
 
@@ -162,9 +187,22 @@ impl SuperRewriter {
 }
 
 impl VisitMut for SuperRewriter {
+    fn visit_mut_prop(&mut self, prop: &mut Prop) {
+        let native_super = !self.lowers_object_method_super
+            && matches!(prop, Prop::Method(_) | Prop::Getter(_) | Prop::Setter(_));
+        if native_super {
+            self.native_super_depth += 1;
+        }
+        prop.visit_mut_children_with(self);
+        if native_super {
+            self.native_super_depth -= 1;
+        }
+    }
+
     fn visit_mut_expr(&mut self, expr: &mut Expr) {
+        let lowers_super = self.native_super_depth == 0;
         match expr {
-            Expr::Call(call) => match &mut call.callee {
+            Expr::Call(call) if lowers_super => match &mut call.callee {
                 Callee::Super(_) => {
                     let new_expr = self.replace_direct_super_call(call.args.clone());
                     *expr = new_expr;
@@ -182,13 +220,13 @@ impl VisitMut for SuperRewriter {
                 }
                 Callee::Import(_) => {}
             },
-            Expr::SuperProp(super_prop) => {
+            Expr::SuperProp(super_prop) if lowers_super => {
                 if let Some(prop_expr) = self.super_prop_expr(&super_prop.prop) {
                     *expr = self.replace_super_get(prop_expr);
                     return;
                 }
             }
-            Expr::Assign(assign) => {
+            Expr::Assign(assign) if lowers_super => {
                 if let AssignTarget::Simple(SimpleAssignTarget::SuperProp(super_prop)) =
                     &assign.left
                 {
@@ -235,7 +273,14 @@ impl ClassTransform {
             _package_version: package_version,
             default_class_counter: 0,
             fn_depth: 0,
+            positions: SourcePositions::new(None),
         }
+    }
+
+    /// Offsets in class metadata index `source`, the source the transformed module was parsed from.
+    pub fn with_original_source(mut self, source: Option<&str>) -> Self {
+        self.positions = SourcePositions::new(source);
+        self
     }
 
     fn private_name_to_string(&self, private_name: &PrivateName) -> String {
@@ -335,11 +380,21 @@ impl ClassTransform {
                     constructor,
                 )),
             });
-            vec![Stmt::Decl(create_var_decl_with_ident(
+            let mut stmts = vec![Stmt::Decl(create_var_decl_with_ident(
                 VarDeclKind::Var,
                 lively_class_ident.clone(),
                 Some(class_value_expr),
-            ))]
+            ))];
+            if binds_class_name_in_body(class_name) {
+                // Like the inner binding of a class body, so that methods keep their class
+                // when the outer name is reassigned.
+                stmts.push(Stmt::Decl(create_var_decl_with_ident(
+                    VarDeclKind::Const,
+                    class_ident.expect("class holder mode requires named classes").clone(),
+                    Some(class_ref.clone()),
+                )));
+            }
+            stmts
         } else if let Some(class_ident) = class_ident {
             let local_ident = class_ident.clone();
             vec![
@@ -383,7 +438,7 @@ impl ClassTransform {
                 "start",
                 Expr::Lit(Lit::Num(Number {
                     span: DUMMY_SP,
-                    value: class.span.lo.0.saturating_sub(1) as f64,
+                    value: self.positions.offset(class.span.lo) as f64,
                     raw: None,
                 })),
             ),
@@ -391,7 +446,7 @@ impl ClassTransform {
                 "end",
                 Expr::Lit(Lit::Num(Number {
                     span: DUMMY_SP,
-                    value: class.span.hi.0.saturating_sub(1) as f64,
+                    value: self.positions.offset(class.span.hi) as f64,
                     raw: None,
                 })),
             ),
@@ -404,11 +459,12 @@ impl ClassTransform {
         }
         let source_loc = create_object_lit(source_loc_props);
 
+        let superclass_param = superclass_param(class_ident.map(|id| id.sym.as_ref()));
         let initialize_call = create_call_expr(
             init_fn,
             vec![
                 to_expr_or_spread(class_ref.clone()),
-                to_expr_or_spread(create_ident_expr("superclass")),
+                to_expr_or_spread(create_ident_expr(superclass_param)),
                 to_expr_or_spread(instance_methods),
                 to_expr_or_spread(class_methods),
                 to_expr_or_spread(if use_class_holder {
@@ -428,7 +484,7 @@ impl ClassTransform {
                     span: DUMMY_SP,
                     decorators: vec![],
                     pat: Pat::Ident(BindingIdent {
-                        id: Ident::new("superclass".into(), DUMMY_SP, SyntaxContext::empty()),
+                        id: Ident::new(superclass_param.into(), DUMMY_SP, SyntaxContext::empty()),
                         type_ann: None,
                     }),
                 }],
@@ -765,6 +821,13 @@ impl ClassTransform {
                             &self.config.function_node,
                             method.is_static,
                         );
+                        rewriter.lowers_object_method_super = method.is_static
+                            && method.kind == MethodKind::Getter
+                            && match &method.key {
+                                PropName::Ident(key) => key.sym.as_ref() == "properties",
+                                PropName::Str(key) => key.value.as_ref() == "properties",
+                                _ => false,
+                            };
                         function.visit_mut_with(&mut rewriter);
 
                         let mut props = vec![create_prop("key", key_expr)];
@@ -1024,6 +1087,60 @@ mod tests {
         assert!(
             !output.contains("__super_initialize__.apply(this, arguments)"),
             "should not install a synthetic forwarding initializer: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_class_declaration_binds_its_name_inside_the_class() {
+        let output = transform_code("class Example { create() { return new Example(); } }");
+        assert!(
+            output.contains("const Example = __lively_class__;"),
+            "methods refer to the class through an inner binding: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_object_method_super_stays_native_outside_static_properties() {
+        let output = transform_code(
+            "class Child extends Base { value() { return { __proto__: { value: 4 }, value() { return super.value + 1; }, get total() { return () => super.value; } }.value(); } }",
+        );
+        assert!(
+            output.matches("super.value").count() == 2 && !output.contains("_get("),
+            "super in object literal methods refers to the object's prototype: {}",
+            output
+        );
+        for key in ["properties", "'properties'"] {
+            let output = transform_code(&format!(
+                "class Child extends Base {{ static get {}() {{ return {{ value: {{ get() {{ return super.prototype.value + 1; }} }} }}; }} }}",
+                key
+            ));
+            assert!(
+                output.contains("initializeES6ClassForLively._get(Object.getPrototypeOf(__lively_class__), \"prototype\", this)")
+                    && !output.contains("super."),
+                "super in the property descriptors of static get {} refers to the class: {}",
+                key,
+                output
+            );
+        }
+    }
+
+    #[test]
+    fn test_class_named_like_a_definition_variable() {
+        let output = transform_code("class superclass { m() { return superclass; } }");
+        assert!(
+            output.contains("function(__lively_superclass__)")
+                && output.contains("const superclass = __lively_class__;")
+                && output.contains("initializeES6ClassForLively(__lively_class__, __lively_superclass__,"),
+            "the superclass parameter of a class named superclass has another name: {}",
+            output
+        );
+        let output = transform_code("class __lively_class__ { m() { return 1; } }");
+        assert!(
+            output.contains("function(superclass)")
+                && !output.contains("const __lively_class__ ="),
+            "a class named like a variable of its definition function is not bound again: {}",
             output
         );
     }

@@ -7,6 +7,8 @@ import { escodegen, parse } from "lively.ast";
 import { string, arr, obj } from "lively.lang";
 import { getCurrentASTRegistry, RecordingRewriter, setCurrentASTRegistry } from "lively.context";
 import { stackCaptureMode, asRewrittenClosure } from "../lib/stackReification.js";
+import { installShallowDeepEqual } from './helpers.js';
+installShallowDeepEqual(chai);
 
 chai.use(function(chai, utils) {
   chai.ast = chai.ast || {};
@@ -29,21 +31,22 @@ chai.use(function(chai, utils) {
   });
 });
 
-function tryCatch(level, varMapping, inner, optOuterLevel) {
+/** The frame wrapper of rewritten code; a frame with block or catch scopes records the scope of an unwind (`scoped`). */
+function tryCatch(level, varMapping, inner, optOuterLevel, scoped) {
   level = level || 0;
   optOuterLevel = !isNaN(optOuterLevel) ? optOuterLevel : (level - 1);
   return string.format("try {\n"
-    + "var _ = {}, lastNode = undefined, debugging = false, __%s = [], _%s = %s;\n"
-    + "__%s.push(_, _%s, %s);\n"
+    + "var __lvComputed = {}, __lvLastNode = undefined, __lvSuspended = false, __%s = [], _%s = %s;\n"
+    + "__%s.push(__lvComputed, _%s, %s);\n"
     + "%s"
     + "} catch (e) {\n"
-    + "    var ex = e.isUnwindException ? e : new UnwindException(e);\n"
-    + "    ex.storeFrameInfo(this, arguments, __%s, lastNode, 'RewriteTests', %s);\n"
+    + "    var ex = e && e.isUnwindException ? e : new __lvGlobal.UnwindException(e);\n"
+    + "    ex.storeFrameInfo(this, arguments, %s, __lvLastNode, 'RewriteTests', %s%s);\n"
     + "    throw ex;\n"
     + "}\n",
     level, level, generateVarMappingString(), level, level,
-    optOuterLevel < 0 ? (typeof window !== "undefined" ? 'window' : 'global') : '__' + optOuterLevel,
-    inner, level, "__/[0-9]+/__");
+    optOuterLevel < 0 ? '__lvGlobal' : '__' + optOuterLevel,
+    inner, scoped ? '__scopeForUnwind(ex.error, __' + level + ')' : '__' + level, "__/[0-9]+/__", level > 0 ? ', new.target' : '');
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   function generateVarMappingString() {
     if (!varMapping) return '{}';
@@ -63,32 +66,57 @@ function tryCatch(level, varMapping, inner, optOuterLevel) {
 }
 
 function pcAdvance(optionalAstIndex) {
-  // like lastNode = 7 <-- the value stored in lastNode is the AST index
+  // like __lvLastNode = 7 <-- the value stored in __lvLastNode is the AST index
   var astIndexMatcher = optionalAstIndex !== undefined ? optionalAstIndex : '__/[0-9]+/__';
-  return "lastNode = " + astIndexMatcher;
+  return "__lvLastNode = " + astIndexMatcher;
 }
 
 function storeResult(expression, optionalAstIndex) {
-  // like _[7] = 42; <-- the value stored in lastNode and the _ object is the AST index
+  // like __lvComputed[7] = 42; <-- the value stored in __lvLastNode and the __lvComputed object is the AST index
   optionalAstIndex = optionalAstIndex || '__/[0-9]+/__';
-  return '_[' + optionalAstIndex + '] = ' + expression;
+  return '__lvComputed[' + optionalAstIndex + '] = ' + expression;
 }
 
 function prefixResult(expression, optionalAstIndex) {
-  // like _[lastNode = 7] = 42; <-- the value stored in lastNode and the _ object is the AST index
-  return '_[' + pcAdvance(optionalAstIndex) + '] = ' + expression;
+  // like __lvComputed[__lvLastNode = 7] = 42; <-- the value stored in __lvLastNode and the __lvComputed object is the AST index
+  return '__lvComputed[' + pcAdvance(optionalAstIndex) + '] = ' + expression;
 }
 
 function postfixResult(expression, optionalAstIndex) {
-  // like _[7] = 42, lastNode = 7, _[7]; <-- the value stored in lastNode and the _ object is the AST index
+  // like __lvComputed[7] = 42, __lvLastNode = 7, __lvComputed[7]; <-- the value stored in __lvLastNode and the __lvComputed object is the AST index
   optionalAstIndex = optionalAstIndex !== undefined ? optionalAstIndex : '__/[0-9]+/__';
-  return '_[' + optionalAstIndex + '] = ' + expression + ', ' + pcAdvance(optionalAstIndex) + ', _[' + optionalAstIndex + ']';
+  return '__lvComputed[' + optionalAstIndex + '] = ' + expression + ', ' + pcAdvance(optionalAstIndex) + ', __lvComputed[' + optionalAstIndex + ']';
 }
 
 function intermediateReference(optionalAstIndex) {
-  // like _[7] <-- the value stored in the _ object is the AST index
+  // like __lvComputed[7] <-- the value stored in the __lvComputed object is the AST index
   var astIndexMatcher = optionalAstIndex !== undefined ? optionalAstIndex : "__/[0-9]+/__";
-  return "_[" + astIndexMatcher + "]";
+  return "__lvComputed[" + astIndexMatcher + "]";
+}
+
+
+function argumentList(args) {
+  // like [] or [a] or [\na,\nb\n]
+  return args.length < 2 ? '[' + args.join('') + ']' : '[\n' + args.join(',\n') + '\n]';
+}
+
+function lvCall(receiver, callee, args, text, pending) {
+  // like __lvCall(void 0, fn, [a], 'fn') <-- every call runs through __lvCall; a call without arguments whose callee
+  // records a pending node records itself as the pending node before it runs (`pending`)
+  const textArgument = pending ? '(' + pcAdvance() + ", '" + text + "')" : "'" + text + "'";
+  return '__lvCall(' + receiver + ', ' + callee + ', ' + argumentList(args) + ', ' + textArgument + ')';
+}
+
+function globalRead(name, optionalAstIndex) {
+  // like (__lvLastNode = 3, fn) <-- a name that no scope declares records itself as the pending node before its read
+  return '(' + pcAdvance(optionalAstIndex) + ', ' + name + ')';
+}
+
+function lvMethodCall(object, key, args, text) {
+  // like __lvCall(...__lvMethod(o, (__lvLastNode = 2, 'm')), [a], 'o.m') <-- the method is read before the arguments,
+  // with its member as the pending node; a call without arguments records itself as the pending node after that read
+  const textArgument = args.length ? "'" + text + "'" : '(' + pcAdvance() + ", '" + text + "')";
+  return '__lvCall(...__lvMethod(' + object + ', (' + pcAdvance() + ', ' + key + ')), ' + argumentList(args) + ', ' + textArgument + ')';
 }
 
 function setVar(level, varName, inner) {
@@ -103,7 +131,7 @@ function closureWrapper(level, name, args, innerVarDecl, inner, optInnerLevel) {
   // something like:
   // __createClosure('AcornRewriteTests', 333, __0, function () {
   //     try {
-  //         var _ = {}, _1 = {}, __1 = [_,_1,__0];
+  //         var __lvComputed = {}, _1 = {}, __1 = [__lvComputed,_1,__0];
   //     ___ DO INNER HERE ___
   //     } catch (e) {...}
   // })
@@ -117,43 +145,83 @@ function closureWrapper(level, name, args, innerVarDecl, inner, optInnerLevel) {
   );
 }
 
+/** The start of a rewritten catch clause; one of the source (`storeResult`) has a scope chain and guards its body. */
 function catchIntro(level, catchVar, storeResult) {
   storeResult = storeResult == null ? true : !!storeResult;
-  return string.format("var _%s = { '%s': %s.isUnwindException ? %s.error : %s };\n"
-    + "if (_%s['%s'].toString() == 'Debugger' && !(lively.Config && lively.Config.loadRewrittenCode))\n"
+  return (storeResult ? '__closeIteratorsAfterCatch(' + catchVar + ');\n' : '') +
+    string.format("let _%s = { '%s': %s && %s.isUnwindException ? %s.release() : %s };\n"
+    + "if (__isControlSignal(_%s['%s']) && !__lvGlobal.lively?.Config?.loadRewrittenCode) {\n"
+    + "    __lvSuspended = true;\n"
     + "    throw %s;\n"
+    + "}\n"
     + (storeResult ? pcAdvance() + ";\n"
-      + "__%s = [\n"
-      + "    _,\n"
+      + "let __%s = [\n"
+      + "    __lvComputed,\n"
       + "    _%s,\n"
-      + "    __%s\n"
-      + "];\n" : ""),
-    level, catchVar, catchVar, catchVar, catchVar,
-    level, catchVar, catchVar, level - 1, level, level - 1);
+      + "    __%s,\n"
+      + "    __/[0-9]+/__\n"
+      + "];\n"
+      + "try {\n" : ""),
+    level, catchVar, catchVar, catchVar, catchVar, catchVar,
+    level, catchVar, catchVar, level, level, level - 1);
+}
+
+function forIn(object, body) {
+  // like for (var __forIn_7 = __forIn(obj, __lvComputed, 7); __forInNext(__forIn_7);) {...} <-- the keys with the current index
+  return 'for (var __forIn___/[0-9]+/__ = __forIn(' + object + ', __lvComputed, __/[0-9]+/__); __forInNext(__forIn___/[0-9]+/__);) {\n' + body + '}\n';
+}
+
+function forInKey() {
+  return '__forIn___/[0-9]+/__.keys[__forIn___/[0-9]+/__.index]';
 }
 
 function catchOutro(level) {
-  return "__" + (level - 1) + " = __" + (level - 1) + "[2];\n";
-}
-
-function debuggerThrow() {
-  return "if (lively.lang.Path('lively.Config.enableDebuggerStatements').get(" +
-    (typeof window !== "undefined" ? 'window' : 'global') + ")) {\n" +
-    "debugging = true;\n" +
-    prefixResult('undefined') + ";\n" +
-    "throw {\n" +
-    "toString: function () {\n" +
-    "return 'Debugger';\n" +
-    "},\n" +
-    "astIndex: __/[0-9]+/__\n" +
-    "};\n" +
+  return "} catch (__scopeError) {\n" +
+    "    throw __captureLexicalScope(__scopeError, __" + (level - 1) + ", __" + level + ");\n" +
     "}\n";
 }
 
+function debuggerThrow() {
+  return "if (__lvGlobal.lively?.Config?.enableDebuggerStatements) {\n" +
+    "__lvSuspended = true;\n" +
+    prefixResult('undefined') + ";\n" +
+    "throw __debuggerSignal(__/[0-9]+/__);\n" +
+    "}\n";
+}
+
+// The completion that a finally block delays, which the computed values of the frame hold while the block runs.
+const completionRecord = "__lvComputed['__finally___/[0-9]+/__']";
+
 function finallyWrapper(stmts) {
-  return 'if (!debugging) {\n' +
-    stmts +
+  return 'if (!__lvSuspended) {\n' +
+    completionRecord + ' = ' + completionRecord + ' || {};\n' +
+    '{\n' + stmts + '}\n' +
+    'delete ' + completionRecord + ';\n' +
     '}\n';
+}
+
+// the block of a try statement whose catch clause, or whose finally block that replaces the exception, receives the exceptions of what it runs
+function catchingRegion(stmts) {
+  return '__lvCatching(1);\n' +
+    'try {\n' + stmts + '} finally {\n' +
+    '__lvCatching(-1);\n' +
+    '}\n';
+}
+
+// an exception that leaves a try statement with a finally block, which the frame does not receive, stops there or runs the finally block
+function exceptionStop() {
+  return 'if (__lvExceptionStops(e)) {\n' +
+    '__lvSuspended = true;\n' +
+    'throw e;\n' +
+    '}\n';
+}
+
+function exceptionRecord() {
+  // the completion of an exception that leaves the try block or the catch clause
+  return "__lvCompletion(__lvComputed, ['__finally___/[0-9]+/__'], {\n" +
+    'hasError: true,\n' +
+    'error: e && e.isUnwindException ? e.error : e\n' +
+    '});\n';
 }
 
 describe('rewriting', function() {
@@ -195,12 +263,12 @@ describe('rewriting', function() {
     expect(ast).to.shallowDeepEqual(astCopy);
   });
 
-  it('does not rewrite global variables', function() {
+  it('reads global variables directly, as the pending node', function() {
     var src = 'i;',
         ast = parser.parse(src),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast);
-    expect(result).to.matchCode(tryCatch(0, null, 'i;\n'));
+    expect(result).to.matchCode(tryCatch(0, null, pcAdvance(0) + ', i;\n'));
     expect(ast).to.shallowDeepEqual(astCopy);
   });
 
@@ -265,7 +333,7 @@ describe('rewriting', function() {
         expected = tryCatch(0, {'i': 'undefined'},
           "for ("
           + postfixResult(setVar(0, 'i', '0')) + '; '
-          + getVar(0, 'i') + ' < 10; '
+          + storeResult(getVar(0, 'i') + ' < 10') + '; '
           + prefixResult(getVar(0, 'i') + '++')
           + ") {\n}\n");
     expect(result).to.matchCode(expected);
@@ -277,13 +345,7 @@ describe('rewriting', function() {
         ast = parser.parse(src),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
-        expected = tryCatch(0, {'key': 'undefined'},
-          "for ("
-          + getVar(0, 'key') + ' in obj'
-          + ") {\n"
-          + prefixResult(intermediateReference() + ' || Object.keys(obj)') + ';\n'
-          + intermediateReference() + '.shift();\n'
-          + "}\n");
+        expected = tryCatch(0, {'key': 'undefined'}, forIn(globalRead('obj'), setVar(0, 'key', forInKey()) + ';\n'));
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -293,14 +355,7 @@ describe('rewriting', function() {
         ast = parser.parse(src),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
-        expected = tryCatch(0, {'key': 'undefined'},
-          "for ("
-          + getVar(0, 'key') + ' in obj'
-          + ") {\n"
-          + prefixResult(intermediateReference() + ' || Object.keys(obj)') + ';\n'
-          + "1;\n"
-          + intermediateReference() + '.shift();\n'
-          + "}\n");
+        expected = tryCatch(0, {'key': 'undefined'}, forIn(globalRead('obj'), setVar(0, 'key', forInKey()) + ';\n1;\n'));
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -334,10 +389,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, {},
-          storeResult(
-            'fn(' +
-              '(' + postfixResult(closureWrapper(0, '', [], {}, '')) + ')' +
-            ')') + ';\n');
+          storeResult(lvCall('void 0', globalRead('fn'), ['(' + postfixResult(closureWrapper(0, '', [], {}, '')) + ')'], 'fn')) + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -361,11 +413,12 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, {},
-          '({\n' +
-            'get foo() {\n' + tryCatch(1, {}, '') + '},\n' +
-            'set bar(val) {\n' + tryCatch(1, {val: 'val'},
-              prefixResult(getVar(1, 'val') + '++') + ';\n') + '}\n' +
-          '});\n');
+          // An object with accessors is built by __lvObject from its entries; the accessors are closures.
+          '__lvObject([\n' +
+            "[\n'get',\n'foo',\n" + storeResult(closureWrapper(0, '', [], {}, '')) + '\n],\n' +
+            "[\n'set',\n'bar',\n" + storeResult(closureWrapper(0, '', ['val'], {},
+              prefixResult(getVar(1, 'val') + '++') + ';\n')) + '\n]\n' +
+          ']);\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -402,9 +455,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, {},
-          prefixResult(
-            '(' + storeResult(closureWrapper(0, '', [], {}, '')) +
-            ')()') + ';\n');
+          prefixResult(lvCall('void 0', storeResult(closureWrapper(0, '', [], {}, '')), [], '(intermediate value)')) + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -431,10 +482,8 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, {},
-          prefixResult(
-            '('
-            + storeResult(closureWrapper(0, '', [], {}, ''))
-            + ').toString()') + ';\n');
+          prefixResult(lvMethodCall(storeResult(closureWrapper(0, '', [], {}, '')), "'toString'", [],
+            '(intermediate value).toString')) + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
   });
@@ -463,7 +512,7 @@ describe('rewriting', function() {
   });
 
   it('rewrites call to local function as return', function() {
-    // test if the "return g();" is translated to "return _0.g.call();"
+    // test if the "return g();" calls _0.g with the global receiver
     var func = function() { function g() {}; return g(); }, returnStmt;
     stackCaptureMode(func);
     var returns = [];
@@ -471,16 +520,15 @@ describe('rewriting', function() {
       if (node.type === 'ReturnStatement') state.push(node); return next();
     });
     expect(returns).to.have.length(1);
-    var expected = 'return ' + prefixResult(
-      getVar(0, 'g') + '.call(' + (typeof window !== "undefined" ? 'window' : 'global') + ')') + ';';
+    var expected = 'return ' + prefixResult(lvCall('void 0', getVar(0, 'g'), [], 'g')) + ';';
     expect(returns[0]).to.matchCode(expected);
   });
 
   it('rewrites call to global function as return', function() {
     var func = function() { return g(); }, returnStmt;
     stackCaptureMode(func);
-    ast.acorn.walk.simple(asRewrittenClosure(func).ast, {ReturnStatement: function(n) { returnStmt = n; }})
-    var expected = 'return ' + prefixResult('g()') + ';';
+    ast.walk.simple(asRewrittenClosure(func).ast, {ReturnStatement: function(n) { returnStmt = n; }})
+    var expected = 'return ' + prefixResult(lvCall('void 0', globalRead('g'), [], 'g', true)) + ';';
     expect(returnStmt).to.matchCode(expected);
   });
 
@@ -490,7 +538,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { 'foo': closureWrapper(0, 'foo', [], {}, '') },
-          prefixResult(getVar(0, 'foo') + '.call(' + (typeof window !== "undefined" ? 'window' : 'global') + ')') + ';\n' +
+          prefixResult(lvCall('void 0', getVar(0, 'foo'), [], 'foo')) + ';\n' +
           pcAdvance() + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -498,12 +546,12 @@ describe('rewriting', function() {
 
   it('rewrites function re-declarations', function() {
     var src = 'function foo() { 1; } foo(); function foo() { 2; }',
-        ast = parser.parse(src),
+        ast = parser.parse(src, { sourceType: 'script' }),
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { 'foo': closureWrapper(0, 'foo', [], {}, '2;\n') },
           pcAdvance() + ';\n' +
-          prefixResult(getVar(0, 'foo') + '.call(' + (typeof window !== "undefined" ? 'window' : 'global') + ')') + ';\n' +
+          prefixResult(lvCall('void 0', getVar(0, 'foo'), [], 'foo')) + ';\n' +
           pcAdvance() + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -543,7 +591,8 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { 'foo': closureWrapper(0, 'foo', [], {},
           'arguments;\n' +
-          'arguments[0];\n'
+          // A member read records itself as the pending node before its getter could run, then its value.
+          storeResult('arguments[' + pcAdvance() + ', 0]') + ';\n'
         ) }, pcAdvance() + ';\n');
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -570,11 +619,12 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { },
           'try {\n' +
-          'throw ' + pcAdvance() + ', ' + prefixResult('Error()') + ';\n' +
+          // The throw statement is the pending node before and after its argument.
+          catchingRegion('throw ' + pcAdvance() + ', (' + postfixResult(prefixResult(lvCall('void 0', globalRead('Error'), [], 'Error', true))) + ');\n') +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
           catchOutro(1) +
-          '}\n'
+          '}\n', undefined, true
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -587,9 +637,13 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, {},
           'try {\n' +
+          'delete ' + completionRecord + ';\n' +
           debuggerThrow() +
           '} catch (e) {\n' +
           catchIntro(1,'e', false) +
+          exceptionStop() +
+          exceptionRecord() +
+          'throw e;\n' +
           '} finally {\n' +
           finallyWrapper('1;\n') +
           '}\n'
@@ -605,14 +659,22 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { },
           'try {\n' +
-          debuggerThrow() +
+          'delete ' + completionRecord + ';\n' +
+          'try {\n' +
+          catchingRegion(debuggerThrow()) +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
           '1;\n' +
           catchOutro(1) +
+          '}\n' +
+          '} catch (e) {\n' +
+          catchIntro(1, 'e', false) +
+          exceptionStop() +
+          exceptionRecord() +
+          'throw e;\n' +
           '} finally {\n' +
           finallyWrapper('2;\n') +
-          '}\n'
+          '}\n', undefined, true
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -625,13 +687,13 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { },
           'try {\n' +
-          debuggerThrow() +
+          catchingRegion(debuggerThrow()) +
           '} catch (e) {\n' +
           catchIntro(1, 'e') +
-          storeResult(closureWrapper(0, '', [], {},
+          storeResult(closureWrapper(1, '', [], {},
             getVar(1, 'e') + ';\n', 2)) + ';\n\n' +
           catchOutro(1) +
-          '}\n'
+          '}\n', undefined, true
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -649,7 +711,7 @@ describe('rewriting', function() {
           "{\n" +
           "var _1 = { a: 2 };\n" +
           "__0 = [\n" +
-          "  _,\n" +
+          "  __lvComputed,\n" +
           "  _1,\n" +
           "  __0\n" +
           "];\n" +
@@ -673,14 +735,14 @@ describe('rewriting', function() {
           "{\n" +
           "var _1 = { a: 2 };\n" +
           "__0 = [\n" +
-          "  _,\n" +
+          "  __lvComputed,\n" +
           "  _1,\n" +
           "  __0\n" +
           "];\n" +
           "{\n" +
           "var _2 = { b: 3 };\n" +
           "__0 = [\n" +
-          "  _,\n" +
+          "  __lvComputed,\n" +
           "  _2,\n" +
           "  __0\n" +
           "];\n" +
@@ -705,7 +767,7 @@ describe('rewriting', function() {
           "{\n" +
           "var _1 = { a: 1 };\n" +
           "__0 = [\n" +
-          "  _,\n" +
+          "  __lvComputed,\n" +
           "  _1,\n" +
           "  __0\n" +
           "];\n" +
@@ -723,7 +785,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          'if (true) {\n' +
+          'if (__lvComputed[__lvLastNode = 0] = true) {\n' +
           debuggerThrow() +
           '} else\n' +
           '1;\n'
@@ -738,7 +800,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          'if (true)\n' +
+          'if (__lvComputed[__lvLastNode = 0] = true)\n' +
           '1;\n' +
           'else {\n' +
           debuggerThrow() +
@@ -754,7 +816,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          prefixResult('fn()', 1) + ';\n'
+          prefixResult(lvCall('void 0', globalRead('fn', 0), [], 'fn', true), 1) + ';\n'
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -766,9 +828,8 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         expected = tryCatch(0, { },
-          storeResult('fn(1, a, ' +
-            '(' + storeResult('b', 3) + ', ' + pcAdvance(4) + ', ' + intermediateReference(3) + ')' +
-          ')', 4) + ';\n'
+          storeResult(lvCall('void 0', globalRead('fn', 0),
+            ['1', globalRead('a', 2), '(' + storeResult(globalRead('b', 3), 3) + ', ' + pcAdvance(4) + ', ' + intermediateReference(3) + ')'], 'fn'), 4) + ';\n'
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -781,7 +842,36 @@ describe('rewriting', function() {
         result = rewrite(ast),
         expected = tryCatch(0, { fn: 'undefined' },
           pcAdvance() + ';\n' +
-          prefixResult(getVar(0, 'fn') + '.call(' + (typeof window !== "undefined" ? 'window' : 'global') + ')') + ';\n'
+          prefixResult(lvCall('void 0', getVar(0, 'fn'), [], 'fn')) + ';\n'
+        );
+    expect(result).to.matchCode(expected);
+    expect(ast).to.shallowDeepEqual(astCopy);
+  });
+
+  it('rewrites method calls to read the method before the arguments', function() {
+    var src = 'o.m(1); o[k]();',
+        ast = parser.parse(src),
+        astCopy = obj.deepCopy(ast),
+        result = rewrite(ast),
+        expected = tryCatch(0, { },
+          storeResult(lvMethodCall(globalRead('o'), "'m'", ['(' + storeResult('1', 3) + ', ' + pcAdvance(4) + ', ' + intermediateReference(3) + ')'],
+            'o.m'), 4) + ';\n' +
+          // a computed key that records a pending node is recorded before the member becomes the pending node
+          prefixResult('__lvCall(...__lvMethod(' + globalRead('o') + ', (' + storeResult(globalRead('k')) + ', ' + pcAdvance() + ', ' +
+            intermediateReference() + ')), [], (' + pcAdvance() + ", 'o[k]'))") + ';\n'
+        );
+    expect(result).to.matchCode(expected);
+    expect(ast).to.shallowDeepEqual(astCopy);
+  });
+
+  it('rewrites new expressions and keeps direct eval calls', function() {
+    var src = 'new C(1); eval("1");',
+        ast = parser.parse(src, { sourceType: 'script' }),
+        astCopy = obj.deepCopy(ast),
+        result = rewrite(ast),
+        expected = tryCatch(0, { },
+          prefixResult("__lvConstruct(" + globalRead('C') + ", [1], (" + pcAdvance() + ", 'C'))") + ';\n' +
+          storeResult("eval((" + storeResult("'1'") + ', ' + pcAdvance() + ', ' + intermediateReference() + '))') + ';\n'
         );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -816,7 +906,7 @@ describe('rewriting', function() {
         postfixResult(setVar(0, 'i', '0')) + ';\n' +
         'do {\n' +
         prefixResult(getVar(0, 'i') + '++') + ';\n' +
-        '} while (' + getVar(0, 'i') + ' < 3);\n'
+        '} while (' + storeResult(getVar(0, 'i') + ' < 3') + ');\n'
       );
     expect(result).to.matchCode(expected);
     expect(ast).to.shallowDeepEqual(astCopy);
@@ -829,7 +919,7 @@ describe('rewriting', function() {
       result = rewrite(ast),
       expected = tryCatch(0, { 'i': 'undefined' },
         postfixResult(setVar(0, 'i', '0')) + ';\n' +
-        'while (' + getVar(0, 'i') + ' < 3) {\n' +
+        'while (' + storeResult(getVar(0, 'i') + ' < 3') + ') {\n' +
         prefixResult(getVar(0, 'i') + '++') + ';\n' +
         '}\n'
       );
@@ -856,7 +946,7 @@ describe('rewriting', function() {
         astCopy = obj.deepCopy(ast),
         result = rewrite(ast),
         sourceResult = escodegen.generate(result);
-    expect(sourceResult).to.include("function (foo)", "arrow expr not converted to function?");
+    expect(sourceResult).to.include('foo =>', 'arrow must preserve lexical this');
     expect(sourceResult).to.include("return { x: 23 };", "arrow result not returning?");
   });
 
@@ -866,7 +956,7 @@ describe('rewriting', function() {
     function recordIt(exprToRecord, level, optRecorderName) {
         var recorderName = optRecorderName || "__test_recordIt__";
         return string.format(
-            "%s(%s, __%s, __/[0-9]+|lastNode/__, 'AcornRewriteTests', %s);",
+            "%s(%s, __%s, __/[0-9]+|__lvLastNode/__, 'AcornRewriteTests', %s);",
             recorderName, exprToRecord, level, level)
     }
 
@@ -880,12 +970,12 @@ describe('rewriting', function() {
             argRecordingsString = argRecordings.length ? argRecordings.join("\n") + "\n" : "";
 
         return string.format(
-            "var _ = {}, lastNode = undefined, debugging = false, __%s = [], _%s = %s;\n"
-            + "__%s.push(_, _%s, %s);\n"
+            "var __lvComputed = {}, __lvLastNode = undefined, __lvSuspended = false, __%s = [], _%s = %s;\n"
+            + "__%s.push(__lvComputed, _%s, %s);\n"
             + (recordArgs ? argRecordingsString : "\n")
             + "%s\n",
             level, level, generateVarMappingString(), level, level,
-            optOuterLevel < 0 ? 'Global' : '__' + optOuterLevel,
+            optOuterLevel < 0 ? '__lvGlobal' : '__' + optOuterLevel,
             inner); //, level, "__/[0-9]+/__");
 
         // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -913,7 +1003,7 @@ describe('rewriting', function() {
         // something like:
         // __createClosure('AcornRewriteTests', 333, __0, function () {
         //     try {
-        //         var _ = {}, _1 = {}, __1 = [_,_1,__0];
+        //         var __lvComputed = {}, _1 = {}, __1 = [__lvComputed,_1,__0];
         //     ___ DO INNER HERE ___
         //     } catch (e) {...}
         // })

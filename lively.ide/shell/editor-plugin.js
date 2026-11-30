@@ -8,8 +8,15 @@ import { shellCompleters } from './completers.js';
 import './mode.js';
 import { Snippet } from '../text/snippets.js';
 
-let defaultDir;
-Promise.resolve(defaultDirectory()).then(dir => defaultDir = dir);
+// The server's default directory, requested when a shell first needs its working directory.
+let defaultDir, defaultDirRequest;
+
+/** Request the default directory once; after a failed request the next need requests it again. */
+function requestDefaultDir () {
+  return defaultDirRequest || (defaultDirRequest = defaultDirectory().then(
+    dir => (defaultDir = dir),
+    err => { defaultDirRequest = undefined; throw err; }));
+}
 
 export default class ShellEditorPlugin extends CodeMirrorEnabledEditorPlugin {
   constructor () {
@@ -27,7 +34,12 @@ export default class ShellEditorPlugin extends CodeMirrorEnabledEditorPlugin {
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   // shell related
-  get cwd () { return this.state.cwd || defaultDir || ''; }
+  get cwd () {
+    if (!this.state.cwd && !defaultDir) {
+      requestDefaultDir().catch(err => console.warn('Could not request the shell default directory:', err));
+    }
+    return this.state.cwd || defaultDir || '';
+  }
   set cwd (cwd) { this.state.cwd = cwd; signal(this, 'cwd', cwd); }
 
   get command () { return this.state.command; }
@@ -38,6 +50,7 @@ export default class ShellEditorPlugin extends CodeMirrorEnabledEditorPlugin {
   }
 
   async changeCwdInteractively () {
+    if (!defaultDir) await requestDefaultDir();
     let cwd = this.cwd;
     let dirs = arr.uniq([cwd].concat(defaultDir, ...this.knownCwds)).filter(Boolean);
     let { status, list: newDirs, selections: [choice] } = await this.textMorph.world().editListPrompt(

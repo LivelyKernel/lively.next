@@ -30,7 +30,7 @@ const helpers = {
       const node = nodes[i];
       if (!node) continue;
       else if (node.type === 'Identifier') result.push(node);
-      else if (node.type === 'RestElement') result.push(node.argument);
+      else if (node.type === 'RestElement') helpers.declIds([node.argument], result);
       // AssignmentPattern: default arg like function(local = defaultVal) {}
       else if (node.type === 'AssignmentPattern') helpers.declIds([node.left], result);
       else if (node.type === 'ObjectPattern') {
@@ -186,7 +186,8 @@ function scopes (parsed) {
 
 function nodesAtIndex (parsed, index) {
   return withMozillaAstDo(parsed, [], function (next, node, found) {
-    if (node.start <= index && index <= node.end) { found.push(node); next(); }
+    // The visitor also passes absent child nodes, such as the id of `export default class {}`.
+    if (node && node.start <= index && index <= node.end) { found.push(node); next(); }
     return found;
   });
 }

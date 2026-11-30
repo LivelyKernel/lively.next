@@ -173,12 +173,30 @@ describe('create or extend classes', function () {
     expect(Foo.m).to.be.undefined;
   });
 
+  it('keeps methods with numeric keys and removes them with their definition', async function () {
+    varRecorder.n = 5;
+    const Foo = await evalClass('class Foo { 7() { return 1; } [n]() { return 2; } static 1() { return 3; } }');
+    expect([new Foo()[7](), new Foo()[5](), Foo[1]()]).deep.equals([1, 2, 3]);
+    await evalClass('class Foo { [n]() { return 2; } }');
+    expect([Foo.prototype[7], typeof Foo.prototype[5], Foo[1]]).deep.equals([undefined, 'function', undefined]);
+  });
+
   describe('compat with conventional class function', () => {
     it('constructor of base class is used', async () => {
       varRecorder.A = function A (x) { this.y = x + 1; };
       let B = await evalClass('class B extends A {m() { return 23 } }');
       let b = new B(3);
       expect(b.y).equals(4, 'constructor not called');
+    });
+
+    it('constructor of a base class with native class syntax is used', async () => {
+      // A class that is not transpiled by lively; its constructor cannot be called without new.
+      varRecorder.A = globalThis.Function('return class A { constructor (x) { this.y = x + 1; } }')();
+      let B = await evalClass('class B extends A { m () { return 23; } }');
+      let b = new B(3);
+      expect(b.y).equals(4, 'constructor not called');
+      expect(b.m()).equals(23);
+      expect(b).instanceOf(varRecorder.A);
     });
 
     it('constructor of base class is used when using own constructor + calling super', async () => {

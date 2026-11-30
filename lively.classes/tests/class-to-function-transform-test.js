@@ -3,10 +3,12 @@
 import { expect } from 'mocha-es6';
 
 import { string } from 'lively.lang';
-import { classToFunctionTransform } from '../class-to-function-transform.js';
+import { classToFunctionTransform, lowerClassMethod } from '../class-to-function-transform.js';
+import { initializeClass } from '../runtime.js';
 import { member } from 'lively.ast/lib/nodes.js';
 import { parse } from 'lively.ast/lib/parser.js';
 import stringify from 'lively.ast/lib/stringify.js';
+import { withMozillaAstDo } from 'lively.ast/lib/mozilla-ast-visitor-interface.js';
 
 function classTemplate (className, superClassName, methodString, classMethodString, classHolder, moduleMeta, useClassHolder = true, start, end, evalId) {
   if (methodString.includes('\n')) methodString = string.indent(methodString, ' ', 4).replace(/^\s+/, '');
@@ -24,19 +26,19 @@ function classTemplate (className, superClassName, methodString, classMethodStri
     end: ${end}${evalId ? `,\n    evalId: ${evalId}` : ''}
   }`;
   }
-  return `${useClassHolder ? 'function (superclass)' : '(superclass =>'} {
+  return `(superclass => {
   var __lively_classholder__ = ${classHolder};
   var ${useClassHolder ? '__lively_class__' : (className ? 'Foo' : '__lively_class__')} = ${classFunctionHeader}(__first_arg__) {
     if (__first_arg__ && __first_arg__[Symbol.for("lively-instance-restorer")]) {
     } else {
       return this[Symbol.for("lively-instance-initialize")].apply(this, arguments);
     }
-  };${(useClassHolder || !className) ? '' : '\n  var __lively_class__ = Foo;'}
+  };${useClassHolder ? `\n  const ${className} = __lively_class__;` : !className ? '' : '\n  var __lively_class__ = Foo;'}
   if (Object.isFrozen(__lively_classholder__) || Object.isFrozen(__lively_class__.prototype)) {
     return __lively_class__;
   }
   return initializeClass(__lively_class__, superclass, ${methodString}, ${classMethodString}, ${ useClassHolder ? '__lively_classholder__' : 'null'}, ${moduleMeta}${pos});
-}${useClassHolder ? '' : ')'}(${superClassName});`;
+})(${superClassName});`;
 }
 
 function classTemplateDecl (className, superClassName, methodString, classMethodString, classHolder, moduleMeta, start, end) {
@@ -51,6 +53,48 @@ let opts = {
 };
 
 describe('class transform', () => {
+  const fields = n => `amount = ${n}; valueFromSuper = super.value(); inherited = super.doubled; callback = () => super.value() + 1;`;
+  for (const [title, source, expected] of [
+    ['preserves native object-method super outside classes and inside ordinary class methods', 'var object = {__proto__: {value: 2},' +
+      ' value() { return super.value + 1; }, get total() { return super.value + 2; }}; class Child { value() {' +
+      ' return {__proto__: {value: 4}, value() { return super.value + 1; }}.value(); } }' +
+      ' [object.value(), object.total, new Child().value()];',
+    [3, 4, 5]],
+    ['lowers super calls and getters in field initializers and field arrows, also for classes created in object methods and getters',
+      'class Base { value() { return this.amount; } get doubled() { return this.amount * 2; } }' +
+      ` class Child extends Base { ${fields(3)} } var factory = {make() { return class extends Base { ${fields(3)} }; },` +
+      ` get Child() { return class extends Base { ${fields(4)} }; }}; [new Child(), new (factory.make())(), new factory.Child()]` +
+      '.map(object => [object.valueFromSuper, object.inherited, object.callback()]);', [[3, 6, 4], [3, 6, 4], [4, 8, 5]]],
+    ['lowers private members to underscore properties and initializes static fields on the class',
+      'class Base { static base() { return 1; } } class A extends Base { #x = 2; static #s = 3; static y = A.#s + 1;' +
+      ' static z = this.y + super.base(); get #g() { return this.#x; } #m() { return this.#g; } m() { return this.#m(); } }' +
+      ' [new A().m(), A.y, A.z, Object.hasOwn(new A(), "y")];', [2, 4, 5, false]],
+    ['binds classes named like the variables of their definition function',
+      'class superclass { m() { return new superclass().constructor === superclass; } }' +
+      ' class __lively_class__ { m() { return 2; } } [new superclass().m(), new __lively_class__().m()];', [true, 2]],
+    ['evaluates computed keys with the this and arguments around the class',
+      'var factory = {key: "dyn", make() { class Inner { [this.key]() { return 2; } [arguments[0]]() { return 3; }' +
+      ' static [this.key + 2] = 4; } return [new Inner().dyn(), new Inner().arg(), Inner.dyn2]; }}; factory.make("arg");', [2, 3, 4]],
+    ['evaluates computed field keys once, in their order, when the class is defined',
+      'var i = 0; class A { ["f" + i++] = 1; static ["s" + i++] = 2; } var a = new A(), b = new A();' +
+      ' [Object.keys(a), Object.keys(b), Object.hasOwn(A, "s1"), i];', [['f0'], ['f0'], true, 2]],
+    ['evaluates the computed keys of methods and fields in their order and converts each to a property key once',
+      'var log = [], f = x => (log.push(x), x), conversions = 0, key = {toString() { conversions++; return "k"; }};' +
+      ' class A { [f("m1")]() {} [f("f1")] = 1; static [f("s1")] = 2; [f("m2")]() {} [key] = 3; } new A(); new A();' +
+      ' [log, conversions, Object.keys(new A()), typeof A.prototype.m2, A.s1];', [['m1', 'f1', 's1', 'm2'], 1, ['f1', 'k'], 'function', 2]]
+  ]) {
+    it(title, () => {
+      const _rec = {};
+      expect(eval(stringify(classToFunctionTransform(source, opts)))).deep.equals(expected);
+    });
+  }
+  it('keeps the class of its methods when the outer class name is reassigned', () => {
+    const source = 'class Example { create() { return new Example(); } } var original = new Example(); Example = null; original.create() instanceof original.constructor;';
+    const transformed = stringify(classToFunctionTransform(source, opts));
+    const _rec = {};
+    expect(eval(transformed)).equals(true);
+  });
+
   it('is translated into class initializer function', () =>
     expect(stringify(classToFunctionTransform('class Foo {}', opts))).to.equal(
       classTemplateDecl('Foo', 'undefined', 'undefined', 'undefined', '_rec', 'undefined', 0, 12)));
@@ -188,5 +232,46 @@ ${classTemplateDecl('Foo', `{
 ${string.indent(classTemplateDecl('Foo', 'Bar', 'undefined', 'undefined', '{}', 'foo.bar', 27, 51), '  ', 1)}
 }
 ;`);
+  });
+});
+
+describe('class method lowering', () => {
+  const source = 'class A extends B { constructor(v) { super(v); this.#x = v; } m(k) { super.y = super[k] + super.z(this.#x); }' +
+    ' static s() { return super.s(); } #x; }';
+
+  it('lowers each method of a class as the class transform does', () => {
+    const transformed = {};
+    withMozillaAstDo(classToFunctionTransform(source, opts), null, (next, node) => {
+      if (node.type === 'FunctionExpression' && node.id) transformed[node.id.name] = stringify(node.body);
+      next();
+    });
+    const methods = parse(source).body[0].body.body.filter(member => member.type === 'MethodDefinition');
+    expect(Object.fromEntries(methods.map(method => [method.key.name, stringify(lowerClassMethod(method, opts).body)])))
+      .deep.equals({ constructor: transformed.A_initialize_, m: transformed.A_m_, s: transformed.A_s_ });
+  });
+
+  it('keeps the position of the method and of each node that a lowered node replaces', () => {
+    const [constructor] = parse(source).body[0].body.body, { start, end } = constructor.value;
+    const lowered = lowerClassMethod(constructor, opts), superCall = lowered.body.body[1].expression;
+    expect([lowered.start, lowered.end, superCall.type, source.slice(superCall.start, superCall.end)])
+      .deep.equals([start, end, 'AssignmentExpression', 'super(v)']);
+  });
+
+  it('gives the code that it generates the position of the written code that the code stands for', () => {
+    const methods = parse(source, { locations: true }).body[0].body.body.filter(member => member.type === 'MethodDefinition');
+    const [constructor, m] = methods.map(method => {
+      const nodes = [];
+      withMozillaAstDo(lowerClassMethod(method, opts).body, null, (next, node) => { nodes.push(node); next(); });
+      return nodes;
+    });
+    const written = node => source.slice(node.start, node.end) + ' ' + node.loc.start.column + '-' + node.loc.end.column;
+    expect([...constructor, ...m].filter(node => !Number.isFinite(node.start) || !node.loc), 'nodes without a position').deep.equals([]);
+    const [declaration, superCall] = constructor[0].body;
+    expect([declaration, superCall.expression.right, constructor[0].body.at(-1)].map(written))
+      .deep.equals(['{ 35-36', 'super(v) 37-45', '} 60-61'], 'the declaration of _this, the call of super(v) and the return of _this');
+    expect(m.filter(node => node.type === 'CallExpression').map(written)).deep.equals([
+      'super.y = super[k] + super.z(this.#x) 69-106', 'super.y = super[k] + super.z(this.#x) 69-106', 'super[k] 79-87',
+      'super[k] 79-87', 'super.z(this.#x) 90-106', 'super.z(this.#x) 90-106', 'super 90-95'], 'the calls of m');
+    expect(opts.functionNode, 'the class system node of the options').deep.equals({ type: 'Identifier', name: 'initializeClass' });
   });
 });

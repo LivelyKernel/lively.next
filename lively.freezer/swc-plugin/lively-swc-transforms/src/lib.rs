@@ -35,14 +35,15 @@ impl swc_ecma_visit::VisitMut for LivelyTransformVisitor {
                 self.config.module_id.clone(),
                 self.config.package_name.clone(),
                 self.config.package_version.clone(),
-            );
+            )
+            .with_original_source(self.config.original_source.as_deref());
             program.visit_mut_with(&mut class_transform);
         }
 
         // 3. Wrap component descriptors
         if self.config.enable_component_transform {
             let mut component_transform = ComponentTransform::new(
-                self.config.module_id.clone(),
+                self.config.component_module_id.clone().unwrap_or_else(|| self.config.module_id.clone()),
                 self.config.capture_obj.clone(),
                 self.config.exclude.clone(),
             );
@@ -178,11 +179,62 @@ mod tests {
     }
 
     #[test]
+    fn test_source_locations_are_offsets_of_the_original_source_string() {
+        let input = "// λλ → 😀\nexport class A { m() { return 1; } }\nexport function f() { return 2; }";
+        let mut config = LivelyTransformConfig {
+            declaration_wrapper: Some("defVar_test".to_string()),
+            source_accessor_name: Some("__lvOriginalCode".to_string()),
+            original_source: Some(input.to_string()),
+            ..Default::default()
+        };
+        config.class_to_function = Some(config::ClassToFunctionConfig {
+            class_holder: "__varRecorder__".to_string(),
+            function_node: "initializeES6ClassForLively".to_string(),
+            current_module_accessor: "module.id".to_string(),
+            source_accessor_name: Some("__lvOriginalCode".to_string()),
+        });
+        let output = transform_code(input, config);
+        // JavaScript indexes strings in UTF-16 code units.
+        let offset = |text: &str| input[..input.find(text).unwrap()].encode_utf16().count();
+        for declaration in ["class A { m() { return 1; } }", "function f() { return 2; }"] {
+            let (start, end) = (offset(declaration), offset(declaration) + declaration.len());
+            assert!(
+                output.contains(&format!("start: {},", start)) && output.contains(&format!("end: {},", end)),
+                "{} is located at {}-{}: {}",
+                declaration,
+                start,
+                end,
+                output
+            );
+        }
+    }
+
+    #[test]
     fn test_export_var_keeps_local_binding_after_capture() {
         let input = "export var rainbow = [1];";
         let output = transform_code(input, LivelyTransformConfig::default());
         assert!(output.contains("export { rainbow"));
         assert!(output.contains("var rainbow = __varRecorder__.rainbow"));
+    }
+
+    #[test]
+    fn component_metadata_records_the_component_module_id() {
+        let module_id = "http://localhost:9011/lively.ide/js/debugger/ui.cp.js";
+        for (component_module_id, recorded) in [(Some("lively.ide/js/debugger/ui.cp.js"), "lively.ide/js/debugger/ui.cp.js"), (None, module_id)] {
+            let config = LivelyTransformConfig {
+                module_id: module_id.into(),
+                component_module_id: component_module_id.map(String::from),
+                exclude: vec!["component".into(), "System".into()],
+                ..Default::default()
+            };
+            let output = transform_code("export const LivelyDebugger = component({ name: 'debugger' });", config);
+            assert!(
+                output.contains(&format!("module: \"{}\"", recorded)) && output.matches("module: ").count() == 1,
+                "component metadata records {}: {}",
+                recorded,
+                output
+            );
+        }
     }
 
     #[test]

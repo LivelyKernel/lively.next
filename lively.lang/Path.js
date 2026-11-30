@@ -11,6 +11,13 @@
 
 import { inspect } from './object.js';
 
+/**
+ * Halts in the native debugger. The debugger statement is part of a function created at runtime:
+ * the Lively debugger compiles every function of a module whose source has a debugger statement
+ * for debugging.
+ */
+function haltInNativeDebugger () { Function('debugger')(); }
+
 export default function Path (p, splitter) {
   if (p instanceof Path) return p;
   if (!(this instanceof Path)) return new Path(p, splitter);
@@ -242,7 +249,7 @@ Object.assign(Path.prototype, {
       if (options.verbose) {
         console.log(msg);
       }
-      if (haltWhenChanged) debugger;
+      if (haltWhenChanged) haltInNativeDebugger();
       return parent[newPropName] = v;
     });
     parent.__defineGetter__(propName, function () {
@@ -279,7 +286,7 @@ Object.assign(Path.prototype, {
     }
     const debugFunc = parent[funcName] = func.wrap(function (proceed) {
       const args = Array.from(arguments);
-      if (haltWhenChanged) debugger;
+      if (haltWhenChanged) haltInNativeDebugger();
       return args.shift().apply(parent, args);
     });
     debugFunc.isDebugFunctionWrapper = true;

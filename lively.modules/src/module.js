@@ -1,18 +1,20 @@
 import { arr, obj, graph, string } from 'lively.lang';
-import { parse, fuzzyParse, query } from 'lively.ast';
+import { parse, parseFunction, parseMethod, escodegen, fuzzyParse, query, walk } from 'lively.ast';
 import { computeRequireMap } from './dependencies.js';
 import { moduleSourceChange } from './change.js';
-import { scheduleModuleExportsChange, runScheduledExportChanges } from './import-export.js';
+import { scheduleModuleExportsChange, runScheduledExportChanges, updateModuleExport } from './import-export.js';
 import { Package } from './packages/package.js';
 import { isURL } from './url-helpers.js';
 import { emit, subscribe } from 'lively.notifications';
 import { defaultClassToFunctionConverterName } from 'lively.vm';
 import { runtime as classRuntime } from 'lively.classes';
+import { privateKeyName, bindsClassNameInBody } from 'lively.classes/class-to-function-transform.js';
 import { ImportInjector, GlobalInjector, ImportRemover } from './import-modification.js';
 import { _require, _resolve } from './nodejs.js';
 import { classHolder } from './cycle-breaker.js';
 import { regExpEscape } from 'lively.lang/string.js';
 import { searchInSource } from './search.js';
+import { declaringClassCell, defineBindingCell, defineLexicalCaptures } from './runtime-closure.js';
 
 // Used by the recorder Proxy to detect native browser functions that need
 // to be bound to the global object when stored in local variable slots.
@@ -82,6 +84,10 @@ export async function updateBundledModules (system, modulesToUpdate) {
     }
     await mod.reload();
     system.SUPPRESS_DEFINE_ERRORS = false;
+    // `mod` replaces the interface of the reload's evaluation (see explicitDebugging).
+    const evaluated = S['__lively.modules__loadedModules'][m];
+    if (evaluated && evaluated !== mod) evaluated._replaced = true;
+    mod._replaced = false;
     S['__lively.modules__loadedModules'][m] = mod; // ensure module stays here even when the source and initialization are skipped.
   }
   // finally update the frozen records that require update
@@ -97,6 +103,147 @@ export async function updateBundledModules (system, modulesToUpdate) {
 }
 
 const globalProps = { initialized: false, descriptors: {} };
+
+/** The property of a class method with the key node `key`; a private name `#m` is lowered to `_m`. */
+function methodKey (key) {
+  return privateKeyName(key) ?? key.name ?? key.value;
+}
+
+/** The child nodes of the syntax node `node`. */
+function childNodes (node) {
+  return Object.values(node).flatMap(value => Array.isArray(value) ? value : [value]).filter(child => typeof child?.type === 'string');
+}
+
+/** The class expression or declaration in `ast` that no other class of `ast` contains. */
+function outermostClass (ast) {
+  const nodes = [ast];
+  for (const node of nodes) {
+    if (node.type === 'ClassExpression' || node.type === 'ClassDeclaration') return node;
+    nodes.push(...childNodes(node));
+  }
+}
+
+// Nodes with variables of their own: functions and methods, blocks, loops, catch clauses, switches and class bodies.
+const localScopeType = /Function|Method|Block|^For|^Catch|^Switch|^ClassBody$/;
+
+/** Whether the node at `start`…`end` of `ast` lies in a node with variables of its own, see localScopeType. */
+function inLocalScope (ast, start, end) {
+  for (let node = ast; node;) {
+    node = childNodes(node).find(child => child.start <= start && end <= child.end && (child.start !== start || child.end !== end));
+    if (node && localScopeType.test(node.type)) return true;
+  }
+  return false;
+}
+
+// The syntax test of the debugger, loaded with it by ensureModuleDebugger.
+let unsupportedDebuggerSyntax;
+
+/**
+ * The first construct of the method function `node`, parsed from its module source, that the debugger cannot run,
+ * or undefined. The class system lowers `super` and private names, which the debugger then runs.
+ */
+function unsupportedMethodSyntax (node) {
+  if (!unsupportedDebuggerSyntax) return undefined;
+  const lowered = structuredClone(node);
+  for (const nodes = [lowered]; nodes.length;) {
+    const child = nodes.pop();
+    if (child.type === 'Super') child.type = 'ThisExpression';
+    if (child.type === 'PrivateIdentifier') child.type = 'Identifier';
+    nodes.push(...childNodes(child));
+  }
+  return unsupportedDebuggerSyntax(lowered);
+}
+
+// Classes whose methods a module recorded for debugging where the class is defined, mapped to the evaluation id of
+// that definition.
+const debugRecordedDefinitions = new WeakMap();
+
+// The class plans of interfaces that a reload replaced (see debugClassPlans), per recorder of their evaluation.
+const detachedDebugClassPlans = new WeakMap();
+
+// The exports that a module source declares, per top-level scope of the source (see sourceExports).
+const exportsOfScopes = new WeakMap();
+
+// The functions that the top-level declarations of a module source define, per top-level scope of the source.
+const functionsOfScopes = new WeakMap();
+const isFunctionExpression = node => node?.type === 'ArrowFunctionExpression' || node?.type === 'FunctionExpression';
+/**
+ * The functions that the top-level declarations of the module source of `scope` (see sourceExports) write:
+ * `functions` maps each variable declared with an arrow function or a function expression to that node, or to null
+ * when the variable is declared more than once or assigned elsewhere in the source, and each function declaration
+ * to null; `methods` maps each variable declared with an object literal to the `[key, kind]` of its methods,
+ * accessors and function-valued properties with written keys.
+ */
+function topLevelFunctions (scope) {
+  if (functionsOfScopes.has(scope)) return functionsOfScopes.get(scope);
+  const functions = new Map(), methods = new Map(), assigned = new Set();
+  const assign = target => { for (const { name } of query.helpers.declIds([target])) assigned.add(name); };
+  try {
+    walk.full(scope.node, node => {
+      if (node.type === 'AssignmentExpression') assign(node.left);
+      else if (node.type === 'UpdateExpression') assign(node.argument);
+      else if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') && node.left.type !== 'VariableDeclaration') assign(node.left);
+    });
+  } catch (error) { assigned.add(undefined); }
+  const declare = (name, node) => functions.set(name, functions.has(name) || assigned.has(name) || assigned.has(undefined) ? null : node);
+  for (const statement of scope.node.body) {
+    const declaration = statement.type.startsWith('Export') && statement.declaration || statement;
+    if (declaration.type === 'FunctionDeclaration' && declaration.id) declare(declaration.id.name, null);
+    if (declaration.type !== 'VariableDeclaration') continue;
+    for (const { id, init } of declaration.declarations) {
+      if (id.type !== 'Identifier') continue;
+      if (isFunctionExpression(init)) declare(id.name, init);
+      else if (init?.type === 'ObjectExpression') {
+        methods.set(id.name, init.properties.filter(property => property.type === 'Property' && !property.computed &&
+          (property.kind !== 'init' || isFunctionExpression(property.value))).map(({ key, kind }) => [key.name ?? String(key.value), kind]));
+      }
+    }
+  }
+  const result = { functions, methods };
+  functionsOfScopes.set(scope, result);
+  return result;
+}
+
+const resolvedCompilerReferences = new Map();
+/**
+ * The compiled function `source` of `module`, in which the references to the variables of the compiled module code
+ * that hold its recorder and its source reach them through the module in the recorder, as in the definitions that
+ * assign module variables: the debugger resolves the recorder only as the object of a named member, such as
+ * `__lvVarRecorder.x`. The recorder is the module's evaluation recorder (see evaluationRecorder). The source, the
+ * module's evaluated source (see evaluatedSource), is read as the `moduleSource`
+ * of the location of a definition; the closures that the compiled code records name it for the debugger, which reads
+ * these records.
+ */
+function compilerReferencesResolved (source, { recorderName, sourceAccessorName }) {
+  const names = [regExpEscape(recorderName) + '(?!\\s*\\.)', ...sourceAccessorName ? ['moduleSource:\\s*' + regExpEscape(sourceAccessorName)] : []];
+  if (!new RegExp(names.join('|')).test(source)) return source;
+  const key = recorderName + ' ' + sourceAccessorName + ' ' + source;
+  if (resolvedCompilerReferences.has(key)) return resolvedCompilerReferences.get(key);
+  const identifier = name => ({ type: 'Identifier', name });
+  const member = (object, property) => ({ type: 'MemberExpression', computed: false, object, property: identifier(property) });
+  const module = () => member(identifier(recorderName), '__currentLivelyModule');
+  const call = name => ({ type: 'CallExpression', callee: member(module(), name), arguments: [] });
+  const named = (node, key) => !node.computed && (node.type === 'MemberExpression' || key === 'key');
+  const ast = parseFunction(source);
+  for (const nodes = [ast]; nodes.length;) {
+    const node = nodes.pop();
+    for (const [key, value] of Object.entries(node)) {
+      const children = Array.isArray(value) ? value : [value];
+      children.forEach((child, i) => {
+        if (child?.type !== 'Identifier' || named(node, key)) return;
+        const resolved = child.name === recorderName ? call('evaluationRecorder')
+          : child.name === sourceAccessorName && node.type === 'Property' && node.key.name === 'moduleSource' ? call('evaluatedSource') : undefined;
+        if (!resolved) return;
+        if (Array.isArray(value)) value[i] = resolved; else node[key] = resolved;
+      });
+    }
+    nodes.push(...childNodes(node));
+  }
+  const resolved = escodegen.generate(ast);
+  if (resolvedCompilerReferences.size > 256) resolvedCompilerReferences.delete(resolvedCompilerReferences.keys().next().value);
+  resolvedCompilerReferences.set(key, resolved);
+  return resolved;
+}
 
 // ModuleInterface is primarily used to provide an API that integrates the System
 // loader state with lively.modules extensions.
@@ -122,6 +269,12 @@ class ModuleInterface {
     this._observersOfTopLevelState = [];
 
     this._evaluationsInProgress = 0;
+    this._doitsInProgress = 0;
+    // The evaluations of the module's source that run and that await at its top level (see evaluateOwnSource).
+    this._ownEvaluationsRunning = 0;
+    this._ownEvaluationsAwaiting = 0;
+    // The source of the module's last evaluation of its source (see evaluatedSource).
+    this._evaluatedSource = null;
     this._evalId = 1;
 
     this.createdAt = this.lastModifiedAt = new Date();
@@ -272,9 +425,20 @@ class ModuleInterface {
 
   isLoaded () { return !!this.System.get(this.id); }
 
+  /**
+   * Detach the module's environment from this interface, which a new interface of the module then replaces (see
+   * module): its recorder and observers, and the source of its last evaluation with what the debugger read from it
+   * (see evaluatedSource, sourceScope, debugClassPlan and define). The interface is marked as replaced (see
+   * explicitDebugging). The subscription of the interface to lively.modules/modulechanged keeps the replaced interface
+   * reachable. The code of the replaced evaluation keeps using its recorder, which the interface refers to weakly (see
+   * detachedEvaluationRecorder).
+   */
   unloadEnv () {
+    if (this._recorder) this._detachedRecorder = new WeakRef(this._recorder);
     this._recorder = null;
+    this._replaced = true;
     this._observersOfTopLevelState = [];
+    this._evaluatedSource = this._sourceScope = this._debugClassPlans = this._evaluatedFunctions = null;
     // FIXME this shouldn't be necessary anymore....
     delete this.System.get('@lively-env').loadedModules[this.id];
   }
@@ -311,6 +475,8 @@ class ModuleInterface {
     let toBeReloaded = [this];
     if (opts.reloadDeps) toBeReloaded = this.dependents().concat(toBeReloaded);
     await this.unload({ forgetDeps: opts.reloadDeps, forgetEnv: opts.resetEnv });
+    for (const ea of toBeReloaded) Object.assign(module(ea.System, ea.id),
+      obj.select(ea, ['_debuggingEnabled', '_retainRuntimeClosures', '_embedOriginalCode']));
     await Promise.all(toBeReloaded.map(ea => ea.id !== this.id && ea.load()));
     await this.load();
   }
@@ -519,6 +685,33 @@ class ModuleInterface {
     return true;
   }
 
+  /**
+   * The source of the module's variables: the source of its last evaluation of its source (see evaluateOwnSource),
+   * which defined them, or the source that the module read last while it has not evaluated one. A change of the
+   * module's source (changeSource) evaluates it and then resets the source that `source()` reads, not this one.
+   */
+  evaluatedSource () {
+    return this._evaluatedSource ?? this._source;
+  }
+
+  /**
+   * The top-level scope of the module's evaluated source (see evaluatedSource and query.topLevelDeclsAndRefs of
+   * lively.ast), read once per source.
+   */
+  sourceScope () {
+    const source = this.evaluatedSource();
+    if (this._sourceScope?.source !== source) this._sourceScope = { source, scope: query.topLevelDeclsAndRefs(fuzzyParse(source)).scope };
+    return this._sourceScope.scope;
+  }
+
+  /** The exports that the module's evaluated source declares (see query.exports of lively.ast), read once per source. */
+  sourceExports () {
+    if (!this.evaluatedSource()) return [];
+    const scope = this.sourceScope();
+    if (!exportsOfScopes.has(scope)) exportsOfScopes.set(scope, query.exports(scope));
+    return exportsOfScopes.get(scope);
+  }
+
   // What variables to not transform during execution, i.e. what variables
   // should not be accessed as properties of recorder
   get dontTransform () {
@@ -541,6 +734,24 @@ class ModuleInterface {
   get recorder () {
     if (this._recorder) return this._recorder;
     return this.prepareRecorder();
+  }
+
+  /**
+   * The recorder of the code that the module's last evaluation compiled: the module's recorder or, for an interface
+   * that a reload replaced, the recorder of its evaluation (see detachedEvaluationRecorder).
+   */
+  evaluationRecorder () {
+    return this.detachedEvaluationRecorder() || this.recorder;
+  }
+
+  /**
+   * For an interface that a reload replaced (see unloadEnv), the recorder that the code of its evaluation uses, while
+   * that code holds it, also when the interface prepared a recorder of its own afterwards (see recorder). Undefined for
+   * the interface that the module has.
+   */
+  detachedEvaluationRecorder () {
+    const recorder = this._detachedRecorder?.deref();
+    return recorder && this.System.get('@lively-env').loadedModules[this.id] !== this ? recorder : undefined;
   }
 
   prepareRecorder () {
@@ -694,32 +905,382 @@ class ModuleInterface {
 
   get varDefinitionCallbackName () { return 'defVar_' + this.id; }
 
-  define (varName, value, exportImmediately = true, meta) {
-    // attaching source info to runtime objects
+  /**
+   * The setting of setDebuggingEnabled that applies to the code of this interface's evaluation, undefined where none
+   * does. The interface that the module has answers its own setting. An interface that a reload or an unload replaced
+   * (see unloadEnv) answers the module's last setting through any of its interfaces, which later reloads and unloads
+   * keep, so that the code of every earlier evaluation follows the toggle.
+   */
+  get explicitDebugging () {
+    return this._replaced ? this.System.get('@lively-env').debuggingSettings[this.id] : this._debuggingEnabled;
+  }
 
-    const { System, id, recorder } = this;
+  // Each call of a wrapped function reads it; the interface that the module has reads its own field directly.
+  get debuggingEnabled () {
+    return (this._replaced ? this.explicitDebugging : this._debuggingEnabled) ?? this._automaticDebugging ?? false;
+  }
+
+  get retainRuntimeClosures () { return this._retainRuntimeClosures ?? false; }
+
+  set retainRuntimeClosures (enabled) { this._retainRuntimeClosures = enabled; }
+
+  get embedOriginalCode () {
+    return this._embedOriginalCode ?? (this.debuggingEnabled || !/^esm:.*@jspm\/core@[^/]+\/nodelibs\//.test(this.id));
+  }
+
+  set embedOriginalCode (enabled) { this._embedOriginalCode = enabled; }
+
+  async ensureModuleDebugger () {
+    // Import in the implementation loader, not the module currently translating.
+    unsupportedDebuggerSyntax ||= (await import('../../lively.context/lib/rewriter.js')).unsupportedSyntax;
+    if (this.System.get('@lively-env').moduleDebugger) return;
+    const { installModuleDebugger } = await import('../../lively.context/lib/module-debugger.js');
+    installModuleDebugger(this.System);
+  }
+
+  /**
+   * Enables (`true`) or disables debugging of the loaded module without evaluating it again. The setting is also the
+   * module's last setting, which the code of its earlier evaluations follows, also after later reloads and unloads (see
+   * explicitDebugging). On an interface that a reload or an unload replaced, it sets that last setting for the code of
+   * every earlier evaluation and leaves the setting of the interface that the module has as it is. Enabling there wraps
+   * none of the earlier code, whose recorder is gone, but records an anonymous default export of the current module
+   * that is a function, an arrow function or a function expression and is not intercepted yet as code of the replaced
+   * interface, which follows the last setting rather than the setting of the interface that the module has: it stops,
+   * also at exceptions, even while that interface reads false. Enabling records for debugging, as compiled code for
+   * debugging records them, the classes and functions that the module's evaluation of its source created for its class
+   * and function declarations, for its default export and for its top-level variables declared with an arrow function
+   * or a function expression that only their declaration assigns. Other functions of its top-level declarations, such
+   * as the methods of object literals or the functions that a workspace doit or other code outside the module assigned,
+   * run natively and are named in one warning.
+   */
+  async setDebuggingEnabled (enabled) {
+    if (typeof enabled !== 'boolean') throw new TypeError('Expected a boolean debugger interception setting');
+    if (!enabled) {
+      this._debuggingEnabled = this.System.get('@lively-env').debuggingSettings[this.id] = false;
+      return this.debuggingEnabled;
+    }
+    await this.ensureModuleDebugger();
+    const source = this.evaluatedSource() ?? await this.source();
+    // Every class and function is read, and its methods checked to be redefinable, before the first one changes.
+    const changes = [], exports = this.record()?.exports ?? {}, native = [];
+    const { functions, methods } = source ? topLevelFunctions(this.sourceScope()) : { functions: new Map(), methods: new Map() };
+    const intercepted = value => typeof value === 'function' && !!value[Symbol.for('lively-debug-interception')];
+    for (const [name, value] of Object.entries(this.recorder)) {
+      if (typeof value !== 'function') continue;
+      let meta = value[Symbol.for('lively-object-meta')];
+      // SWC compiles `export default function f` without the location of `f`; its exporting declaration gives it while
+      // that export holds the same function. An assignment to `f` from outside the module, such as a workspace doit,
+      // updates only an export named `f`.
+      const declaration = !meta && this.sourceExports().find(({ local, type, exported }) =>
+        local === name && exported !== name && type === 'function' && exports[exported] === value)?.decl;
+      if (declaration) meta = { start: declaration.start, end: declaration.end, moduleSource: source };
+      // The function of a variable's declaration, which the module stored when it evaluated that source.
+      const node = !meta && functions.get(name);
+      if (node && this._evaluatedFunctions?.get(value) === name) meta = { start: node.start, end: node.end, moduleSource: source };
+      if (!meta || meta.moduleSource !== source) {
+        if (functions.has(name) && !intercepted(value)) native.push(name);
+        continue;
+      }
+      if (meta.kind === 'class' || value[Symbol.for('__LivelyClassName__')]) changes.push(...this.debugClassChanges(value, meta));
+      else {
+        changes.push(() => {
+          const bindings = value[Symbol.for('lively-debug-bindings')];
+          if (bindings && !bindings[Symbol.for('lively-debug-module')]) Object.defineProperty(bindings, Symbol.for('lively-debug-module'), {value: this});
+          // A function compiled without debugging is recorded as a compilation for debugging records it: the
+          // debugger reaches the module's variables through the recorder and the module through its bindings.
+          const wrapped = bindings ? this.System.get('@lively-env').moduleDebugger.wrapFunction(value, this)
+            : this.recordDebugClosure(value, {}, meta.start, meta.end, meta.moduleSource, name);
+          this.define(name, wrapped, true, {...meta, kind: 'var'});
+        });
+      }
+    }
+    for (const [name, properties] of methods) {
+      const object = this.recorder[name];
+      if (!object || typeof object !== 'object') continue;
+      const keys = new Set(properties.filter(([key, kind]) => {
+        const func = Object.getOwnPropertyDescriptor(object, key)?.[kind === 'init' ? 'value' : kind];
+        return typeof func === 'function' && !intercepted(func);
+      }).map(([key]) => key));
+      if (keys.size) native.push(name + '.' + (keys.size > 1 ? '{' + [...keys].join(', ') + '}' : [...keys][0]));
+    }
+    this._debuggingEnabled = this.System.get('@lively-env').debuggingSettings[this.id] = true;
+    for (const change of changes) change();
+    this.scheduleDebuggedExports();
+    runScheduledExportChanges(this.System, this.id);
+    if (native.length) {
+      console.warn(`[lively.modules] Functions of ${this.id} that the module toggle does not record run without ` +
+        `debugger interception until the module is reloaded: ${native.sort().join(', ')}`);
+    }
+    return this.debuggingEnabled;
+  }
+
+  /**
+   * Records the methods of `klass` for debugging (see debugClassChanges). `bindings`, which a module compiled for
+   * debugging passes where the class is defined, are the binding cells of the variables around the class that its
+   * methods use, or null when the debugger cannot reach one of them. They name the module interface of the evaluation
+   * that defines the class, which records its methods with the variables of that evaluation; the class system passes
+   * the interface that the module has, another one for code from before a reload.
+   */
+  recordDebugClass (klass, meta, bindings) {
+    const evaluating = bindings?.[Symbol.for('lively-debug-module')];
+    if (evaluating && evaluating !== this) return evaluating.recordDebugClass(klass, meta, bindings);
+    if (bindings !== undefined) debugRecordedDefinitions.set(klass, meta?.evalId);
+    for (const change of this.debugClassChanges(klass, meta, bindings)) change();
+  }
+
+  /**
+   * The class that `meta` locates in its module source, parsed with lively.ast or, for syntax
+   * such as JSX, with the parser of the module's transpiler. Undefined for source that neither
+   * parser reads.
+   */
+  classNodeOfSource ({ moduleSource, start, end }) {
+    // In parentheses, the located source parses as an expression: a class declaration, an
+    // anonymous class or a variable declarator such as `A = class {}`.
+    return outermostClass(this.parseForDebugging('(' + moduleSource.slice(start, end) + ')') || {});
+  }
+
+  /** `source` parsed with lively.ast or, for syntax such as JSX, with the parser of the module's transpiler. */
+  parseForDebugging (source) {
+    try { return parse(source); } catch (error) {
+      try {
+        const Transpiler = this.System.get(this.System.transpiler).default;
+        return new Transpiler(this.System, this.id, {}).parse(source);
+      } catch (error) { return undefined; }
+    }
+  }
+
+  /**
+   * The class that `meta` locates in its module source, read once per location of a module source: its node (see
+   * classNodeOfSource), its name, and for each method its node, its property, the construct of its source that the
+   * debugger cannot run, if any, and the private names of the class other than its own, which its source can use.
+   */
+  debugClassPlan (meta) {
+    const { moduleSource, start } = meta;
+    const { plans } = this.debugClassPlans(moduleSource), key = start + ':' + meta.end;
+    if (plans.has(key)) return plans.get(key);
+    const classNode = this.classNodeOfSource(meta), offset = start - 1, members = classNode?.body.body || [];
+    const methods = members.filter(method => ['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type));
+    const privateNames = new Set(members.flatMap(member => member.key?.type === 'PrivateIdentifier' ? [member.key.name] : []));
+    const plan = {
+      classNode,
+      name: classNode?.id?.name,
+      methods: methods.map(method => ({
+        method,
+        computed: method.computed && (method.static ? 'static ' : '') + '[' + moduleSource.slice(offset + method.key.start, offset + method.key.end) + ']',
+        key: method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : !method.computed && methodKey(method.key),
+        kind: method.kind === 'get' || method.kind === 'set' ? method.kind : 'value',
+        // A method that only the transpiler reads, such as one with JSX, is compiled from its compiled source.
+        unsupported: method.type === 'MethodDefinition' ? unsupportedMethodSyntax(method.value) : undefined,
+        privateNames: [...privateNames].filter(name => method.key.type !== 'PrivateIdentifier' || name !== method.key.name)
+      }))
+    };
+    plans.set(key, plan);
+    return plan;
+  }
+
+  /**
+   * The classes of `moduleSource` that debugClassPlan read, and the syntax tree that usesLocalVariables parsed from it.
+   * An interface that a reload replaced keeps them for the code of its evaluation while that code holds its recorder
+   * (see detachedEvaluationRecorder).
+   */
+  debugClassPlans (moduleSource) {
+    const detached = this.detachedEvaluationRecorder();
+    let state = detached ? detachedDebugClassPlans.get(detached) : this._debugClassPlans;
+    if (state?.moduleSource !== moduleSource) {
+      state = {moduleSource, plans: new Map()};
+      if (detached) detachedDebugClassPlans.set(detached, state); else this._debugClassPlans = state;
+    }
+    return state;
+  }
+
+  /**
+   * Whether the methods of the class that `meta` locates use a variable of a block or a function around the class,
+   * whose cells only a compilation for debugging creates. For a module source that only the module's transpiler
+   * reads, whether the class lies in a block or a function.
+   */
+  usesLocalVariables (meta) {
+    const state = this.debugClassPlans(meta.moduleSource), { start, end } = meta;
+    if (!('ast' in state)) {
+      try {
+        state.ast = parse(state.moduleSource);
+        state.scope = query.resolveReferences(query.scopes(state.ast));
+      } catch (error) { state.ast = this.parseForDebugging(state.moduleSource); }
+    }
+    if (!state.ast) return false;
+    if (!state.scope) return inLocalScope(state.ast, start, end);
+    for (const [ref, { decl }] of state.scope.resolvedRefMap) {
+      if (ref.start < start || ref.end > end || !decl || decl.start >= start && decl.end <= end) continue;
+      if (inLocalScope(state.ast, decl.start, decl.end)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Reads the methods of `klass` from its declaration in the module source and answers
+   * functions that record each method for debugging, with the binding cells `bindings` (see
+   * recordDebugClass). Without them, a class whose methods use variables of a block or a function
+   * around it (see usesLocalVariables) runs without debugger interception and warns, as does a
+   * class whose source cannot be read. So do a method with a computed key, a method with syntax
+   * that the debugger cannot run, and a method whose property cannot be redefined, such as the
+   * methods of a frozen prototype. A recorded method, and a definition of a class that the module
+   * recorded with its bindings, keep their recording; a function that other code installed in place
+   * of a method runs as it is. The definitions of a class by one evaluation of its module warn once.
+   */
+  debugClassChanges (klass, meta, bindings) {
+    if (!meta?.moduleSource) return [];
+    if (bindings === undefined && debugRecordedDefinitions.has(klass) && debugRecordedDefinitions.get(klass) === meta.evalId) return [];
+    const source = meta.moduleSource, plan = this.debugClassPlan(meta), offset = meta.start - 1;
+    const name = plan.name || (bindsClassNameInBody(klass.name) ? klass.name : '<anonymous>');
+    const changes = [], fixed = new Set(), computed = [], warnings = [];
+    if (!plan.classNode) {
+      warnings.push([`[lively.modules] Cannot read the class ${name} in ${this.id}; it runs without debugger interception`]);
+    } else if (bindings === null) {
+      warnings.push([`[lively.modules] The class ${name} in ${this.id} uses a variable around it that the debugger ` +
+        'cannot reach; it runs without debugger interception']);
+    } else if (bindings === undefined && this.usesLocalVariables(meta)) {
+      warnings.push([`[lively.modules] The class ${name} in ${this.id} uses variables of a block or a function around ` +
+        'it; it runs without debugger interception until the module is reloaded']);
+    }
+    const classCells = {...bindings, __lively_class__: declaringClassCell(klass)};
+    // Methods refer to their class by its name, as the methods of a native class do.
+    if (plan.name && !Object.hasOwn(classCells, plan.name) && this.evaluationRecorder()[plan.name] !== klass) classCells[plan.name] = declaringClassCell(klass);
+    for (const { method, computed: computedKey, key, kind, unsupported, privateNames } of warnings.length ? [] : plan.methods) {
+      // The source does not name the property of a computed key.
+      if (computedKey) { computed.push(computedKey); continue; }
+      const holder = method.static ? klass : klass.prototype;
+      const descriptor = Object.getOwnPropertyDescriptor(holder, key);
+      if (!descriptor) continue;
+      if (!descriptor.configurable) { fixed.add(String(key)); continue; }
+      const func = descriptor[kind];
+      if (typeof func !== 'function' || func[Symbol.for('lively-debug-interception')] || func[Symbol.for('lively-class-member')] !== klass) continue;
+      if (unsupported) {
+        warnings.push([`Could not enable Lively debugger for ${String(key)} in ${this.id}; running natively`,
+          new Error(`The Lively debugger cannot run ${unsupported} syntax`)]);
+        continue;
+      }
+      // The debugger runs a method from its source as written, which it lowers as the class system does (see
+      // lively-object-meta), and one that only the transpiler reads from its compiled source.
+      const [property, value] = method.type === 'MethodDefinition' ? ['lively-debug-private-names', privateNames]
+        : ['lively-debug-function-source', compilerReferencesResolved(func.toString(), this)];
+      changes.push(() => {
+        if (method.kind === 'constructor') Object.defineProperty(func, Symbol.for('lively-debug-constructor'), {value: klass, configurable: true});
+        Object.defineProperty(func, Symbol.for(property), {value, configurable: true});
+        // The getter and the setter of a property change it one after the other.
+        const current = Object.getOwnPropertyDescriptor(holder, key);
+        current[kind] = this.recordDebugClosure(func, classCells, offset + method.start, offset + method.end, source, String(key));
+        Object.defineProperty(holder, key, current);
+      });
+    }
+    if (fixed.size) {
+      warnings.push([`[lively.modules] Methods of the class ${name} in ${this.id} that cannot be redefined run ` +
+        `without debugger interception: ${[...fixed].join(', ')}`]);
+    }
+    if (computed.length) {
+      warnings.push([`[lively.modules] Methods of the class ${name} in ${this.id} with computed keys run ` +
+        `without debugger interception: ${computed.join(', ')}`]);
+    }
+    if (warnings.length && !(plan.warned && plan.warnedEvalId === meta.evalId)) {
+      Object.assign(plan, {warned: true, warnedEvalId: meta.evalId});
+      for (const warning of warnings) console.warn(...warning);
+    }
+    return changes;
+  }
+
+  /**
+   * Whether the debugger runs the object method `name` that `moduleSource` writes at `start`…`end`. A method with
+   * syntax that the debugger cannot run, see unsupportedMethodSyntax, runs natively and warns. A method that
+   * only the transpiler reads, such as one with JSX, is compiled from its compiled source.
+   */
+  debugsObjectMethod (name, moduleSource, start, end) {
+    let method;
+    try { [method] = parse('({' + moduleSource.slice(start, end) + '})').body[0].expression.properties; } catch (error) { return true; }
+    const unsupported = unsupportedMethodSyntax(method.value);
+    if (unsupported) {
+      console.warn(`Could not enable Lively debugger for ${name || '<anonymous>'} in ${this.id}; running natively`,
+        new Error(`The Lively debugger cannot run ${unsupported} syntax`));
+    }
+    return !unsupported;
+  }
+
+  debugPropertyKey(value) { return Reflect.ownKeys({[value]: null})[0]; }
+
+  recordDebugAccessors(object, accessors) {
+    for (const [key, kind, func] of accessors) {
+      const descriptor = Object.getOwnPropertyDescriptor(object, key);
+      if (!descriptor || typeof descriptor[kind] !== 'function') continue;
+      Object.defineProperty(func, 'name', {value: descriptor[kind].name, configurable: true});
+      descriptor[kind] = func;
+      Object.defineProperty(object, key, descriptor);
+    }
+    return object;
+  }
+
+  /**
+   * Records the object method `func` like recordDebugClosure. The debugger runs it from its source as written (see
+   * lively-object-meta), and from its compiled source when lively.ast cannot read the written one as a method.
+   */
+  recordDebugMethod(func, cells, start, end, moduleSource, ...args) {
+    const key = Symbol.for('lively-debug-function-source'), mod = this;
+    Object.defineProperty(func, key, {configurable: true, get () {
+      let source;
+      try { parseMethod(moduleSource.slice(start, end)); } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        source = compilerReferencesResolved(func.toString(), mod);
+      }
+      Object.defineProperty(func, key, {value: source, configurable: true});
+      return source;
+    }});
+    return this.recordDebugClosure(func, cells, start, end, moduleSource, ...args);
+  }
+
+  recordDebugClosure(func, cells, start, end, moduleSource, name, lexicalThis, lexicalArguments, declaringClass, moduleBinding = false, lexicalFlags = 0) {
+    if (!func.name && name) Object.defineProperty(func, 'name', {value: name, configurable: true});
+    if (declaringClass) {
+      Object.defineProperty(func, Symbol.for('lively-debug-function-source'), {value: func.toString(), configurable: true});
+      cells.__lively_class__ = declaringClassCell(declaringClass);
+    }
+    // The module variables of `func` are those of the evaluation that creates it, also after a reload replaced this
+    // interface: the recorder of that evaluation (see evaluationRecorder) and, for the debugger, its module source.
+    const mod = this, recorder = this.evaluationRecorder();
+    Object.defineProperties(func, {
+      [Symbol.for('lively-local-closure')]: {value: !moduleBinding, configurable: true},
+      [Symbol.for('lively-debug-bindings')]: {configurable: true, get() {
+        const bindings = {};
+        for (const [name, cell] of Object.entries(cells)) defineBindingCell(bindings, name, cell, {checked: false, configurable: true});
+        Object.defineProperty(bindings, Symbol.for('lively-debug-binding-cells'), {value: cells, configurable: true});
+        Object.defineProperty(bindings, '__lvVarRecorder', {value: recorder});
+        Object.defineProperty(bindings, Symbol.for('lively-debug-module-source'), {value: moduleSource});
+        if (mod.debuggingEnabled) Object.defineProperty(bindings, Symbol.for('lively-debug-module'), {value: mod});
+        Object.defineProperty(func, Symbol.for('lively-debug-bindings'), {value: bindings, configurable: true});
+        return bindings;
+      }},
+      [Symbol.for('lively-object-meta')]: {value: {start, end, moduleSource}, configurable: true},
+      [Symbol.for('lively-module-meta')]: {configurable: true, get() {
+        const pkg = mod.package();
+        const meta = {package: pkg ? {name: pkg.name, version: pkg.version} : {}, pathInPackage: mod.pathInPackage()};
+        Object.defineProperty(func, Symbol.for('lively-module-meta'), {value: meta, configurable: true});
+        return meta;
+      }}
+    });
+    defineLexicalCaptures(func, {this: lexicalFlags & 1, arguments: lexicalFlags & 2}, lexicalThis, lexicalArguments);
+    if (this.retainRuntimeClosures && Object.keys(cells).length) Object.defineProperty(func, Symbol.for('lively-serialize-closure'), {
+      configurable: true,
+      value(pool, snapshots, path) {
+        const serialize = System.global.__serializeDebugClosure;
+        if (!serialize) throw new Error('Load lively.context before saving a retained runtime closure');
+        return serialize(this, pool, snapshots, path);
+      }
+    });
+    return this.debuggingEnabled && this.System.get('@lively-env').moduleDebugger
+      ? this.System.get('@lively-env').moduleDebugger.wrapFunction(func, this) : func;
+  }
+
+  define (varName, value, exportImmediately = true, meta) {
+    const { System, id } = this;
 
     System.debug && console.log(`[lively.modules] ${this.shortName()} defines ${varName}`);
 
-    const metaSym = Symbol.for('lively-object-meta');
-    const moduleSym = Symbol.for('lively-module-meta');
-
-    if (typeof value === 'function' && meta &&
-     (meta.kind === 'function' || meta.kind === 'class')) {
-      value[metaSym] = meta;
-    }
-
-    if (value && value[metaSym] && !value[moduleSym]) {
-      const pathInPackage = this.pathInPackage();
-      const p = this.package();
-      value[moduleSym] = {
-        package: p ? { name: p.name, version: p.version } : {},
-        pathInPackage
-      };
-    }
-
-    // storing local module state
-    recorder[varName] = value;
+    value = this.storeVariable(varName, value, meta);
 
     // exports update
     if (!meta?.exportConflict) {
@@ -742,6 +1303,95 @@ class ModuleInterface {
     return value;
   }
 
+  /**
+   * Store `value` as the variable `varName` in the evaluation recorder (see evaluationRecorder), with the source and
+   * module meta of a function or a class that `meta` defines, recorded for debugging where the module debugs it.
+   * Answers the stored value. On an interface that a reload replaced, the assignments of the code of its evaluation
+   * reach the recorder of that code.
+   */
+  storeVariable (varName, value, meta) {
+    // attaching source info to runtime objects
+    const recorder = this.evaluationRecorder();
+    const metaSym = Symbol.for('lively-object-meta');
+    const moduleSym = Symbol.for('lively-module-meta');
+
+    if (typeof value === 'function' && meta &&
+     (meta.kind === 'function' || meta.kind === 'class')) {
+      value[metaSym] = meta;
+    }
+
+    if (value && value[metaSym] && !value[moduleSym]) {
+      const pathInPackage = this.pathInPackage();
+      const p = this.package();
+      value[moduleSym] = {
+        package: p ? { name: p.name, version: p.version } : {},
+        pathInPackage
+      };
+    }
+
+    if (this.debuggingEnabled && typeof value === 'function' && meta?.kind === 'function') {
+      // Top-level functions use the same binding/source annotations as retained
+      // closures; module references remain live through the existing recorder.
+      value = this.recordDebugClosure(value, {}, meta.start, meta.end, meta.moduleSource, varName);
+    }
+    if (this.debuggingEnabled && typeof value === 'function' && meta?.kind === 'class') this.recordDebugClass(value, meta);
+
+    if (typeof value === 'function') delete value[Symbol.for('lively-local-closure')];
+    // The functions without definition meta that the module's evaluation of its own source stores first under a
+    // variable, such as the arrow functions of its variable declarations, which the module toggle records (see
+    // setDebuggingEnabled). Functions that a doit stores are left out.
+    if (typeof value === 'function' && !value[metaSym] && this.isEvaluatingOwnSource()) {
+      const evaluated = this._evaluatedFunctions ||= new WeakMap();
+      if (!evaluated.has(value)) evaluated.set(value, varName);
+    }
+
+    // storing local module state
+    recorder[varName] = value;
+    return value;
+  }
+
+  /**
+   * Assign `value` to the top-level variable `varName` from code that the module does not compile, such as the code
+   * that the debugger runs, with the effects of an assignment of the module's compiled code (see define); only the
+   * assignment of an exported variable updates its importers. `exportConflict`: the module exports another variable
+   * under the name `varName`.
+   */
+  assignVariable (varName, value, exportConflict = false) {
+    const record = this.record(), exported = !exportConflict && !!record && varName in record.exports;
+    // While the module evaluates, its export changes wait until the evaluation ends (see define).
+    if (exported && this.isEvalutionInProgress() || this.System.get('@lively-env').pendingExportChanges[this.id]) {
+      return this.define(varName, value, false, { kind: 'assignment', exportConflict });
+    }
+    value = this.storeVariable(varName, value);
+    if (exported) updateModuleExport(this, varName, value);
+    this.notifyTopLevelObservers(varName);
+    return value;
+  }
+
+  /**
+   * Schedules the exports of the module's functions under other names than their variables, such as `export default f`
+   * and `export { f as g }`, to be the functions that the variables hold for debugging (see storeVariable); the
+   * module's compiled code exports the functions as it declares them. The anonymous default export of a function
+   * declaration, an arrow function or a function expression, which no variable holds, is recorded for debugging as
+   * its export (`export default function () {}`, `export default () => {}`).
+   */
+  scheduleDebuggedExports () {
+    const record = this.record(), { moduleDebugger, pendingExportChanges } = this.System.get('@lively-env');
+    if (!record || !moduleDebugger) return;
+    const pending = pendingExportChanges[this.id] || {};
+    const intercepted = value => typeof value === 'function' && !!value[Symbol.for('lively-debug-interception')];
+    for (const { local, exported, fromModule, type, decl } of this.sourceExports()) {
+      const isPending = Object.hasOwn(pending, exported);
+      if (fromModule || !isPending && !Object.hasOwn(record.exports, exported)) continue;
+      const current = isPending ? pending[exported] : record.exports[exported];
+      let value = local ? this.recorder[local] : current;
+      if (!local && (type === 'function' || isFunctionExpression(decl)) && typeof value === 'function' && !intercepted(value)) {
+        value = this.recordDebugClosure(value, {}, decl.start, decl.end, this.evaluatedSource(), 'default', undefined, undefined, undefined, true);
+      }
+      if (value !== current && intercepted(value)) scheduleModuleExportsChange(this.System, this.id, exported, value, true);
+    }
+  }
+
   undefine (varName) { delete this.recorder[varName]; }
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -756,7 +1406,7 @@ class ModuleInterface {
     const ignored = [
       'createOrExtendES6ClassForLively',
       'lively.capturing-declaration-wrapper'];
-    const rec = this.recorder;
+    const rec = this.evaluationRecorder();
     if (ignored.includes(key)) return;
     this._observersOfTopLevelState.forEach(fn => fn(key, rec[key]));
   }
@@ -768,15 +1418,19 @@ class ModuleInterface {
   }
 
   // evaluationStart/End are also compiled into instrumented module code so are
-  // also activated during module executions
-  evaluationStart () {
+  // also activated during module executions. `doit`: the evaluation runs other source
+  // in the module, such as a workspace doit (see runEval of lively.vm).
+  evaluationStart ({ doit = false } = {}) {
     this.assertEnvironment();
     this.ensureRecord();
     this._evaluationsInProgress++;
+    if (doit) this._doitsInProgress++;
   }
 
-  evaluationEnd () {
+  evaluationEnd ({ doit = false } = {}) {
     this._evaluationsInProgress--;
+    if (doit) this._doitsInProgress--;
+    if (this.debuggingEnabled) this.scheduleDebuggedExports();
     runScheduledExportChanges(this.System, this.id);
   }
 
@@ -784,6 +1438,32 @@ class ModuleInterface {
 
   isEvalutionInProgress () {
     return this._evaluationsInProgress > 0;
+  }
+
+  /**
+   * Runs `execute`, the function of the module's registration that evaluates its compiled source, and answers its
+   * result. The evaluation runs until `execute` returns or throws; where the module awaits at its top level, it then
+   * awaits until the promise that `execute` answers settles. The evaluationEnd that the compiled source calls at its
+   * end does not run where its top-level code throws. The source that the module read to compile it (see
+   * customTranslate) becomes the module's evaluated source (see evaluatedSource).
+   */
+  evaluateOwnSource (execute) {
+    this._evaluatedSource = this._source;
+    this._ownEvaluationsRunning++;
+    let result;
+    try { result = execute(); } finally { this._ownEvaluationsRunning--; }
+    if (typeof result?.then !== 'function') return result;
+    this._ownEvaluationsAwaiting++;
+    return Promise.resolve(result).finally(() => this._ownEvaluationsAwaiting--);
+  }
+
+  /**
+   * Whether the running code is the module's evaluation of its own source (see evaluateOwnSource): an evaluation runs,
+   * or one awaits at the module's top level while no doit runs in the module (see evaluationStart), whose code could
+   * run in the meantime.
+   */
+  isEvaluatingOwnSource () {
+    return this._ownEvaluationsRunning > 0 || (this._ownEvaluationsAwaiting > 0 && this._doitsInProgress === 0);
   }
 
   env () { return this; }

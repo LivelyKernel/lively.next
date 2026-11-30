@@ -1,5 +1,5 @@
 /* global System */
-import { nodes, isValidIdentifier } from 'lively.ast';
+import { nodes, isValidIdentifier, parse, walk } from 'lively.ast';
 const { funcCall, member, literal } = nodes;
 import { evalCodeTransform, evalCodeTransformOfSystemRegisterSetters } from 'lively.vm';
 import { string, obj, properties } from 'lively.lang';
@@ -224,6 +224,63 @@ async function addNodejsWrapperSource (System, load, markedPackageName) {
   return false;
 }
 
+/** Whether `System` compiles module `id` for debugging when its source has a debugger statement. */
+function interceptsDebuggerStatements (System, id) {
+  return !!System.debuggerInterception && !/^esm:|\/node_modules\//.test(id);
+}
+
+/**
+ * The key of a module translation in the translation cache: the compile options that differ from
+ * the defaults, followed by the hash of the module source. The key of a translation with the
+ * default options is the source hash the server lists in `__JS_FILE_HASHES__`; the key of any
+ * other translation starts with an option, so that loaders that compare the number a key starts
+ * with to that hash find only translations with the default options current. Sources that mention
+ * `debugger` are marked, since `System.debuggerInterception` decides whether they are compiled for
+ * debugging.
+ */
+export function translationCacheKey (sourceHash, { mentionsDebugger, debuggingEnabled, retainRuntimeClosures, embedOriginalCode }) {
+  return [mentionsDebugger && 'debugger', debuggingEnabled && 'debugging', retainRuntimeClosures && 'closures',
+    embedOriginalCode !== undefined && 'embed-' + embedOriginalCode, String(sourceHash)]
+    .filter(Boolean).join(':');
+}
+
+/**
+ * Whether the translation `stored` (`{hash, source}` of the translation cache) compiles the source
+ * of module `id` that the server hashes as `sourceHash` with the module's current options. Before
+ * the source is read it is unknown whether a source that mentions `debugger` has a debugger
+ * statement, so the translation of such a module is current only where debugger statements are not
+ * intercepted or debugging is set explicitly. Loaders that do not mark these sources store every
+ * translation under the plain source hash: a translation without the mark whose code mentions
+ * `debugger`, as the code of a debugger statement does, counts as the translation of such a source.
+ */
+export function isCachedTranslationCurrent (System, id, stored, sourceHash) {
+  const key = stored?.hash;
+  if (sourceHash === undefined || typeof key !== 'string') return false;
+  const mod = System.get('@lively-env')?.loadedModules?.[id];
+  const marked = key.split(':').includes('debugger');
+  const mentionsDebugger = marked || /\bdebugger\b/.test(stored.source);
+  const debuggingEnabled = mod?._debuggingEnabled ??
+    (mentionsDebugger && interceptsDebuggerStatements(System, id) ? undefined : false);
+  if (debuggingEnabled === undefined) return false;
+  return key === translationCacheKey(sourceHash, {
+    mentionsDebugger: marked, debuggingEnabled, retainRuntimeClosures: mod?.retainRuntimeClosures, embedOriginalCode: mod?._embedOriginalCode
+  });
+}
+
+function containsDebuggerStatement (System, load) {
+  try {
+    let found = false;
+    walk.full(parse(load.source), node => { if (node.type === 'DebuggerStatement') found = true; });
+    return found;
+  } catch (error) {
+    // Syntax lively.ast cannot read, such as JSX, is read by the transpiler.
+    const Transpiler = System.get(System.transpiler)?.default;
+    if (typeof Transpiler?.prototype?.containsDebuggerStatement !== 'function') return false;
+    // Source that no parser reads fails to compile, which reports the syntax error.
+    try { return new Transpiler(System, load.name, {}).containsDebuggerStatement(load.source); } catch (error) { return false; }
+  }
+}
+
 export async function customTranslate (load) {
   // load like
   // {
@@ -277,13 +334,28 @@ export async function customTranslate (load) {
 
   mod.setSource(load.source);
 
+  // Instrument only modules with an actual stop, or modules explicitly enabled
+  // by the user. Strings/comments mentioning debugger do not activate it.
+  const mentionsDebugger = /\bdebugger\b/.test(load.source);
+  mod._automaticDebugging = isEsm && interceptsDebuggerStatements(System, load.name) && mentionsDebugger &&
+    !mod.isMochaTest() && containsDebuggerStatement(System, load);
+  if (mod.debuggingEnabled) await mod.ensureModuleDebugger();
+
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   // cache experiment part 1
   let useCache, indexdb, hashForCache;
   try {
     useCache = System.useModuleTranslationCache;
     indexdb = System.global.indexedDB;
-    hashForCache = meta.hashForCache = useCache && String(string.hashCode(load.source));
+    if (useCache) {
+      const sourceHash = string.hashCode(load.source);
+      // The key with the module's current options. A translator can change them while it
+      // compiles the module, such as debugging of a module it cannot compile for debugging.
+      meta.currentTranslationCacheKey = () => translationCacheKey(sourceHash, {
+        mentionsDebugger, debuggingEnabled: mod.debuggingEnabled, retainRuntimeClosures: mod.retainRuntimeClosures, embedOriginalCode: mod._embedOriginalCode
+      });
+      hashForCache = meta.currentTranslationCacheKey();
+    }
     if (useCache && indexdb && isEsm) {
       let cache = System._livelyModulesTranslationCache ||
                (System._livelyModulesTranslationCache = new BrowserModuleTranslationCache());
@@ -364,11 +436,12 @@ export async function postCustomTranslate (load) {
   let translated = load.source;
   const debug = System.debug;
   const indexdb = System.global.indexedDB;
-  const { hashForCache, compileOptions: options, sourceMap = {} } = load.metadata;
+  const { currentTranslationCacheKey, compileOptions: options, sourceMap = {} } = load.metadata;
   // Hashing is skipped per load when the cache was disabled during translate.
-  // Do not later write that boolean marker as filesystem cache content.
-  const useCache = System.useModuleTranslationCache && typeof hashForCache === 'string';
+  const useCache = System.useModuleTranslationCache && typeof currentTranslationCacheKey === 'function';
   const mod = load.metadata.module;
+  // The translation is stored under the options it was compiled with.
+  const hashForCache = useCache && currentTranslationCacheKey();
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   // cache experiment part 2

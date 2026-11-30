@@ -2,7 +2,7 @@ import { arr, Path, obj, string } from 'lively.lang';
 import { isPrimitive } from './util.js';
 import ClassHelper from './class-helper.js';
 import ExpressionSerializer from './plugins/expression-serializer.js';
-import { allPlugins } from './plugins.js';
+import { allPlugins, nativeValueClasses } from './plugins.js';
 
 /*
 
@@ -48,6 +48,29 @@ so that a copy of the original object graph is re-created.
 
 const debugSerialization = false;
 const debugDeserialization = false;
+
+const lenientKey = Symbol.for('lively-serialize-leniently');
+// An error with this key refuses the save also inside an object marked lively-serialize-leniently.
+const refusalKey = Symbol.for('lively-serialize-refusal');
+// The native classes whose instances a snapshot restores: by constructing them without arguments and restoring their
+// properties and entries, or by value (see NativeValuePlugin).
+const restorableNativeClasses = new Set(['Object', 'Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError',
+  'TypeError', 'URIError', 'Map', 'Set'].map(name => globalThis[name]).concat(nativeValueClasses));
+
+/**
+ * Why a snapshot cannot hold or restore `value`, or undefined: a BigInt, which JSON cannot hold, and an instance of a
+ * global class without module, which a snapshot restores by constructing it without arguments, other than the native
+ * classes that a snapshot restores, such as a DOM node, an event, a Promise, a URL, a WeakMap or a WeakSet.
+ */
+function unrestorableValue (value) {
+  if (typeof value === 'bigint') return 'a BigInt';
+  if (typeof value !== 'object' || Array.isArray(value) || typeof value.__serialize__ === 'function' ||
+      typeof value[Symbol.for('lively-serialize-closure')] === 'function') return;
+  const klass = value.constructor;
+  if (typeof klass !== 'function' || restorableNativeClasses.has(klass) || klass[Symbol.for('lively-module-meta')]) return;
+  const name = klass[Symbol.for('__LivelyClassName__')] || klass.name;
+  if (name && globalThis[name] === klass) return 'an instance of ' + name;
+}
 
 export class ObjectPool {
   static withDefaultPlugins (options) {
@@ -140,11 +163,51 @@ export class ObjectPool {
 
     if (Array.isArray(obj)) return obj.map(element => this.add(element));
 
-    const idPropertyName = obj.__serialization_id_property__ || this.idPropertyName;
+    const idPropertyName = obj.__serialization_id_property__ || this.idPropertyName, plain = this.savesPlainly(obj);
     return this.ref(obj) ||
-        this.internalAddRef(
-          new ObjectRef(obj[idPropertyName] || this.uuidGen(),
-            obj, undefined, this.idPropertyName));
+        this.internalAddRef(Object.assign(
+          new ObjectRef(!plain && obj[idPropertyName] || this.uuidGen(),
+            obj, undefined, this.idPropertyName), plain && { plain }));
+  }
+
+  /**
+   * Whether the pool saves `obj` plainly: under a generated snapshot id, so that its `id` is an ordinary property, and
+   * with a snapshot that keeps an own `_rev` of `obj` in the restored object (see ownRev in ObjectRef.snapshotObject).
+   * That is an object that the pool adds inside an object marked lively-serialize-leniently, such as a record or a
+   * model object that a frame of a saved debugger holds: a plain object, whose prototype is Object.prototype or null,
+   * or another object that is not a morph and has no __serialization_id_property__. A morph keeps its id as snapshot
+   * id, and an object that the pool added before keeps its snapshot, so that an object that the frame and the saved
+   * world share restores as one object. Elsewhere the id property of an object (see idPropertyName) is its snapshot
+   * id. The `_rev` of an object is the revision of its snapshot, which the restored object does not keep unless the
+   * object is saved plainly.
+   */
+  savesPlainly (obj) {
+    if (!this.lenientDepth) return false;
+    const prototype = Object.getPrototypeOf(obj);
+    return prototype === Object.prototype || prototype === null || (!obj.isMorph && !obj.__serialization_id_property__);
+  }
+
+  /**
+   * Remove the objects that the pool added after its first `count` objects, and their snapshots from
+   * `serializedObjMap`, as for a snapshot that failed: the snapshots that refer to them are removed with them, and a
+   * snapshot written before keeps every object that it refers to.
+   */
+  forgetObjectsAfter (count, serializedObjMap) {
+    let index = 0;
+    for (const [obj, ref] of this._obj_ref_map) {
+      if (index++ < count) continue;
+      this._obj_ref_map.delete(obj);
+      delete this._id_ref_map[ref.id];
+      delete serializedObjMap[ref.id];
+    }
+  }
+
+  /** Warn, once for each reason in a save, that the value at `path` is not saved. */
+  warnNotSaved (path, reason) {
+    const warned = this.notSavedReasons || (this.notSavedReasons = new Set());
+    if (warned.has(reason)) return;
+    warned.add(reason);
+    console.warn(`[lively.serializer2] ${path.join('.')} is not saved (${reason}) and restores as undefined`);
   }
 
   snapshot (id) {
@@ -363,11 +426,6 @@ export class ObjectRef {
 
     debugSerialization && console.log(`[serialize] ${path.join('.')}`);
 
-    if (path.length > 100) {
-      throw new Error(
-      `Stopping serializer, encountered a possibly infinit loop: ${path.join('.')}`);
-    }
-
     let { id, realObj, snapshots } = this;
     let rev; let ref;
 
@@ -386,6 +444,13 @@ export class ObjectRef {
       return ref;
     }
 
+    // A path this long to an object without snapshot refuses the save, also inside an object marked
+    // lively-serialize-leniently.
+    if (path.length > 100) {
+      throw Object.assign(new Error(
+        `Stopping serializer, encountered a possibly infinit loop: ${path.join('.')}`), { [refusalKey]: true });
+    }
+
     let idType = typeof id;
     if (idType === 'number') { id = String(id); idType = 'string'; }
     if (idType !== 'string') {
@@ -394,33 +459,48 @@ export class ObjectRef {
                     `(serialization path: ${path.join('.')})`);
     }
 
-    const serialized = pool.plugin_serializeObject(realObj, false, serializedObjMap, path);
-    if (serialized) {
-      snapshots[rev] = serializedObjMap[id] = serialized;
+    // An object marked lively-serialize-leniently, such as a frame of a saved debugger, saves the functions and class
+    // prototypes that their modules hold as module references, and the values that a snapshot cannot hold or restore,
+    // and those whose snapshot fails, as undefined (see snapshotProperty).
+    const lenient = realObj[lenientKey] === true;
+    if (lenient) pool.lenientDepth = (pool.lenientDepth || 0) + 1;
+    try {
+      const serialized = pool.plugin_serializeObject(realObj, false, serializedObjMap, path);
+      if (serialized) {
+        snapshots[rev] = serializedObjMap[id] = serialized;
+        return ref;
+      }
+
+      // serialize properties
+      let keys = Object.getOwnPropertyNames(realObj);
+      const props = {};
+      const snapshot = snapshots[rev] = serializedObjMap[id] = { rev, props };
+      // The _rev of an object that the pool saves plainly is a property that the restored object keeps.
+      if (this.plain && Object.prototype.hasOwnProperty.call(realObj, '_rev')) snapshot.ownRev = true;
+      const pluginKeys = pool.plugin_propertiesToSerialize(this, snapshot, keys);
+      if (pluginKeys) keys = pluginKeys;
+
+      // do the generic serialization, i.e. enumerate all properties and
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        let value;
+        try { value = realObj[key]; } catch (error) {
+          if (!pool.lenientDepth) throw error;
+          pool.warnNotSaved(path.concat([key]), 'reading it throws ' + error);
+          continue;
+        }
+        props[key] = {
+          value: this.snapshotProperty(
+            id, value, path.concat([key]),
+            serializedObjMap, pool)
+        };
+      }
+
+      // add more / custom stuff to snapshot or modify it somehow
+      pool.plugin_additionallySerialize(this, snapshot, serializedObjMap, path);
+
       return ref;
-    }
-
-    // serialize properties
-    let keys = Object.getOwnPropertyNames(realObj);
-    const props = {};
-    const snapshot = snapshots[rev] = serializedObjMap[id] = { rev, props };
-    const pluginKeys = pool.plugin_propertiesToSerialize(this, snapshot, keys);
-    if (pluginKeys) keys = pluginKeys;
-
-    // do the generic serialization, i.e. enumerate all properties and
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      props[key] = {
-        value: this.snapshotProperty(
-          id, realObj[key], path.concat([key]),
-          serializedObjMap, pool)
-      };
-    }
-
-    // add more / custom stuff to snapshot or modify it somehow
-    pool.plugin_additionallySerialize(this, snapshot, serializedObjMap, path);
-
-    return ref;
+    } finally { if (lenient) pool.lenientDepth--; }
   }
 
   snapshotProperty (sourceObjId, value, path, serializedObjMap, pool) {
@@ -428,6 +508,28 @@ export class ObjectRef {
 
     if (isPrimitive(value)) return value; // stored as is
 
+    if (!pool.lenientDepth) return this.snapshotValue(sourceObjId, value, path, serializedObjMap, pool);
+    // A function or class prototype that its module holds is saved as a reference to its module binding.
+    const { expressionSerializer } = pool, objectCount = pool._obj_ref_map.size;
+    let reason;
+    try {
+      const reference = typeof value === 'object' && expressionSerializer.prototypeReference(value);
+      if (reference) return reference;
+      reason = unrestorableValue(value);
+      if (!reason) {
+        const serialized = this.snapshotValue(sourceObjId, value, path, serializedObjMap, pool);
+        return serialized === undefined && typeof value === 'function' ? expressionSerializer.moduleReference(value) : serialized;
+      }
+    } catch (error) {
+      if (error?.[refusalKey]) throw error;
+      pool.forgetObjectsAfter(objectCount, serializedObjMap);
+      reason = 'its snapshot throws ' + error;
+    }
+    pool.warnNotSaved(path, reason);
+    return undefined;
+  }
+
+  snapshotValue (sourceObjId, value, path, serializedObjMap, pool) {
     const serialized = pool.plugin_serializeObject(value, true, serializedObjMap, path);
 
     if (serialized) return serialized;
@@ -469,7 +571,7 @@ export class ObjectRef {
     newObj = pool.plugin_deserializeObject(this, snapshot, path);
 
     if (!newObj) newObj = {};
-    if (typeof newObj._rev === 'undefined' && typeof newObj === 'object') { newObj._rev = rev || 0; }
+    if (typeof newObj._rev === 'undefined' && typeof newObj === 'object' && !snapshot.ownRev) { newObj._rev = rev || 0; }
 
     this.realObj = newObj;
 

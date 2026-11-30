@@ -7,6 +7,7 @@ import { arr, Path } from 'lively.lang';
 import { query } from 'lively.ast';
 import { topLevelFuncDecls } from 'lively.ast/lib/visitors.js';
 import { classToFunctionTransformBabel } from 'lively.classes';
+import { bindsClassNameInBody, classDebugBindings } from 'lively.classes/class-to-function-transform.js';
 import { getGlobal } from 'lively.vm/lib/util.js';
 import { declarationWrapperCall, annotationSym, assignExpr, varDeclOrAssignment, transformPattern, generateUniqueName, varDeclAndImportCall, importCallStmt, shouldDeclBeCaptured, importCall, exportCallStmt, exportFromImport, additionalIgnoredDecls, additionalIgnoredRefs } from './helpers.js';
 
@@ -396,6 +397,15 @@ function ensureGlobalBinding (ref, options) {
 function replaceVarDeclsAndRefs (path, options) {
   const globalInitStmt = '_global = typeof globalThis !== "undefined" ? globalThis : typeof self !== "undefined" ? self : global';
   const refsToReplace = new Set(options.scope.refs.filter(ref => !options?.excludeRefs.includes(ref.name) && path.scope.bindings[ref.name]?.kind !== 'module'));
+  if (options.classToFunction?.transform) {
+    // The class transform binds the name of a class declaration inside the class, as a native class does.
+    for (const stmt of path.get('body')) {
+      const decl = stmt.isExportDeclaration() ? stmt.get('declaration') : stmt;
+      const name = decl.node?.type === 'ClassDeclaration' && decl.node.id?.name;
+      if (!name || !bindsClassNameInBody(name)) continue;
+      decl.get('body').traverse({ Identifier (ref) { if (ref.node.name === name) refsToReplace.delete(ref.node); } });
+    }
+  }
   const varDeclsToReplace = getVarDecls(path.scope);
   const declaredNames = Object.keys(path.scope.bindings);
   const currentModuleAccessor = options.classToFunction?.currentModuleAccessor;
@@ -820,6 +830,27 @@ export function rewriteToCaptureTopLevelVariables (path, options) {
   return options;
 }
 
+/** `component.for(() => component(...args), {...meta}, ...rest)`, which defines a component descriptor. */
+function componentDescriptorFor (args, meta, rest = []) {
+  return t.CallExpression(t.MemberExpression(t.Identifier('component'), t.Identifier('for')), [
+    t.ArrowFunctionExpression([], t.CallExpression(t.Identifier('component'), args)),
+    t.ObjectExpression(Object.entries(meta).map(([key, value]) => t.ObjectProperty(t.Identifier(key), value))),
+    ...rest
+  ]);
+}
+
+/** The module meta of the component descriptor of variable `name`, defined by the source from `start` to `end`. */
+function componentMeta (moduleId, name, start, end) {
+  return {
+    module: t.StringLiteral(moduleId),
+    export: t.StringLiteral(name),
+    range: t.ObjectExpression([
+      t.ObjectProperty(t.Identifier('start'), t.NumericLiteral(start)),
+      t.ObjectProperty(t.Identifier('end'), t.NumericLiteral(end))
+    ])
+  };
+}
+
 export function ensureComponentDescriptors (path, moduleId, options) {
   // check first for top level decls
   const varDecls = getVarDecls(path.scope);
@@ -829,10 +860,7 @@ export function ensureComponentDescriptors (path, moduleId, options) {
     ExpressionStatement (sub) {
       if (sub.node.expression?.callee?.name === 'component') {
         sub.stop();
-        path.replaceWith(t.CallExpression(t.MemberExpression(t.Identifier('component'), t.Identifier('for')), [
-          t.ArrowFunctionExpression([], t.CallExpression(t.Identifier('component'), sub.node.expression.arguments)),
-          t.ObjectExpression([t.ObjectProperty(t.Identifier('module'), t.StringLiteral(moduleId))])
-        ]));
+        path.replaceWith(componentDescriptorFor(sub.node.expression.arguments, { module: t.StringLiteral(moduleId) }));
         earlyReturn = true;
       }
     }
@@ -848,20 +876,34 @@ export function ensureComponentDescriptors (path, moduleId, options) {
       if (node.init?.callee?.name !== 'component') return path.skip();
       const spec = node.init.arguments;
       path.replaceWith(
-        t.VariableDeclarator(t.Identifier(componentRef), t.CallExpression(t.MemberExpression(t.Identifier('component'), t.Identifier('for')), [
-          t.ArrowFunctionExpression([], t.CallExpression(t.Identifier('component'), spec)),
-          t.ObjectExpression([
-            t.ObjectProperty(t.Identifier('module'), t.StringLiteral(moduleId)),
-            t.ObjectProperty(t.Identifier('export'), t.StringLiteral(componentRef)),
-            t.ObjectProperty(t.Identifier('range'), t.ObjectExpression([
-              t.ObjectProperty(t.Identifier('start'), t.NumericLiteral(node.start)),
-              t.ObjectProperty(t.Identifier('end'), t.NumericLiteral(node.end))
-            ]))
-          ]),
+        t.VariableDeclarator(t.Identifier(componentRef), componentDescriptorFor(spec, componentMeta(moduleId, componentRef, node.start, node.end), [
           t.Identifier('System'),
           ...isCaptured ? [t.Identifier(options.varRecorderName), t.StringLiteral(componentRef)] : []
         ]))
       );
+    }
+  });
+}
+
+/**
+ * Wraps the component definitions outside of functions in component descriptors, as the SWC compile wraps them in
+ * every module: a `component(…)` statement, and a variable initialized with `component(…)`, whose descriptor receives
+ * the module recorder and the variable's name, with which the IDE updates the descriptor that the variable holds when
+ * the module defines it again.
+ */
+function wrapTopLevelComponentDefinitions (program, moduleId, options) {
+  const isComponentCall = node => t.isCallExpression(node) && t.isIdentifier(node.callee, { name: 'component' });
+  program.traverse({
+    Function (path) { path.skip(); },
+    ExpressionStatement (path) {
+      const { expression } = path.node;
+      if (isComponentCall(expression)) path.get('expression').replaceWith(componentDescriptorFor(expression.arguments, { module: t.StringLiteral(moduleId) }));
+    },
+    VariableDeclarator (path) {
+      const { id, init } = path.node;
+      if (!t.isIdentifier(id) || !isComponentCall(init)) return;
+      path.get('init').replaceWith(componentDescriptorFor(init.arguments, componentMeta(moduleId, id.name, init.start, init.end),
+        [t.Identifier('System'), t.Identifier(options.varRecorderName), t.StringLiteral(id.name)]));
     }
   });
 }
@@ -960,6 +1002,208 @@ export function getScopeFromPath (path) {
   };
 }
 
+/**
+ * Records the function literals of a module for the debugger and for saving them, each with cells of the variables
+ * around it that it reads or assigns; module variables are in the recorder. A cell is created at the start of the
+ * block of its variable's scope, so that each activation of the scope has one cell, which all its closures share;
+ * the body of a loop or an arrow function becomes a block if it is none. A function that uses a variable without
+ * such a block around the function stays unrecorded and runs natively: a `let`, `const`, `class` or function
+ * declaration of a switch case, the name of a class expression, or a variable of a loop head or a parameter list
+ * that this head or list uses. For the debugger, each class carries the cells of the variables around it that its
+ * methods use, or null for such a variable, as `classDebugBindings` of the class transform.
+ */
+function captureRuntimeClosures(program, options) {
+  if (!options.currentModuleAccessor || !options.sourceAccessorName) return;
+  // The recorder already owns its Module. Resolving it from inside a resolver
+  // hook would recursively invoke that same hook while creating a closure.
+  const recorderName = options.varRecorderName || options.topLevelVarRecorderName;
+  const module = recorderName
+    ? t.MemberExpression(t.Identifier(recorderName), t.Identifier('__currentLivelyModule'))
+    : options.currentModuleAccessor;
+  const within = (scope, outer) => { for (; scope; scope = scope.parent) if (scope === outer) return true; return false; };
+  // The scope owner whose block receives the cell of `binding` for function `path`, or undefined.
+  const cellOwner = (binding, path) => {
+    const owner = binding.scope.path;
+    if (owner.isBlockStatement() || owner.isStaticBlock()) return owner;
+    if (!owner.isFunction() && !owner.isFor() && !owner.isCatchClause()) return undefined;
+    const body = owner.node.body;
+    return path.findParent(parent => parent.node === body) || path.node === body ? owner : undefined;
+  };
+  // The variables around function `path` that it reads or assigns, mapped to the scope owners of their cells;
+  // undefined when one has no block for its cell.
+  const capturedBindings = path => {
+    const found = new Map();
+    let complete = true;
+    path.traverse({
+      enter (part) { if (part.parentPath === path && (part.key === 'key' || part.listKey === 'decorators')) part.skip(); },
+      'ReferencedIdentifier|BindingIdentifier' (ref) {
+        const binding = ref.scope.getBinding(ref.node.name);
+        // A function declaration's name is bound in the source of the function.
+        if (!binding || found.has(binding) || binding.scope === program.scope ||
+            binding.path.node === path.node || within(binding.scope, path.scope)) return;
+        const owner = cellOwner(binding, path);
+        if (owner) { found.set(binding, owner); return; }
+        complete = false;
+        ref.stop();
+      }
+    });
+    return complete ? found : undefined;
+  };
+  const functions = [];
+  if (options.module?.debuggingEnabled) program.traverse({ ObjectExpression: {exit(path) {
+    const accessors = [];
+    for (const property of path.get('properties')) {
+      if (!property.isObjectMethod()) continue;
+      let usesSuper = false;
+      property.traverse({Super() { usesSuper = true; }});
+      if (usesSuper || !capturedBindings(property)) continue;
+      const method = property.node, name = method.computed ? '' : method.key.name || method.key.value;
+      if (!options.module.debugsObjectMethod(name, program.hub.getCode(), method.start, method.end)) continue;
+      const func = t.FunctionExpression(null, method.params, method.body, method.generator, method.async);
+      func.start = method.start; func.end = method.end;
+      func.extra = {...method.extra, livelyDebugMethod: true, livelyDebugName: name};
+      if (method.kind === 'method') property.replaceWith(t.ObjectProperty(method.key, func, method.computed));
+      else {
+        let key = method.computed ? null : t.StringLiteral(String(method.key.name || method.key.value));
+        if (!key) {
+          key = path.scope.generateUidIdentifier('debugKey');
+          path.scope.push({id: t.cloneNode(key)});
+          method.key = t.AssignmentExpression('=', t.cloneNode(key), t.CallExpression(t.MemberExpression(t.cloneNode(module, true), t.Identifier('debugPropertyKey')), [method.key]));
+        }
+        accessors.push(t.ArrayExpression([t.cloneNode(key), t.StringLiteral(method.kind), func]));
+        // Keep key/value evaluation in its original context (including await/yield).
+        property.get('body').replaceWith(t.BlockStatement([]));
+      }
+    }
+    if (accessors.length) {
+      path.replaceWith(t.CallExpression(t.MemberExpression(t.cloneNode(module, true), t.Identifier('recordDebugAccessors')), [path.node, t.ArrayExpression(accessors)]));
+      path.skip();
+    }
+  }}});
+  const classes = [];
+  program.traverse({
+    Function (path) { if (!path.isMethod()) functions.push(path); },
+    Class (path) { if (options.module?.debuggingEnabled) classes.push(path); }
+  });
+  // The variables around each class that its methods read or assign; the debugger binds the name of the class
+  // itself. Undefined when one has no block for its cell.
+  const recordedClasses = classes.map(path => {
+    const bindings = new Map();
+    for (const member of path.get('body.body')) {
+      if (!member.isClassMethod() && !member.isClassPrivateMethod()) continue;
+      const found = capturedBindings(member);
+      if (!found) return {path};
+      for (const [binding, owner] of found) if (binding.path.node !== path.node) bindings.set(binding, owner);
+    }
+    return {path, bindings};
+  });
+  // Every function is read before the first one changes: replacing a function moves its scope's path to the call.
+  const recorded = [];
+  for (const path of functions) {
+    const fn = path.node;
+    const parent = path.parentPath;
+    if (path.isFunctionDeclaration() && (!fn.id || !parent.isBlockStatement())) continue;
+    if (!Number.isFinite(fn.start) || !Number.isFinite(fn.end)) continue;
+    let usesClassSuper = false;
+    if (path.isArrowFunctionExpression()) {
+      let usesSuper = false;
+      path.traverse({
+        Function(inner) { if (!inner.isArrowFunctionExpression()) inner.skip(); },
+        Class(inner) { inner.skip(); },
+        Super() { usesSuper = true; }
+      });
+      if (usesSuper) {
+        const home = path.findParent(parent => parent.isFunction() && !parent.isArrowFunctionExpression() || parent.isClassProperty() || parent.isClassPrivateProperty());
+        usesClassSuper = home?.isClassMethod() || home?.isClassProperty() || home?.isClassPrivateProperty();
+        // Native object-super arrows need their home object, which capture does not retain.
+        if (!usesClassSuper) continue;
+      }
+    }
+    const bindings = capturedBindings(path);
+    if (!bindings) continue;
+    let lexicalFlags = 0;
+    if (path.isArrowFunctionExpression()) {
+      path.traverse({
+        Function(inner) { if (!inner.isArrowFunctionExpression()) inner.skip(); },
+        ThisExpression(ref) {
+          const field = ref.findParent(parent => parent.isClassProperty() || parent.isClassPrivateProperty());
+          if (!field || field.node.start < fn.start) lexicalFlags |= 1;
+        },
+        Super() { lexicalFlags |= 1; },
+        ReferencedIdentifier(ref) {
+          if (ref.node.name !== 'arguments') return;
+          const binding = ref.scope.getBinding('arguments');
+          if (!binding || binding.identifier.start < fn.start || binding.identifier.end > fn.end) lexicalFlags |= 2;
+        }
+      });
+    }
+    recorded.push({
+      path, parent, bindings, usesClassSuper, lexicalFlags,
+      name: fn.extra?.livelyDebugName || fn.id?.name || (parent.isVariableDeclarator() ? parent.node.id.name : parent.isObjectProperty() && !parent.node.computed ? parent.node.key.name || parent.node.key.value : ''),
+      moduleBinding: parent.isExportDefaultDeclaration() || parent.isVariableDeclarator() && parent.scope === program.scope
+    });
+  }
+  // The blocks that receive the cells; a loop or an arrow function without a block body gets one.
+  const blocks = new Map();
+  for (const {bindings = new Map()} of [...recorded, ...recordedClasses]) for (const [binding, owner] of bindings) {
+    if (!blocks.has(owner.node)) {
+      const block = owner.isBlockStatement() || owner.isStaticBlock();
+      if (!block) owner.ensureBlock();
+      blocks.set(owner.node, block ? owner : owner.get('body'));
+    }
+    bindings.set(binding, blocks.get(owner.node));
+  }
+  const cells = new Map(), insertions = new Map();
+  const insert = (block, statement) => {
+    const statements = insertions.get(block.node) || {block, statements: []};
+    statements.statements.push(statement); insertions.set(block.node, statements);
+  };
+  // The object of the cells of `bindings`, each created once in the block of its variable.
+  const captures = bindings => t.ObjectExpression([...bindings].map(([binding, block]) => {
+    let cell = cells.get(binding);
+    if (!cell) {
+      const name = binding.identifier.name, kind = binding.kind === 'const' ? 'const' : binding.kind === 'var' ? 'var' : 'let';
+      const identifier = program.scope.generateUidIdentifier('debugCell');
+      const parameter = program.scope.generateUidIdentifier('bindingValue');
+      const source = 'const ' + identifier.name + ' = {kind: ' + JSON.stringify(kind) + ', get initialized() { try { void ' + name + '; return true; } catch (error) { if (error.name === "ReferenceError") return false; throw error; } }, get value() { return ' + name + '; }, set value(' + parameter.name + ') { ' + name + ' = ' + parameter.name + '; }, get __only_serialize__() { return this.initialized ? ["kind", "initialized", "value"] : ["kind", "initialized"]; }};';
+      cell = identifier; cells.set(binding, cell);
+      insert(block, babel.parse(source).program.body[0]);
+    }
+    return t.ObjectProperty(t.StringLiteral(binding.identifier.name), t.cloneNode(cell));
+  }));
+  // The class transform passes them to the class system, which records the methods where the class is defined. They
+  // name the module of the evaluation that defines the class, which records them (see recordDebugClass).
+  for (const {path, bindings} of recordedClasses) {
+    const cells = bindings ? captures(bindings) : t.NullLiteral();
+    if (bindings) cells.properties.push(t.ObjectProperty(t.CallExpression(t.MemberExpression(t.Identifier('Symbol'), t.Identifier('for')), [t.StringLiteral('lively-debug-module')]), t.cloneNode(module, true), true));
+    path.node[classDebugBindings] = cells;
+  }
+  for (const {path, parent, bindings, usesClassSuper, lexicalFlags, name, moduleBinding} of recorded) {
+    const fn = path.node;
+    const call = t.CallExpression(t.MemberExpression(t.cloneNode(module, true), t.Identifier(fn.extra?.livelyDebugMethod ? 'recordDebugMethod' : 'recordDebugClosure')), [
+      path.isFunctionDeclaration() ? t.cloneNode(fn.id) : fn,
+      captures(bindings),
+      t.NumericLiteral(fn.start), t.NumericLiteral(fn.end), t.Identifier(options.sourceAccessorName), t.StringLiteral(String(name ?? ''))
+    ]);
+    if (path.isArrowFunctionExpression()) {
+      call.arguments.push(lexicalFlags & 1 ? t.ThisExpression() : t.Identifier('undefined'));
+      // Resolve arguments at creation only when the arrow actually uses them.
+      call.arguments.push(lexicalFlags & 2 ? t.ConditionalExpression(t.BinaryExpression('===', t.UnaryExpression('typeof', t.Identifier('arguments')), t.StringLiteral('undefined')), t.Identifier('undefined'), t.Identifier('arguments')) : t.Identifier('undefined'));
+      if (usesClassSuper && options.topLevelVarRecorder && options.transformES6Classes !== false)
+        call.arguments.push(t.Identifier('__lively_class__'));
+    }
+    while (call.arguments.length < 9) call.arguments.push(t.Identifier('undefined'));
+    call.arguments.push(t.BooleanLiteral(moduleBinding));
+    call.arguments.push(t.NumericLiteral(lexicalFlags));
+    if (path.isFunctionDeclaration()) {
+      insert(parent, t.ExpressionStatement(t.AssignmentExpression('=', t.cloneNode(fn.id), call)));
+    } else path.replaceWith(call);
+  }
+  // Babel keeps directive prologues separately from the body.
+  for (const {block, statements} of insertions.values()) block.unshiftContainer('body', statements);
+  program.scope.crawl();
+}
+
 function evalCodeTransform (path, state, options) {
   // A: Rewrite the component definitions to create component descriptors.
   let { moduleName } = options;
@@ -974,7 +1218,11 @@ function evalCodeTransform (path, state, options) {
 
   processInlineCodeTransformOptions(path, options);
 
-  if ((moduleName && moduleName.endsWith('cp.js') || options.wrapInStartEndCall) && state.file.code) {
+  // A compile that stands in for SWC's (`topLevelComponentDescriptors`) wraps the component definitions of every
+  // module as SWC does; otherwise those of component modules and of evaluations are wrapped.
+  if (options.topLevelComponentDescriptors) {
+    wrapTopLevelComponentDefinitions(path, moduleName, options);
+  } else if ((moduleName && moduleName.endsWith('cp.js') || options.wrapInStartEndCall) && state.file.code) {
     ensureComponentDescriptors(path, moduleName, options);
   }
 
@@ -1000,6 +1248,8 @@ function evalCodeTransform (path, state, options) {
         }
       }));
   }
+
+  if (options.module?.retainRuntimeClosures || options.module?.debuggingEnabled) captureRuntimeClosures(path, options);
 
   // 3. capture top level vars into topLevelVarRecorder "environment"
 
@@ -1175,6 +1425,13 @@ export function livelyPreTranspile (api, options) {
           options.footer += `\nSystemJS.get("@lively-env").evaluationEnd("${module.id}");`;
           // also check for the mocha test!
           if (!isMochaTest(path.scope)) options.dontTransform?.push(...Object.keys(path.scope.globals));
+          // A module compiled for debugging records its variables also where they are named like globals: the
+          // debugger reads them from the recorder. Compiled code reaches the module system through the recorder's
+          // System, and the code that the debugger rewrites reads undefined.
+          if (module.debuggingEnabled && options.dontTransform) {
+            const kept = [varRecorderName, sourceAccessorName, '_moduleExport', '_moduleImport', 'System', 'undefined'];
+            options.dontTransform = options.dontTransform.filter(name => kept.includes(name) || !Object.hasOwn(path.scope.bindings, name));
+          }
         }
 
         evalCodeTransform(path, state, options);
@@ -1462,12 +1719,33 @@ export function livelyModuleLoadTranspile (api, options) {
   };
 }
 
+/** Parses module `source` with the syntax plugins of `System.babelOptions`, such as JSX. */
+export function parseModule (System, source) {
+  return babel.parse(source, { ...System.babelOptions, sourceType: 'module' });
+}
+
+/**
+ * Whether module `source` contains a debugger statement. The source is parsed with the
+ * syntax plugins of `System.babelOptions`, such as JSX.
+ */
+export function containsDebuggerStatement (System, source) {
+  let found = false;
+  babel.traverse(parseModule(System, source), {
+    DebuggerStatement (path) { found = true; path.stop(); }
+  });
+  return found;
+}
+
 class BabelTranspiler {
   constructor (System, moduleId, env) {
     this.System = System;
     this.moduleId = moduleId;
     this.env = env;
   }
+
+  containsDebuggerStatement (source) { return containsDebuggerStatement(this.System, source); }
+
+  parse (source) { return parseModule(this.System, source); }
 
   transpileDoit (source) {
     // wrap in async function so we can use await top-level

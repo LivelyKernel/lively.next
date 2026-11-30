@@ -136,6 +136,12 @@ describe('query', function () {
       expect(expected2).deep.equals(nodes2.map(n => n.type));
     });
 
+    it('nodesAtIndex in an anonymous default class', function () {
+      let code = 'export default class {\n  run (x) { return x; }\n}';
+      expect(query.nodesAtIndex(parse(code), code.indexOf('return')).map(n => n.type)).deep.equals(['Program',
+        'ExportDefaultDeclaration', 'ClassDeclaration', 'ClassBody', 'MethodDefinition', 'FunctionExpression', 'BlockStatement', 'ReturnStatement']);
+    });
+
     describe('find scopes', function () {
       it('findScopeAtIndex', function () {
         let src = fun.extractBody(function () {

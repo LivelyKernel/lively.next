@@ -190,12 +190,13 @@ function livelySystemEnv (System) {
     // TODO this is just a test, won't work in all cases...
     get itself () { return System.get(System.decanonicalize('lively.modules/index.js')); },
 
-    evaluationStart (moduleId) {
-      classHolder.module(System, moduleId).evaluationStart();
+    // `options`: see ModuleInterface>>evaluationStart
+    evaluationStart (moduleId, options) {
+      classHolder.module(System, moduleId).evaluationStart(options);
     },
 
-    evaluationEnd (moduleId) {
-      classHolder.module(System, moduleId).evaluationEnd();
+    evaluationEnd (moduleId, options) {
+      classHolder.module(System, moduleId).evaluationEnd(options);
     },
 
     dumpConfig () {
@@ -216,12 +217,15 @@ function livelySystemEnv (System) {
     // this is where the canonical state of the module system is held...
     packages: System['__lively.modules__packages'] || (System['__lively.modules__packages'] = {}),
     loadedModules: System['__lively.modules__loadedModules'] || (System['__lively.modules__loadedModules'] = {}),
+    // The last setting of ModuleInterface>>setDebuggingEnabled per module id, see ModuleInterface>>explicitDebugging.
+    debuggingSettings: System['__lively.modules__debuggingSettings'] || (System['__lively.modules__debuggingSettings'] = {}),
     pendingExportChanges: System['__lively.modules__pendingExportChanges'] || (System['__lively.modules__pendingExportChanges'] = {}),
     notifications: System['__lively.modules__notifications'] || (System['__lively.modules__notifications'] = []),
     notificationSubscribers: System['__lively.modules__notificationSubscribers'] || (System['__lively.modules__notificationSubscribers'] = {}),
     options: System['__lively.modules__options'] || (System['__lively.modules__options'] = obj.deepCopy(defaultOptions)),
     onLoadCallbacks: System['__lively.modules__onLoadCallbacks'] || (System['__lively.modules__onLoadCallbacks'] = []),
     modulePackageMapCache: System['__lively.modules__modulePackageMapCache'],
+    ...(System['__lively.modules__moduleDebugger'] ? { moduleDebugger: System['__lively.modules__moduleDebugger'] } : {}),
     nodeRequirePackages: System['__lively.modules__nodeRequirePackages'] || (System['__lively.modules__nodeRequirePackages'] = new Set())
   };
 }
@@ -784,7 +788,14 @@ function register_ownExports (proceed, ...args) {
     const exports = System.REGISTER_INTERNAL.records[context?.id]?.linkRecord?.moduleObj;
     // SystemJS otherwise skips exports equal to inherited Object.prototype values.
     if (exports) Object.setPrototypeOf(exports, null);
-    return declare.call(this, exporter, context);
+    const declared = declare.call(this, exporter, context);
+    // A loaded module tracks the evaluations of its source, also those whose top-level code throws (see
+    // ModuleInterface>>evaluateOwnSource).
+    const mod = System.get('@lively-env')?.loadedModules[context?.id], execute = declared?.execute;
+    if (mod && typeof execute === 'function') {
+      declared.execute = function () { return mod.evaluateOwnSource(() => execute.apply(this, arguments)); };
+    }
+    return declared;
   });
 }
 

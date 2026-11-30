@@ -78,6 +78,21 @@ describe('morph serialization', function () {
     }
   });
 
+  it('saves a text morph without the anchors of its empty selection, also inside an object marked lively-serialize-leniently', () => {
+    // A frame of a saved debugger is such an object; the pool saves the anchors of a text morph that it reaches there first
+    // under ids of their own.
+    const lenient = Symbol.for('lively-serialize-leniently');
+    const selectionAnchorIds = text => text.anchors.filter(anchor => anchor.id.includes('selection-')).map(anchor => anchor.id).sort();
+    for (const wrap of [text => text, text => ({ [lenient]: true, text })]) {
+      const text = morph({ type: 'text', textString: 'hello' }), root = wrap(text);
+      expect([text.selection.isEmpty(), selectionAnchorIds(text).length]).deep.equals([true, 2]);
+      const loaded = deserializeMorph(serializeMorph(root)), restored = root === text ? loaded : loaded.text;
+      const selections = restored.selection.selections || [restored.selection];
+      expect(selectionAnchorIds(restored), root === text ? 'text' : 'lenient object')
+        .deep.equals(selections.flatMap(({ startAnchor, endAnchor }) => [startAnchor.id, endAnchor.id]).sort());
+    }
+  });
+
   it('uses onLoad function', () => {
     let m = new OnLoadTestMorph();
     expect(m.onLoadCalled).equals(true, 'onLoad not called on construction');

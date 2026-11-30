@@ -2,7 +2,7 @@
 import { expect, chai } from 'mocha-es6';
 
 import { obj, arr } from 'lively.lang';
-import { ObjectPool, deserializeWithMigrations, requiredModulesOfSnapshot, ObjectRef, serialize } from '../index.js';
+import { ObjectPool, deserializeWithMigrations, requiredModulesOfSnapshot, ObjectRef, serialize, deserialize } from '../index.js';
 import { Plugin, plugins } from '../plugins.js';
 import { removeUnreachableObjects } from '../snapshot-navigation.js';
 
@@ -26,6 +26,17 @@ function itSerializesInto (subject, expected) {
 
 let objPool;
 
+/** An object that the serializer saves under its _id (see __serialization_id_property__), as it saves a morph. */
+export class IdentifiedItem {
+  constructor (id, name) { this._id = id; this.name = name; }
+  get __serialization_id_property__ () { return '_id'; }
+}
+
+/** A class instance with an id property of its own, as a model object keyed by the id of a morph. */
+export class IdentifiedRecord {
+  constructor (id, label) { this.id = id; this.label = label; }
+}
+
 describe('object registration', () => {
   beforeEach(() => objPool = new ObjectPool());
 
@@ -48,6 +59,15 @@ describe('object registration', () => {
 
 describe('snapshots', () => {
   beforeEach(() => objPool = new ObjectPool());
+
+  it('keeps absolute class-module references when no package name is recorded, and serializes dictionaries', () => {
+    const modules = ['http://127.0.0.1:9011/project/foo.js', 'local://project/foo.js', 'file:///tmp/project/foo.js'];
+    const entry = module => ({'lively.serializer-class-info': {className: 'Example', module}, props: {}});
+    const snapshot = {...modules.map(pathInPackage => entry({package: {}, pathInPackage})),
+      named: entry({package: {name: 'lively.context'}, pathInPackage: './lib/interpreter.js'})};
+    expect(requiredModulesOfSnapshot(snapshot)).deep.equals([...modules, 'lively.context/lib/interpreter.js']);
+    expect(serializationRoundtrip(Object.assign(Object.create(null), {value: 23})).value).equals(23);
+  });
 
   it('snapshots', () => {
     let o = { foo: 23, ref: { bar: 24 } };
@@ -166,6 +186,24 @@ describe('marshalling', () => {
       expect(entries[0]).equals('a');
       expect(entries[1]).equals(objCopy);
       expect(entries[2]).equals(objCopy.obj2);
+    });
+
+    it('Date, RegExp, primitive wrappers, ArrayBuffer, DataView and typed arrays by value, each instance once', () => {
+      const date = new Date(86400000), regExp = /ab+c/gi, bytes = new Uint8Array([7, 8, 9, 10]);
+      regExp.lastIndex = 2;
+      const subject = {
+        date, again: date, regExp, number: new Number(-0), string: new String('s'), boolean: new Boolean(false),
+        buffer: new Uint8Array([1, 2, 3]).buffer, view: new DataView(new Uint8Array([4, 5]).buffer),
+        bytes, slice: bytes.subarray(1, 3), floats: new Float64Array([NaN, -0, 1.5]), big: new BigInt64Array([-(2n ** 63n)])
+      };
+      const copy = deserialize(JSON.parse(JSON.stringify(serialize(subject))));
+      expect([copy.date.getTime(), copy.again === copy.date, String(copy.regExp), copy.regExp.lastIndex,
+        Object.is(copy.number.valueOf(), -0), copy.string.valueOf(), copy.boolean.valueOf(), [...new Uint8Array(copy.buffer)],
+        copy.view.getUint8(1), [...copy.bytes], [...copy.slice], [...copy.floats].map(String), Object.is(copy.floats[1], -0),
+        copy.big[0]]).deep.equals([86400000, true, '/ab+c/gi', 2, true, 's', false, [1, 2, 3], 5, [7, 8, 9, 10], [8, 9],
+        ['NaN', '0', '1.5'], true, -(2n ** 63n)]);
+      expect([copy.date, copy.regExp, copy.number, copy.string, copy.boolean, copy.buffer, copy.view, copy.bytes, copy.floats, copy.big]
+        .map(value => value.constructor)).deep.equals([Date, RegExp, Number, String, Boolean, ArrayBuffer, DataView, Uint8Array, Float64Array, BigInt64Array]);
     });
   });
 
@@ -388,6 +426,96 @@ describe('plugins', () => {
 
     expect(pool.resolveToObj('b')).deep.equals({ foo: 99, _rev: 0 });
     expect(pool.resolveToObj('a')).deep.equals({ verySpecial: true, bar: 24, _rev: 0 });
+  });
+});
+
+describe('objects marked lively-serialize-leniently', () => {
+  const lenient = Symbol.for('lively-serialize-leniently');
+  const roundTrip = value => deserialize(JSON.parse(JSON.stringify(serialize(value))));
+  const quietly = body => {
+    const { warn, error } = console, messages = [];
+    console.warn = console.error = (...args) => messages.push(args.join(' '));
+    try { return body(messages); } finally { Object.assign(console, { warn, error }); }
+  };
+  /** An ordinary object that the save writes first, and a lenient object whose chain reaches it `depth` properties deep. */
+  const chainTo = (shared, depth) => {
+    let chain = { end: shared };
+    for (let i = 0; i < depth; i++) chain = { next: chain };
+    return chain;
+  };
+
+  it('refers to an object that the save has written, also at the end of a path longer than the depth limit', () => {
+    quietly(messages => {
+      const shared = { tag: 'ordinary' };
+      const restored = roundTrip({ holder: { shared }, frame: { [lenient]: true, chain: chainTo(shared, 98) } });
+      let end = restored.frame.chain;
+      while (end.next) end = end.next;
+      expect([restored.holder.shared, end.end === restored.holder.shared, messages]).deep.equals([{ tag: 'ordinary' }, true, []]);
+    });
+  });
+
+  it('restores a WeakMap and a WeakSet as undefined with a warning, and the values that a snapshot saves by value as they are', () => {
+    quietly(messages => {
+      const date = new Date(5), restored = roundTrip({ frame: { [lenient]: true, map: new WeakMap([[date, 1]]), set: new WeakSet(), date } });
+      expect([restored.frame.map, restored.frame.set, restored.frame.date.getTime()]).deep.equals([undefined, undefined, 5]);
+      expect(messages.filter(message => /an instance of Weak(Map|Set)/.test(message)).length).equals(2);
+    });
+  });
+
+  it('refuses a save whose path to an object without snapshot is longer than the depth limit', () => {
+    quietly(() => expect(() => serialize({ frame: { [lenient]: true, chain: chainTo({}, 105) } })).throws(/Stopping serializer/));
+  });
+
+  it('saves the plain objects of a lenient object under ids of their own and restores their id and _rev properties', () => {
+    // `item` is saved under its _id, as a morph is; `entry` holds that id, `a` and `b` hold an equal id.
+    const item = new IdentifiedItem('m-1', 'item'), entry = { id: item._id, label: 'entry' }, doc = { id: 'r-1', _rev: 3, title: 't' };
+    const a = { id: 1, n: 'a' }, b = { id: 1, kind: 'b' }, bare = Object.assign(Object.create(null), { id: 'n-1', _rev: '2-x' });
+    const { id, snapshot } = serialize({ holder: { item }, frame: { [lenient]: true, entry, doc, list: [a], b, bare } });
+    expect(['r-1', '1', 'n-1'].filter(key => key in snapshot)).deep.equals([]);
+    // As lively.morphic loads a world, a loaded item gets a new id, and the id of another loaded object that equals its
+    // snapshot id becomes null.
+    const reinitializeIds = (id, ref) => ref.realObj instanceof IdentifiedItem ? 'new-' + id : null;
+    const { frame, holder } = deserialize({ id, snapshot: JSON.parse(JSON.stringify(snapshot)) }, { reinitializeIds });
+    expect([holder.item instanceof IdentifiedItem, holder.item._id, holder.item.name, frame.entry, frame.doc, frame.list, frame.b, { ...frame.bare }])
+      .deep.equals([true, 'new-m-1', 'item', { id: 'm-1', label: 'entry' }, { id: 'r-1', _rev: 3, title: 't' }, [{ id: 1, n: 'a' }],
+        { id: 1, kind: 'b' }, { id: 'n-1', _rev: '2-x' }]);
+  });
+
+  it('saves the class instances of a lenient object other than morphs under ids of their own, and an object that the ordinary graph holds too as one object', () => {
+    // `item` is saved under its _id, as a morph is; `view` holds that id, `a` and `b` hold an equal id, `doc` has an own
+    // _rev, and the save reaches `shared` in the ordinary graph or in the lenient object first.
+    const reinitializeIds = (id, ref) => ref.realObj instanceof IdentifiedItem ? 'new-' + id : null;
+    const record = value => value instanceof IdentifiedRecord && [value.id, value.label, value._rev];
+    for (const lenientFirst of [false, true]) {
+      const item = new IdentifiedItem('m-1', 'item'), shared = new IdentifiedRecord('s-1', 'shared'), holder = { item, shared };
+      const frame = { [lenient]: true, view: new IdentifiedRecord(item._id, 'view'), a: new IdentifiedRecord('k-1', 'a'),
+        b: new IdentifiedRecord('k-1', 'b'), doc: Object.assign(new IdentifiedRecord('r-1', 'doc'), { _rev: 3 }), shared };
+      const { id, snapshot } = serialize(lenientFirst ? { frame, holder } : { holder, frame });
+      const restored = deserialize({ id, snapshot: JSON.parse(JSON.stringify(snapshot)) }, { reinitializeIds });
+      expect([restored.holder.item instanceof IdentifiedItem, restored.holder.item._id, restored.holder.item.name,
+        ...['view', 'a', 'b', 'doc'].map(key => record(restored.frame[key])), restored.frame.shared === restored.holder.shared,
+        restored.holder.shared.label], lenientFirst ? 'lenient object first' : 'ordinary graph first')
+        .deep.equals([true, 'new-m-1', 'item', ['m-1', 'view', undefined], ['k-1', 'a', undefined], ['k-1', 'b', undefined],
+          ['r-1', 'doc', 3], true, 'shared']);
+    }
+  });
+
+  it('saves plain objects and class instances outside lenient objects under their id and their _rev as revision', () => {
+    const { snapshot } = serialize({ holder: { doc: { id: 'r-1', _rev: 3, title: 't' }, record: Object.assign(new IdentifiedRecord('k-1', 'r'), { _rev: 2 }) } });
+    expect([snapshot['r-1'].rev, snapshot['r-1'].ownRev, Object.keys(snapshot['r-1'].props)]).deep.equals([3, undefined, ['id', '_rev', 'title']]);
+    expect([snapshot['k-1'].rev, snapshot['k-1'].ownRev, Object.keys(snapshot['k-1'].props)]).deep.equals([2, undefined, ['id', 'label', '_rev']]);
+  });
+
+  it('leaves out every object that the failing snapshot of a value added, so that no snapshot refers to a missing one', () => {
+    quietly(messages => {
+      let failing = true;
+      const value = { __additionally_serialize__ () { if (failing) { failing = false; throw new Error('the first snapshot fails'); } } };
+      const child = { back: value };
+      value.child = child;
+      const restored = roundTrip({ frame: { [lenient]: true, value }, holder: { child } });
+      expect([restored.frame.value, restored.holder.child.back.child === restored.holder.child]).deep.equals([undefined, true]);
+      expect(messages.filter(message => /missing snapshot/.test(message))).deep.equals([]);
+    });
   });
 });
 

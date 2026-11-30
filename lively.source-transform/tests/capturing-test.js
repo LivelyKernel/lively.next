@@ -4,6 +4,7 @@ import { string, fun } from 'lively.lang';
 import { parse, nodes, stringify } from 'lively.ast';
 import { rewriteToCaptureTopLevelVariables, rewriteToRegisterModuleToCaptureSetters } from '../capturing.js';
 import { classToFunctionTransform } from 'lively.classes';
+import { initializeClass } from 'lively.classes/runtime.js';
 import objectSpreadTransform from 'lively.ast/lib/object-spread-transform.js';
 
 function _testVarTfm (descr, options, code, expected, only) {
@@ -53,19 +54,19 @@ function classTemplate (className, superClassName, methodString, classMethodStri
     end: ${end}${evalId ? `,\n    evalId: ${evalId}` : ''}
   }`;
   }
-  return `${useClassHolder ? 'function(superclass)' : '(superclass =>'} {
+  return `(superclass => {
   var __lively_classholder__ = ${classHolder};
   var ${useClassHolder ? '__lively_class__' : 'Foo'} = ${classFunctionHeader}(__first_arg__) {
     if (__first_arg__ && __first_arg__[Symbol.for("lively-instance-restorer")])
       {} else {
       return this[Symbol.for("lively-instance-initialize")].apply(this, arguments);
     }
-  };${useClassHolder ? '' : '\nvar __lively_class__ = Foo;'}
+  };${useClassHolder ? `\nconst ${className} = __lively_class__;` : '\nvar __lively_class__ = Foo;'}
   if (Object.isFrozen(__lively_classholder__) || Object.isFrozen(__lively_class__.prototype)) {
     return __lively_class__;
   }
   return _createOrExtendClass(__lively_class__, superclass, ${methodString}, ${classMethodString}, ${ useClassHolder ? '__lively_classholder__' : 'null'}, ${moduleMeta}${pos});
-}${useClassHolder ? '' : ')'}(${superClassName})`;
+})(${superClassName})`;
 }
 
 function classTemplateDecl (className, superClassName, methodString, classMethodString, classHolder, moduleMeta, start, end, evalId) {
@@ -262,6 +263,16 @@ f;`);
                                                        '    return "Foo";\n' +
                                                        '  }\n' +
                                                        '}]', '_rec', 'undefined', false, 10, 22)};`);
+
+        it('keeps the class of its methods when the class name is reassigned', () => {
+          const source = 'class Example { create() { return new Example(); } } var original = new Example(); Example = null;' +
+            ' original.create() instanceof original.constructor;';
+          const _rec = { initializeES6ClassForLively: initializeClass };
+          const transformed = stringify(rewriteToCaptureTopLevelVariables(parse(source), nodes.id('_rec'), {
+            classToFunction: { classHolder: nodes.id('_rec'), functionNode: nodes.member('_rec', 'initializeES6ClassForLively'), transform: classToFunctionTransform }
+          }));
+          expect(eval(transformed)).equals(true);
+        });
 
         testVarTfm('captures var that has same name as class expr',
           'var Foo = class Foo {}; new Foo();',

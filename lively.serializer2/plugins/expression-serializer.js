@@ -9,6 +9,12 @@ const __eval__ = Closure.fromSource(`function __eval__(__source__, __boundValues
   return eval(__source__); 
 }`).getFunc();
 
+// The scheme, authority and drive of a module id, whose colons are kept when encoding.
+const moduleIdPrefix = /^(?:local:\/\/|[a-z][a-z\d+.-]*:\/\/[^/]*\/(?:[a-z]:\/)?|[a-z][a-z\d+.-]*:\/\/)/i;
+// A colon later in a module id, as in jspm's `esm://ga.jspm.io/npm:pkg@1.0.0/index.js`, is encoded
+// so that the first colon after the prefix ends the module id.
+const encodedModuleIdColon = '%3A';
+
 export default class ExpressionSerializer {
   constructor (opts) {
     const { prefix } = {
@@ -41,7 +47,6 @@ export default class ExpressionSerializer {
     let idx = string.indexOf(':');
     let rest = string.slice(idx + 1);
     const bindings = {};
-    const httpPlaceholder = '__HTTP_PLACEHOLDER__';
     let hasBindings = false;
 
     // 2. bindings?
@@ -49,16 +54,9 @@ export default class ExpressionSerializer {
       hasBindings = true;
       const importedVars = rest.slice(1, idx);
       rest = rest.slice(idx + 2); // skip }:
-      if (rest.includes('https:') && rest.indexOf('https:') < rest.indexOf(':')) {
-        rest = rest.replace('https:', httpPlaceholder);
-        idx = rest.indexOf(':') - httpPlaceholder.length + 'https:'.length;
-        rest = rest.replace(httpPlaceholder, 'https:');
-      } if (rest.includes('local:') && rest.indexOf('local:') < rest.indexOf(':')) {
-        rest = rest.replace('local:', httpPlaceholder);
-        idx = rest.indexOf(':') - httpPlaceholder.length + 'local:'.length;
-        rest = rest.replace(httpPlaceholder, 'local:');
-      } else idx = rest.indexOf(':'); // end of package
-      const from = rest.slice(0, idx);
+      const prefixLength = moduleIdPrefix.exec(rest)?.[0].length || 0;
+      idx = rest.indexOf(':', prefixLength); // end of module, after its scheme, authority and drive
+      const from = rest.slice(0, prefixLength) + rest.slice(prefixLength, idx).replaceAll(encodedModuleIdColon, ':');
       const imports = importedVars.split(',')
         .filter(ea => Boolean(ea.trim()))
         .map(ea => {
@@ -86,7 +84,9 @@ export default class ExpressionSerializer {
           binding = binding.map(ea =>
             typeof ea === 'string' ? ea : ea.exported + ':' + ea.local).join(',');
         }
-        string = `{${binding}}:${from}:${string}`;
+        const prefixLength = moduleIdPrefix.exec(from)?.[0].length || 0;
+        const encodedFrom = from.slice(0, prefixLength) + from.slice(prefixLength).replaceAll(':', encodedModuleIdColon);
+        string = `{${binding}}:${encodedFrom}:${string}`;
       }
     }
     return this.prefix + string;
@@ -94,13 +94,47 @@ export default class ExpressionSerializer {
 
   getExpressionForFunction (func) {
     const { package: pkg, pathInPackage } = func[Symbol.for('lively-module-meta')];
-
+    const moduleId = pkg?.name ? joinPath(pkg.name, pathInPackage) : pathInPackage;
+    const recorder = this.getModuleRecorder(moduleId);
+    const exports = this.getModuleExports(moduleId);
+    const binding = recorder[func.name] === func ? func.name
+      : Object.keys(exports || {}).find(name => exports[name] === func) ||
+        (!func[Symbol.for('lively-local-closure')] && func.name);
+    if (!binding) throw new Error(`Cannot serialize ${func.name || 'anonymous function'} as a module reference: no matching binding in ${moduleId}`);
+    // The local binding is named after the module binding; `default` is no identifier and gets an alias.
+    const name = binding === 'default' ? '__function__' : binding;
     return this.exprStringEncode({
-      __expr__: func.name,
+      __expr__: name,
       bindings: {
-        [joinPath(pkg.name, pathInPackage)]: [func.name]
+        [moduleId]: [binding === name ? name : {exported: binding, local: name}]
       }
     });
+  }
+
+  /**
+   * The expression of the module binding that holds the function `func` (see getExpressionForFunction), or undefined:
+   * the recorder or the exports of the module that the lively-module-meta of `func` names hold `func`, or under its
+   * name a function with the same lively-object-meta, such as a wrapper that intercepts it.
+   */
+  moduleReference (func) {
+    const meta = func[Symbol.for('lively-module-meta')];
+    if (!meta?.pathInPackage) return;
+    const moduleId = meta.package?.name ? joinPath(meta.package.name, meta.pathInPackage) : meta.pathInPackage;
+    let recorder, exports;
+    try { recorder = this.getModuleRecorder(moduleId); exports = this.getModuleExports(moduleId); } catch (error) { return; }
+    const held = recorder?.[func.name], objectMeta = func[Symbol.for('lively-object-meta')];
+    if (held !== func && !(typeof held === 'function' && objectMeta && held[Symbol.for('lively-object-meta')] === objectMeta) &&
+        !Object.values(exports || {}).includes(func)) return;
+    return this.getExpressionForFunction(func);
+  }
+
+  /** The expression of `value` when it is the prototype of a class that its module holds (see moduleReference), or undefined. */
+  prototypeReference (value) {
+    const klass = Object.prototype.hasOwnProperty.call(value, 'constructor') && value.constructor;
+    const reference = typeof klass === 'function' && klass.prototype === value && this.moduleReference(klass);
+    if (!reference) return;
+    const { __expr__, bindings } = this.exprStringDecode(reference);
+    return this.exprStringEncode({ __expr__: __expr__ + '.prototype', bindings });
   }
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -132,13 +166,22 @@ export default class ExpressionSerializer {
   }
 
   getModuleRecorder (modName) {
+    if (lively.FreezerRuntime) {
+      const runtime = lively.FreezerRuntime;
+      return runtime.get(runtime.decanonicalize(modName)) || runtime.fetchStandaloneFor(modName)?.exports || {};
+    }
     const m = System.get('@lively-env').loadedModules[this.resolveModule(modName)];
     return m ? m.recorder : {};
   }
 
   getModuleExports (modName) {
+    if (lively.FreezerRuntime) {
+      const runtime = lively.FreezerRuntime;
+      const m = runtime.get(runtime.decanonicalize(modName), false) || runtime.fetchStandaloneFor(modName);
+      return m?.exports || {};
+    }
     const m = System.get('@lively-env').loadedModules[this.resolveModule(modName)];
-    return m ? m.record().exports : {};
+    return System.get(this.resolveModule(modName)) || (m ? m.record().exports : {});
   }
 
   async ensureAllBindingsLoaded (exprObj) {

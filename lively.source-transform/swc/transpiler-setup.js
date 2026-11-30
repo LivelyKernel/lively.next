@@ -2,7 +2,8 @@
 // Drop-in replacement for setupBabelTranspiler, with automatic Babel fallback.
 
 import { initWasm, swcTransform, isAvailable } from './browser-transform.js';
-import { setupBabelTranspiler } from '../babel/plugin.js';
+import { setupBabelTranspiler, containsDebuggerStatement, parseModule } from '../babel/plugin.js';
+import { parse, walk } from 'lively.ast';
 
 const swcTranspilerId = 'lively.transpiler.swc';
 
@@ -55,6 +56,8 @@ function buildSwcConfig (module, opts = {}, source) {
   const config = {
     captureObj: recorderName,
     moduleId: module.id,
+    // Component metadata names the module without the origin it was loaded from, as Babel does.
+    componentModuleId: module.shortName?.(),
     exclude: dontTransform,
     captureImports: !opts.noScopeCapture,
     enableExportSplit: true,
@@ -98,12 +101,38 @@ function buildSwcConfig (module, opts = {}, source) {
   return config;
 }
 
+/**
+ * Whether Babel compiles `module` with `source` for the debugger instead of SWC: a module compiled for debugging,
+ * and a module that retains its runtime closures and has closures over local variables (functions inside a function,
+ * a block, a loop or a catch clause), or whose source the check cannot parse. SWC emits neither retained closure
+ * cells nor their original source locations.
+ */
+function compilesWithBabelForDebugger (module, source) {
+  if (module.debuggingEnabled) return true;
+  if (!module.retainRuntimeClosures || !module.sourceAccessorName || module.embedOriginalCode === false) return false;
+  let localClosure = false;
+  const isFunction = node => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node.type);
+  const ownsLocals = node => isFunction(node) ||
+    ['BlockStatement', 'StaticBlock', 'ForStatement', 'ForInStatement', 'ForOfStatement', 'CatchClause'].includes(node.type);
+  try {
+    walk.fullAncestor(parse(source), (node, ancestors) => {
+      if (isFunction(node) && ancestors.slice(0, -1).some(ownsLocals)) localClosure = true;
+    });
+  } catch (error) { return true; }
+  return localClosure;
+}
+
 class SwcBrowserTranspiler {
   constructor (System, moduleId, env) {
     this.System = System;
     this.moduleId = moduleId;
     this.env = env;
   }
+
+  /** Modules SWC cannot compile, such as JSX, are compiled by Babel and read like Babel reads them. */
+  containsDebuggerStatement (source) { return containsDebuggerStatement(this.System, source); }
+
+  parse (source) { return parseModule(this.System, source); }
 
   transpileDoit (source) {
     // Match BabelTranspiler.transpileDoit: evalCodeTransform already applied
@@ -116,6 +145,7 @@ class SwcBrowserTranspiler {
   transpileModule (source, options) {
     const { module } = options;
     if (!module || !isAvailable()) return null;
+    if (compilesWithBabelForDebugger(module, source)) return null;
 
     const config = buildSwcConfig(module, options, source);
     const result = swcTransform(source, config);
@@ -173,7 +203,19 @@ export async function setupSwcTranspiler (System) {
   // Expose for benchmarking (both translators in same context)
   try { window.__babelTranslate = babelTranslate; } catch(e) {}
 
-  function swcTranslate (load, opts) {
+  // Babel compiles the modules that a debugger statement intercepts. A module that Babel cannot compile for
+  // debugging, but SWC compiles, runs without debugger interception.
+  async function swcTranslate (load, opts) {
+    try { return await translate.call(this, load, opts); } catch (error) {
+      const module = load.metadata?.module;
+      if (!module?._automaticDebugging || module._debuggingEnabled !== undefined) throw error;
+      module._automaticDebugging = false;
+      console.warn(`[lively.swc] ${load.name} could not be compiled for debugging; it runs without debugger interception`, error);
+      return translate.call(this, load, opts);
+    }
+  }
+
+  function translate (load, opts) {
     const shortName = (load.name || '').replace('http://localhost:9011/', '').replace('esm://ga.jspm.io/', 'esm:');
 
     if (opts?.esmLoad || opts?.depNames) {
@@ -215,9 +257,11 @@ export async function setupSwcTranspiler (System) {
     });
 
     if (!result) {
-      // SWC returned null — fall back to Babel
+      // SWC returned null — fall back to Babel. Where Babel compiles a module for the debugger, it wraps the
+      // component definitions as SWC does in every module, so that the module defines the same components.
       const t1 = performance.now();
-      const r = babelTranslate.call(this, load, opts);
+      const forDebugger = compilesWithBabelForDebugger(load.metadata.module, load.source);
+      const r = babelTranslate.call(this, load, forDebugger ? { ...opts, topLevelComponentDescriptors: true } : opts);
       console.log(`[babel] ${shortName} (SWC returned null) ${(performance.now() - t1).toFixed(1)}ms`);
       return r;
     }

@@ -1,10 +1,11 @@
 "format esm";
-/*global global, beforeEach, afterEach, after, describe, it, expect*/
+/*global global, System, before, beforeEach, afterEach, after, describe, it, expect*/
 import * as ast from 'lively.ast';
 import { fun, obj, string } from "lively.lang";
 import { expect } from 'mocha-es6';
 import { isClass } from "lively.classes/util.js";
 import { Interpreter } from "../lib/interpreter.js";
+import { resource } from 'lively.resources';
 
 describe('interpretation', function() {
   var Global = typeof window !== "undefined" ? window : global;
@@ -21,6 +22,11 @@ describe('interpretation', function() {
   function interpretWithContext(node, ctx, optMapping) {
     var interpreter = new Interpreter();
     return interpreter.runWithContext(node, ctx, optMapping);
+  }
+
+  function thrown(fn) {
+    try { fn(); } catch (err) { return err; }
+    expect.fail('expected function to throw');
   }
 
   it('runs an empty program', function() {
@@ -139,8 +145,10 @@ describe('interpretation', function() {
   });
 
   it('handles this in function calls', function() {
+    // A sloppy function receives a primitive receiver as its wrapper object.
     var node = parse('function foo() { return this; } foo.bind(4)();');
-    expect(interpret(node)).to.equal(4);
+    const result = interpret(node);
+    expect([typeof result, result.valueOf()]).deep.equals(['object', 4]);
   });
 
   it('handles this when bound using bind()', function() {
@@ -191,12 +199,12 @@ describe('interpretation', function() {
     var node = parse('var obj = { i: 0 }; while (obj.i < 3) { ++obj.i; }'),
        mapping = { obj: { i: 0 } };
     expect(interpret(node, mapping)).to.equal(3);
-    expect(mapping).to.have.deep.property('obj.i', 3);
+    expect(mapping.obj.i).to.equal(3);
 
     node = parse('var obj = { i: 0 }; while (obj.i < 3) { obj.i++; }');
     mapping = { obj: { i: 0 } };
     expect(interpret(node, mapping)).to.equal(2);
-    expect(mapping).to.have.deep.property('obj.i', 3);
+    expect(mapping.obj.i).to.equal(3);
   });
 
   it('handles do-while-loop', function() {
@@ -284,6 +292,12 @@ describe('interpretation', function() {
     expect(interpret(node, { a: 0 })).to.equal(2);
   });
 
+  it('executes switch cases that declare let and const bindings in one scope', function() {
+    var node = parse('function f(v) { switch (v) { case 1: let y = v * 2; return y; case 2: const z = 3; return z; default: let w = 4;' +
+      ' return w; } } var y = "outer"; [f(1), f(2), f(3), y];');
+    expect(interpret(node)).to.deep.equal([2, 3, 4, 'outer']);
+  });
+
   it('executes switch without default', function() {
     var node = parse('switch (3) { case 1: a = 1; case 2: a = 2; } a;');
     expect(interpret(node, { a: 0 })).to.equal(0);
@@ -326,7 +340,7 @@ describe('interpretation', function() {
 
   it('handles simple try without catch but with finally (with error)', function() {
     var node = parse('try { throw { a: 1 }; } finally { 2; }');
-    expect(fun.curry(interpret, node)).to.throw({ a: 1 });
+    expect(thrown(fun.curry(interpret, node)).a).to.equal(1);
   });
 
   it('handles nested try and catch constructs', function() {
@@ -361,7 +375,7 @@ describe('interpretation', function() {
     var node = parse('var a = 1; try { throw 3; } catch (e) { throw 4; } finally { a = 2; }'),
         mapping = {};
 
-    expect(fun.curry(interpret, node, mapping)).to.throw(4);
+    expect(thrown(fun.curry(interpret, node, mapping)).valueOf()).to.equal(4);
     expect(mapping.a).to.equal(2);
   });
 
@@ -601,21 +615,21 @@ describe('interpretation', function() {
     var node = parse('delete x.a;'),
         mapping = { x: { a: 1 } };
     expect(interpret(node, mapping)).to.equal(true);
-    expect(mapping).not.to.have.deep.property('x.a');
+    expect(mapping.x.a).to.be.undefined;
   });
 
   it('can delete a non-existing property from an object', function() {
     var node = parse('delete x.b;'),
         mapping = { x: { a: 1 } };
     expect(interpret(node, mapping)).to.equal(true);
-    expect(mapping).not.to.have.deep.property('x.b');
+    expect(mapping.x.b).to.be.undefined;
   });
 
   it('can delete a deeply nested property from an object graph', function() {
     var node = parse('delete x.y.z;'),
         mapping = { x: { y: { z: 1 } } };
     expect(interpret(node, mapping)).to.equal(true);
-    expect(mapping).not.to.have.deep.property('x.y.z');
+    expect(mapping.x.y.z).to.be.undefined;
   });
 
   it('cannot delete a property from a non-existing object', function() {
@@ -647,6 +661,11 @@ describe('interpretation', function() {
   it('handles late function declaration', function() {
     var node = parse('var bar = foo(); function foo() { return 1; } bar;');
     expect(interpret(node)).to.equal(1);
+  });
+
+  it('lets hoisted function declarations read the let and const declarations of the function body', function() {
+    var node = parse('function f() { const k = 2; let m = 3; function g() { return k + m; } return g(); } f();');
+    expect(interpret(node)).to.equal(5);
   });
 
   it('interprets getter', function() {
@@ -704,7 +723,7 @@ describe('interpretation', function() {
 
   it('throws UnwindException for debugger statements', function() {
     var node = parse('debugger; 123;');
-    expect(fun.curry(interpret, node)).to.throw(/UNWIND.*Debugger/);
+    expect(String(thrown(fun.curry(interpret, node)))).to.match(/UNWIND.*Debugger/);
   });
 
   it('does not leak implementation for function names', function() {
@@ -727,7 +746,7 @@ describe('interpretation', function() {
     var fnStr = 'function foo(a, b, c) {}',
         src = '(' + fnStr + ').toString();',
         node = parse(src);
-    ast.acorn.walk.addSource(node, src); // FIXME: this should not be necessary!
+    ast.custom.addSource(node, src); // FIXME: this should not be necessary!
     expect(interpret(node)).to.eql(fnStr); // right function string/source was returned
   });
 
@@ -743,4 +762,29 @@ describe('interpretation', function() {
     expect(fun.curry(interpret, node)).to.throw(/undefined/); // FIXME: error messages are implementation dependent (use to be: /TypeError.*property.*bar.*undefined/)
   });
 
+});
+
+describe('interpreted functions in sloppy code', function () {
+  this.timeout(30000);
+  // A bundle of lively.context runs its code without the 'use strict' directives of its functions.
+  const url = System.decanonicalize('lively.context/lib/interpreter.js'), copy = 'local://sloppy-interpreter/interpreter.js';
+  let sloppy;
+  before(async () => {
+    const source = (await resource(url).read()).replace(/(^|[{;]\s*)(['"])use strict\2;/gm, '$1')
+      .replace(/(from\s+)(['"])\.\/([^'"]+)\2/g, (match, from, quote, path) => from + quote + new URL(path, url).href + quote);
+    await resource(copy).write(source);
+    sloppy = await System.import(copy);
+  });
+  after(async () => { await System.get('@lively-env').moduleEnv(copy).unload(); await resource(copy).remove(); });
+
+  it('pass undefined and primitive receivers to strict functions as they are', () => {
+    const {Function: InterpretedFunction, Scope, Interpreter, RestoredFunction} = sloppy;
+    const strict = new InterpretedFunction(ast.parseFunction("function () { 'use strict'; return this === undefined ? 'undefined' : typeof this; }"),
+      new Scope(globalThis)), func = strict.asFunction(), restored = new RestoredFunction();
+    restored.interpretedFunction = strict;
+    let halted;
+    try { func.startHalted(new Interpreter()).call(5); } catch (unwind) { halted = unwind.top.getThis(); }
+    expect([func(), func.call(5), func.forInterpretation(new Interpreter()).call(5), halted, restored.call('text')])
+      .deep.equals(['undefined', 'number', 'number', 5, 'string']);
+  });
 });

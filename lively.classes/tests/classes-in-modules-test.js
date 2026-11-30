@@ -55,6 +55,49 @@ describe('circular module deps', function () {
   });
 });
 
+describe('class name binding in modules', () => {
+  const file = resource('local://classnamebindingtest/module.js');
+
+  afterEach(async () => {
+    await module(file.url).unload();
+    await file.parent().remove();
+  });
+
+  it('keeps the class of its methods when the module reassigns the class name', async () => {
+    await file.write(`class Example { create () { return new Example(); } }
+export function createAfterReassignment () { const original = new Example(); Example = null; return original.create() instanceof original.constructor; }`);
+    const { createAfterReassignment } = await module(file.url).load();
+    expect(createAfterReassignment()).equals(true);
+  });
+});
+
+describe('private brand checks in modules', () => {
+  const file = resource('local://classbrandchecktest/module.js');
+
+  afterEach(async () => {
+    await module(file.url).unload();
+    await file.parent().remove();
+  });
+
+  it('answers whether an object is an instance of the class, or the class for static private names', async () => {
+    await file.write('export class Foo { #brand = 1; static #count = 0; static is(o) { return #brand in o; }' +
+      ' static isClass(o) { return (() => #count in o)(); } nested() { return class { #brand; static is(o) { return #brand in o; } }; } }' +
+      ' class Sub extends Foo {} class Other { #brand = 2; } const Inner = new Foo().nested();' +
+      ' export const checks = [Foo.is(new Foo()), Foo.is(new Sub()), Foo.is(new Other()), Foo.is({_brand: 1}), Foo.is(Foo.prototype),' +
+      ' Foo.isClass(Foo), Foo.isClass(Sub), Inner.is(new Inner()), Inner.is(new Foo())];');
+    const { Foo, checks } = await module(file.url).load();
+    expect(checks).deep.equals([true, true, false, false, false, true, false, true, false]);
+    expect(() => Foo.is(1)).throws(TypeError);
+  });
+
+  it('refuses a brand check of a private name inside a class nested in the class that declares it', async () => {
+    await file.write('export class Foo { #brand; nested() { return class { is(o) { return #brand in o; } }; } }');
+    let error;
+    try { await module(file.url).load(); } catch (e) { error = e; }
+    expect(String(error)).includes('Cannot compile the brand check `#brand in …` inside a class nested in the class that declares #brand');
+  });
+});
+
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 
 let modules;

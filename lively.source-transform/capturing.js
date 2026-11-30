@@ -7,6 +7,7 @@ import {
   ReplaceManyVisitor,
   ReplaceVisitor
 } from 'lively.ast';
+import { bindsClassNameInBody } from 'lively.classes/class-to-function-transform.js';
 
 const {
   member,
@@ -241,9 +242,18 @@ function shouldRefBeCaptured (ref, toplevel, options) {
   return true;
 }
 
+function selfBindingClassDecls (parsed, options) {
+  // The class transform binds the name of a class declaration inside the class, as a native class does.
+  if (!options.classToFunction?.transform) return [];
+  return parsed.body.map(stmt => stmt.type.startsWith('Export') ? stmt.declaration : stmt)
+    .filter(decl => decl?.type === 'ClassDeclaration' && decl.id && bindsClassNameInBody(decl.id.name));
+}
+
 function replaceRefs (parsed, options) {
   const topLevel = topLevelDeclsAndRefs(parsed);
-  const refsToReplace = topLevel.refs.filter(ref => shouldRefBeCaptured(ref, topLevel, options));
+  const classDecls = selfBindingClassDecls(parsed, options);
+  const refsToReplace = topLevel.refs.filter(ref => shouldRefBeCaptured(ref, topLevel, options) &&
+    !classDecls.some(({ id, body }) => ref.name === id.name && ref.start >= body.start && ref.end <= body.end));
   const locallyIgnored = [];
   let intermediateCounter = 0;
 

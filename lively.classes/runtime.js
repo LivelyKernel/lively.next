@@ -2,7 +2,6 @@
 import { prepareClassForManagedPropertiesAfterCreation } from './properties.js';
 import { superclassSymbol, moduleSubscribeToToplevelChangesSym, moduleMetaSymbol, objMetaSymbol, initializeSymbol } from './util.js';
 import { setPrototypeOf } from 'lively.lang/object.js';
-import { isNativeFunction } from 'lively.lang/function.js';
 
 const constructorArgMatcher = /\([^\\)]*\)/;
 const NEW_ONLY_CLASSES = [Proxy, Map, WeakMap, Set];
@@ -76,7 +75,7 @@ function wrapNativeClassAsSuper (Class) {
     function Wrapper () {
       return constructNewOnly(Class, arguments, Object.getPrototypeOf(this).constructor);
     }
-    if (Class === null || !isNativeFunction(Class)) return Class;
+    if (Class === null) return Class;
     if (typeof Class !== 'function') {
       throw new TypeError('Super expression must either be null or a function');
     }
@@ -162,7 +161,12 @@ function installGetterSetterDescriptor (klass, descr) {
   Object.defineProperty(klass, descr.key, descr);
 }
 
-function installMethods (klass, instanceMethods, classMethods) {
+/** The property key that the method key `key`, such as the number of `1() {}`, names. */
+function propertyKey (key) {
+  return typeof key === 'symbol' ? key : String(key);
+}
+
+function installMethods (klass, instanceMethods, classMethods, removesUndeclaredClassProperties = true) {
   // install methods from two lists (static + instance) of {key, value} or
   // {key, get/set} descriptors
 
@@ -177,6 +181,13 @@ function installMethods (klass, instanceMethods, classMethods) {
       ? installValueDescriptor(klass.prototype, klass, ea)
       : installGetterSetterDescriptor(klass.prototype, ea);
   });
+
+  // The debugger records the methods of a class that the class installed (see debugClassChanges of lively.modules).
+  for (const ea of [...classMethods, ...instanceMethods]) {
+    for (const func of [ea.value, ea.get, ea.set]) {
+      if (func) Object.defineProperty(func, Symbol.for('lively-class-member'), { value: klass, configurable: true });
+    }
+  }
 
   // 4. define initializer method, in our class system the constructor is
   // generic and re-directs to the initializer method. This way we can change
@@ -214,7 +225,7 @@ function installMethods (klass, instanceMethods, classMethods) {
   }
 
   // 5. undefine properties that were removed form class definition
-  let instanceMethodsInClass = instanceMethods.map(m => m.key)
+  let instanceMethodsInClass = instanceMethods.map(m => propertyKey(m.key))
     .concat(['constructor', 'arguments', 'caller']);
   let instanceAttributes = Object.getOwnPropertyNames(klass.prototype);
   for (let i = 0; i < instanceAttributes.length; i++) {
@@ -222,7 +233,8 @@ function installMethods (klass, instanceMethods, classMethods) {
     if (!instanceMethodsInClass.includes(name)) delete klass.prototype[name];
   }
 
-  let classMethodsInClass = classMethods.map(m => m.key)
+  if (!removesUndeclaredClassProperties) return;
+  let classMethodsInClass = classMethods.map(m => propertyKey(m.key))
     .concat(['length', 'name', 'prototype', 'arguments', 'caller']);
   let classAttributes = Object.getOwnPropertyNames(klass);
   for (let i = 0; i < classAttributes.length; i++) {
@@ -237,7 +249,8 @@ export function initializeClass (
   classMethods = [],
   classHolder = {},
   currentModule,
-  sourceLoc) {
+  sourceLoc,
+  debugBindings) {
   // Given a `classHolder` object as "environment", will try to find a "class"
   // (JS constructor function) inside it. If no class is found it will create a
   // new costructor function object and will attach the methods to it. If a class
@@ -245,10 +258,10 @@ export function initializeClass (
   // This is being used as the compile target for es6 class syntax by the
   // lively.ast capturing / transform logic
   // Example:
-  // var Foo = function(superclass) {
+  // var Foo = (superclass => {
   //   function Foo() {}
   //   return initializeClass(Foo, superclass, [{key: "m", value: function m() { return 23 }}])
-  // }();
+  // })();
   // new Foo().m() // => 23
 
   // 1. create a new constructor function if necessary, re-use an exisiting if the
@@ -306,8 +319,11 @@ export function initializeClass (
             myMeta.lastSuperclassChange = superMeta.lastChange;
           }
           setSuperclass(klass, val);
-          installMethods(klass, instanceMethods, classMethods);
+          // Static fields, assigned after the class methods are installed, are kept.
+          installMethods(klass, instanceMethods, classMethods, false);
           prepareClassForManagedPropertiesAfterCreation(klass);
+          // The methods of a class that its module debugs are recorded again (see 8.).
+          if (debugBindings !== undefined || currentModule.debuggingEnabled) currentModule.recordDebugClass?.(klass, sourceLoc, debugBindings);
         });
     }
   }
@@ -326,6 +342,11 @@ export function initializeClass (
   // managed-properties.js) then setup those
   prepareClassForManagedPropertiesAfterCreation(klass);
 
+  // 8. A module compiled for debugging passes the binding cells of the variables
+  // around the class that its methods use (see classDebugBindings of the class
+  // transform); the module records the methods of this definition of the class.
+  if (debugBindings !== undefined) currentModule?.recordDebugClass?.(klass, sourceLoc, debugBindings);
+
   return klass;
 }
 
@@ -341,6 +362,22 @@ initializeClass._get = function _get (object, property, receiver) {
   return getter === undefined ? undefined : getter.call(receiver);
 };
 
+/** The property key of the computed key `key` of a class member, which the class transform converts once. */
+initializeClass._propertyKey = function _propertyKey (key) {
+  return Reflect.ownKeys({ [key]: null })[0];
+};
+
+/**
+ * The brand check `#name in object` of a private name of `klass`, `kind` 'static' for a static
+ * name: whether `object` is `klass`, or an object that inherits from its prototype, such as an
+ * instance of `klass` or of a subclass. The class transform lowers private names to properties,
+ * so the class stands for the brand.
+ */
+initializeClass._hasPrivateBrand = function _hasPrivateBrand (object, klass, kind) {
+  if (Object(object) !== object) throw new TypeError(`Cannot use 'in' operator to search for a private name in ${String(object)}`);
+  return kind === 'static' ? object === klass : Object.prototype.isPrototypeOf.call(klass.prototype, object);
+};
+
 initializeClass._set = function _set (object, property, value, receiver) {
   let desc = Object.getOwnPropertyDescriptor(object, property);
   if (desc === undefined) {
@@ -353,3 +390,8 @@ initializeClass._set = function _set (object, property, value, receiver) {
   }
   return value;
 };
+
+// The debugger runs the helpers that lowered code calls natively: Step Into steps over them.
+for (const helper of [initializeClass._get, initializeClass._set, initializeClass._hasPrivateBrand, initializeClass._propertyKey]) {
+  Object.defineProperty(helper, Symbol.for('lively-debug-native'), { value: true });
+}

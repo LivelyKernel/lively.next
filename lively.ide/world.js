@@ -491,6 +491,12 @@ export class LivelyWorld extends World {
 
   async initializeStudio () {
     let { openNewProjectPrompt, openNewWorldPrompt, projectToBeOpened } = this;
+    System.debuggerInterception ??= true;
+    // The module debugger opens a debugger window for the stops of computations at native
+    // callers, such as a callback of Map#forEach that a run() computation passes.
+    const moduleDebugger = System.import('lively.context/lib/module-debugger.js')
+      .then(({ installModuleDebugger }) => { installModuleDebugger(System); })
+      .catch(error => console.warn('Could not install the Lively module debugger', error));
 
     let anonymousMode;
     const { askForWorldName } = resource(document.location.href).query();
@@ -498,7 +504,7 @@ export class LivelyWorld extends World {
     else anonymousMode = !askForWorldName;
 
     if (!this.metadata) { // not entered when loading an existing world snapshot
-      let worldName;
+      let worldName = this.name; // a world loaded without metadata keeps its name
       if (openNewWorldPrompt) { // We open a non-existing world without being anonymous
         if (!anonymousMode) worldName = await this.askForName();
         else if (anonymousMode) worldName = 'aLivelyWorld';
@@ -529,6 +535,7 @@ export class LivelyWorld extends World {
 
     await this.initializeTopBar();
     await this.initializeStudioUI();
+    await moduleDebugger;
   }
 
   async isNotUnique (worldName) {

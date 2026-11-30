@@ -1016,7 +1016,9 @@ const documentFuzzier = {
     }
     const doc = new Document(['']);
     actions.forEach(([type, ...args], i) => {
-      if (halt && i == actions.length - 1) debugger;
+      // A function created at runtime halts, so that this module has no debugger statement that
+      // makes the Lively debugger compile all of its functions for debugging.
+      if (halt && i == actions.length - 1) Function('debugger')();
       doc[type](...args, debug);
     });
     textMorph.changeDocument(doc);

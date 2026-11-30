@@ -39,6 +39,12 @@ pub struct LivelyTransformConfig {
     #[serde(default)]
     pub module_id: String,
 
+    /// The module name that component metadata records, such as `lively.ide/js/debugger/ui.cp.js`
+    /// for a module loaded from `http://localhost:9011/lively.ide/js/debugger/ui.cp.js`; the module
+    /// ID when absent.
+    #[serde(default)]
+    pub component_module_id: Option<String>,
+
     /// Expression string used by legacy transforms as the current module accessor.
     #[serde(default)]
     pub current_module_accessor: Option<String>,
@@ -159,6 +165,7 @@ impl Default for LivelyTransformConfig {
             rewrite_mixed_default_imports: true,
             resurrection: false,
             module_id: String::new(),
+            component_module_id: None,
             current_module_accessor: None,
             source_accessor_name: None,
             original_source: None,

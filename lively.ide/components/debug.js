@@ -189,6 +189,5 @@ async function runSteps (n) {
       change.push(editor.textString);
       return change;
     }
-    if (editor.textString.match(/part\((A|B|C)\)/)) debugger;
   }
 }

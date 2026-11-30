@@ -66,7 +66,7 @@ async function moduleSourceChangeEsm (System, moduleId, newSource, options) {
   deps.forEach((d, i) => declared.setters[i](d.exports));
 
   // 3. execute module body
-  return declared.execute();
+  return mod.evaluateOwnSource(() => declared.execute());
 }
 
 function doInstantiateGlobalModule (System, load) {
