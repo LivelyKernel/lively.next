@@ -16,6 +16,28 @@ export class ModuleTranslationCache {
 }
 
 let nodejsCacheDirURL = null;
+let tempFileCounter = 0;
+
+function nodeFs () { return System._nodeRequire('fs'); }
+function nodePath () { return System._nodeRequire('path'); }
+function nodeUrl () { return System._nodeRequire('url'); }
+
+async function writeFileAtomic (filePath, content) {
+  const fs = nodeFs();
+  const path = nodePath();
+  const dir = path.dirname(filePath);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmpName = `.${path.basename(filePath)}.tmp.${process.pid}.${++tempFileCounter}.${Math.random().toString(36).slice(2)}`;
+  const tmpPath = path.join(dir, tmpName);
+  try {
+    await fs.promises.writeFile(tmpPath, content, 'utf8');
+    await fs.promises.rename(tmpPath, filePath);
+  } catch (err) {
+    try { await fs.promises.unlink(tmpPath); } catch (_) {}
+    if (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'EBUSY') return;
+    throw err;
+  }
+}
 
 function moduleIdToSourcePath (moduleId) {
   return String(moduleId)
@@ -66,32 +88,43 @@ function prepareNodejsCaching () {
 }
 
 export class NodeModuleTranslationCache extends ModuleTranslationCache {
+  constructor (cacheDir = null) {
+    super();
+    this._cacheDir = cacheDir;
+  }
+
   get moduleCacheDir () {
+    if (this._cacheDir) {
+      const url = nodeUrl().pathToFileURL(nodePath().resolve(this._cacheDir)).href;
+      return resource(url.endsWith('/') ? url : `${url}/`);
+    }
     if (!nodejsCacheDirURL) prepareNodejsCaching();
     return resource(nodejsCacheDirURL.endsWith('/') ? nodejsCacheDirURL : `${nodejsCacheDirURL}/`);
   }
 
-  async ensurePath (path, sourcePath = null) {
-    if (await this.moduleCacheDir.join(path).exists()) return;
-    let url = ''; let sourceUrl = sourcePath && sourcePath.startsWith('/') ? '/' : '';
-    let r; let packageInfo;
-    const sourceDirs = sourcePath ? sourcePath.split('/').filter(Boolean) : [];
-    const cacheDirs = path.split('/');
+  _cacheFilePath (relPath) {
+    const baseDir = nodeUrl().fileURLToPath(this.moduleCacheDir.url);
+    return nodePath().join(baseDir, ...relPath.split('/').filter(Boolean));
+  }
+
+  async ensurePath (cacheRelPath, sourcePath = null) {
+    const fs = nodeFs();
+    const targetDir = this._cacheFilePath(cacheRelPath);
+    await fs.promises.mkdir(targetDir, { recursive: true });
+    if (!sourcePath) return;
+    let url = ''; let sourceUrl = sourcePath.startsWith('/') ? '/' : '';
+    const sourceDirs = sourcePath.split('/').filter(Boolean);
+    const cacheDirs = cacheRelPath.split('/').filter(Boolean);
     for (let i = 0; i < cacheDirs.length; i++) {
       const dir = cacheDirs[i];
       url += dir + '/';
-
-      r = this.moduleCacheDir.join(url);
-      // why not use r.ensureExistance() ??
-      if (!await r.exists()) {
-        try { await r.mkdir(); } catch (e) { if (e.code !== 'EEXIST') throw e; }
-      }
-
       sourceUrl += (sourceDirs[i] || dir) + '/';
-      r = fileResourceForPath(sourceUrl + 'package.json');
+      const pkgTarget = this._cacheFilePath(url + 'package.json');
+      if (fs.existsSync(pkgTarget)) continue;
+      const r = fileResourceForPath(sourceUrl + 'package.json');
       if (await r.exists()) {
-        packageInfo = await r.read();
-        await this.moduleCacheDir.join(url + '/package.json').write(packageInfo);
+        const packageInfo = await r.read();
+        await writeFileAtomic(pkgTarget, packageInfo);
       }
     }
   }
@@ -104,26 +137,35 @@ export class NodeModuleTranslationCache extends ModuleTranslationCache {
   }
 
   getFileName (moduleId) {
-    return moduleId.match(/([^\/]*.)(\.js)?$/)[0];
+    const match = moduleId.match(/([^\/]*.)(\.js)?$/);
+    return match ? match[0] : '';
   }
 
   async fetchStoredModuleSource (moduleId) {
     if (moduleId.endsWith('package.json')) return null;
     const cachePath = moduleIdToCachePath(moduleId);
-    const fname = this.getFileName(cachePath);
-    const fpath = cachePath.replace(fname, '');
-    const r = this.moduleCacheDir.join(cachePath);
-    if (!await r.exists()) return null;
+    if (!this.getFileName(cachePath)) return null;
+    const targetPath = this._cacheFilePath(cachePath);
+    let raw;
     try {
-      const { birthtime: timestamp } = await r.stat();
-      const source = await r.read();
-      const hash = await this.moduleCacheDir.join(fpath).join('.hash_' + fname).read();
-      const sourceMap = await this.moduleCacheDir.join(fpath).join('.source_map_' + fname).readJson();
-      const exports = await this.moduleCacheDir.join(fpath).join('.exports_' + fname).readJson();
-      return { source, timestamp, hash, sourceMap, exports };
-    } catch (e) {
-      // Stale or corrupt cache entry — delete it and return null so the module is re-transformed
-      await this.deleteCachedData(moduleId);
+      raw = await nodeFs().promises.readFile(targetPath, 'utf8');
+    } catch (err) {
+      if (err.code === 'ENOENT' || err.code === 'EISDIR' || err.code === 'ENOTDIR') return null;
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.source !== 'string' || typeof parsed.hash !== 'string') return null;
+      return {
+        source: parsed.source,
+        timestamp: parsed.timestamp ?? Date.now(),
+        hash: parsed.hash,
+        sourceMap: parsed.sourceMap ?? {},
+        exports: Array.isArray(parsed.exports) ? parsed.exports : []
+      };
+    } catch (_) {
+      // Corrupt or unparseable cache entry: treat as a miss so the caller re-translates
+      // and atomically replaces it without racing concurrent writers.
       return null;
     }
   }
@@ -132,27 +174,45 @@ export class NodeModuleTranslationCache extends ModuleTranslationCache {
     if (moduleId.endsWith('package.json')) return;
     const cachePath = moduleIdToCachePath(moduleId);
     const fname = this.getFileName(cachePath);
+    if (!fname) return;
     const fpath = cachePath.replace(fname, '');
     const sourcePath = moduleIdToSourcePath(moduleId);
     const sourceDirPath = sourcePath.replace(this.getFileName(sourcePath), '');
     await this.ensurePath(fpath, sourceDirPath);
-    await this.moduleCacheDir.join(cachePath).write(source);
-    await this.moduleCacheDir.join(fpath).join('.hash_' + fname).write(hash);
-    await this.moduleCacheDir.join(fpath).join('.source_map_' + fname).writeJson(sourceMap);
-    await this.moduleCacheDir.join(fpath).join('.exports_' + fname).writeJson(exports.map(({
-      type, exported, local, fromModule
-    }) => ({ type, exported, local, fromModule })));
+    const payload = JSON.stringify({
+      hash: String(hash),
+      source: String(source),
+      timestamp: Date.now(),
+      sourceMap: sourceMap ?? {},
+      exports: (exports || []).map(({
+        type, exported, local, fromModule
+      }) => ({ type, exported, local, fromModule }))
+    });
+    await writeFileAtomic(this._cacheFilePath(cachePath), payload);
   }
 
   async deleteCachedData (moduleId) {
-    const r = this.moduleCacheDir.join(moduleIdToCachePath(moduleId));
-    if (!await r.exists()) return false;
+    const cachePath = moduleIdToCachePath(moduleId);
+    const fname = this.getFileName(cachePath);
+    if (!fname) return false;
+    const targetPath = this._cacheFilePath(cachePath);
+    const fs = nodeFs();
+    let deleted = false;
     try {
-      await r.remove();
+      await fs.promises.unlink(targetPath);
+      deleted = true;
     } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
+      if (err.code !== 'ENOENT' && err.code !== 'EISDIR' && err.code !== 'ENOTDIR') throw err;
     }
-    return true;
+    const fpath = cachePath.replace(fname, '');
+    for (const prefix of ['.hash_', '.source_map_', '.exports_']) {
+      try {
+        await fs.promises.unlink(this._cacheFilePath(fpath + prefix + fname));
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+    }
+    return deleted;
   }
 }
 
