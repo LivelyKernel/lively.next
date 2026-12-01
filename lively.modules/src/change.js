@@ -23,50 +23,60 @@ async function moduleSourceChangeEsm (System, moduleId, newSource, options) {
   // [STRING]} object
   let updateData = await instrumentSourceOfEsmModuleLoad(System, load);
 
-  // evaluate the module source, to get the register module object with execute
-  // and setters fields
-  let _exports = (name, val) => scheduleModuleExportsChange(System, load.name, name, val, true);
-  let declared = updateData.declare(_exports);
-
-  debug && console.log('[lively.vm es6] sourceChange of %s with deps', load.name, updateData.localDeps);
-
-  // ensure dependencies are loaded
-  let deps = [];
-  for (let depName of updateData.localDeps) {
-    // gather the data we need for the update, this includes looking up the
-    // imported modules and getting the module record and module object as
-    // a fallback (module records only exist for esm modules)
-    let depId = await System.normalize(depName, load.name);
-    let depModule = classHolder.module(System, depId);
-    let exports = await depModule.load();
-    deps.push({ name: depName, fullname: depId, module: depModule, exports });
-  }
-
-  // hmm... for house keeping... not really needed right now, though
-  let prevLoad = System.loads && System.loads[load.name];
-  if (prevLoad) {
-    prevLoad.deps = deps.map(ea => ea.name);
-    prevLoad.depMap = deps.reduce((map, dep) => { map[dep.name] = dep.fullname; return map; }, {});
-    if (prevLoad.metadata && prevLoad.metadata.entry) {
-      prevLoad.metadata.entry.deps = prevLoad.deps;
-      prevLoad.metadata.entry.normalizedDeps = deps.map(ea => ea.fullname);
-      prevLoad.metadata.entry.declare = updateData.declare;
-    }
-  }
-
   let mod = classHolder.module(System, load.name);
-  let record = mod.record();
+  const createdRecord = !mod.record();
+  const createdModule = !System.get(load.name);
+  let record = mod.ensureRecord(true);
 
-  // 1. update the record so that when its dependencies change and cause a
-  // re-execute, the correct code (new version) is run
-  deps.forEach((ea, i) => mod.addDependencyToModuleRecord(ea.module, declared.setters[i]));
-  if (record) record.execute = declared.execute;
+  try {
+    // evaluate the module source, to get the register module object with execute
+    // and setters fields (hoisted function exports invoke _exports inside declare)
+    let _exports = (name, val) => scheduleModuleExportsChange(System, load.name, name, val, true);
+    let declared = updateData.declare(_exports);
 
-  // 2. run setters to populate imports
-  deps.forEach((d, i) => declared.setters[i](d.exports));
+    debug && console.log('[lively.vm es6] sourceChange of %s with deps', load.name, updateData.localDeps);
 
-  // 3. execute module body
-  return mod.evaluateOwnSource(() => declared.execute());
+    // ensure dependencies are loaded
+    let deps = [];
+    for (let depName of updateData.localDeps) {
+      // gather the data we need for the update, this includes looking up the
+      // imported modules and getting the module record and module object as
+      // a fallback (module records only exist for esm modules)
+      let depId = await System.normalize(depName, load.name);
+      let depModule = classHolder.module(System, depId);
+      let exports = await depModule.load();
+      deps.push({ name: depName, fullname: depId, module: depModule, exports });
+    }
+
+    // hmm... for house keeping... not really needed right now, though
+    let prevLoad = System.loads && System.loads[load.name];
+    if (prevLoad) {
+      prevLoad.deps = deps.map(ea => ea.name);
+      prevLoad.depMap = deps.reduce((map, dep) => { map[dep.name] = dep.fullname; return map; }, {});
+      if (prevLoad.metadata && prevLoad.metadata.entry) {
+        prevLoad.metadata.entry.deps = prevLoad.deps;
+        prevLoad.metadata.entry.normalizedDeps = deps.map(ea => ea.fullname);
+        prevLoad.metadata.entry.declare = updateData.declare;
+      }
+    }
+
+    // 1. update the record so that when its dependencies change and cause a
+    // re-execute, the correct code (new version) is run
+    deps.forEach((ea, i) => mod.addDependencyToModuleRecord(ea.module, declared.setters[i]));
+    if (record) record.execute = declared.execute;
+
+    // 2. run setters to populate imports
+    deps.forEach((d, i) => declared.setters[i](d.exports));
+
+    // 3. execute module body
+    return await mod.evaluateOwnSource(() => declared.execute());
+  } catch (err) {
+    if (createdModule) System.delete(load.name);
+    if (createdRecord && System.loads) delete System.loads[load.name];
+    const pending = System.get('@lively-env')?.pendingExportChanges;
+    if (createdRecord && pending) delete pending[load.name];
+    throw err;
+  }
 }
 
 function doInstantiateGlobalModule (System, load) {
@@ -130,7 +140,13 @@ async function moduleSourceChangeGlobal (System, moduleId, newSource, options) {
     metadata: { format: 'global' }
   };
 
-  if (!System.get(moduleId)) await System.import(moduleId);
+  if (!System.get(moduleId)) {
+    await System.import(moduleId);
+    const loadedFormat = classHolder.module(System, moduleId).format();
+    if (loadedFormat && loadedFormat !== 'global') {
+      return moduleSourceChangeEsm(System, moduleId, newSource, options);
+    }
+  }
 
   // translate the source and produce a {declare: FUNCTION, localDeps: [STRING]} object
   let updateData = await instrumentSourceOfGlobalModuleLoad(System, load);

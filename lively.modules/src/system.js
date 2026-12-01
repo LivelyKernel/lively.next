@@ -135,7 +135,9 @@ export function wrapModuleResolution (System) {
         return true;
       },
       deleteProperty: function (target, key, mod) {
-        System.REGISTER_INTERNAL.records[key].metadata = target[key];
+        if (System.REGISTER_INTERNAL.records[key]) {
+          System.REGISTER_INTERNAL.records[key].metadata = target[key];
+        }
         delete target[key];
         return true;
       }
@@ -651,15 +653,42 @@ export function propagateImportMapCache (System, sourceId, ...normalizedIds) {
   }
 }
 
+function cleanupFailedRecord (System, key) {
+  const records = System.REGISTER_INTERNAL?.records;
+  const rec = records?.[key];
+  if (rec && !rec.module && !rec.linkRecord && (rec.evalError || rec.loadError)) {
+    delete records[key];
+    if (System.loads && !System.get(key)) delete System.loads[key];
+    if (System.METADATA?._originalMetadata) delete System.METADATA._originalMetadata[key];
+    const pending = System.get('@lively-env')?.pendingExportChanges;
+    if (pending) delete pending[key];
+  }
+}
+
+function cleanupFailedRecords (System) {
+  const records = System.REGISTER_INTERNAL?.records;
+  if (!records) return;
+  for (const key of Object.keys(records)) cleanupFailedRecord(System, key);
+}
+
 async function importHook (proceed, name, parent) {
   // Frozen bundles use registry records rather than live module interfaces.
-  if (!isLivelyTranspiler(this.transpiler)) return proceed(name, parent);
-  const id = this.decanonicalize(name, parent);
-  // SystemJS returns cached modules before invoking the resolution hooks.
-  if (/\.(?:[cm]?js|jsx)(?:!cjs)?$/.test(id) && this.get(id)) {
-    classHolder.module(this, id).assertEnvironment();
+  if (isLivelyTranspiler(this.transpiler)) {
+    const id = this.decanonicalize(name, parent);
+    cleanupFailedRecord(this, id);
+    // SystemJS returns cached modules before invoking the resolution hooks.
+    if (/\.(?:[cm]?js|jsx)(?:!cjs)?$/.test(id) && this.get(id)) {
+      classHolder.module(this, id).assertEnvironment();
+    }
+  } else {
+    cleanupFailedRecord(this, name);
   }
-  return proceed(name, parent);
+  try {
+    return await proceed(name, parent);
+  } catch (err) {
+    cleanupFailedRecords(this);
+    throw err;
+  }
 }
 
 async function normalizeHook (proceed, name, parent, parentAddress) {
