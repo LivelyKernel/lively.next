@@ -138,7 +138,7 @@ function runEval (code, options, thenDo) {
 
   // 3. Now really run eval!
   try {
-    typeof $world !== 'undefined' && $world.get('log') && ($world.get('log').textString = code);
+    typeof $world !== 'undefined' && typeof $world.get === 'function' && $world.get('log') && ($world.get('log').textString = code);
     returnedValue = _eval.call(options.context, code, options.topLevelVarRecorder, options.originalSource || originalSource);
   } catch (e) { returnedError = e; }
 
