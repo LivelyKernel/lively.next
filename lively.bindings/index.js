@@ -1,36 +1,6 @@
 import { string, arr, Closure, obj } from 'lively.lang';
 import ExpressionSerializer from 'lively.serializer2/plugins/expression-serializer.js';
-
-function freeIdentifiersOfFunctionSource (funcSource) {
-  let astMod = typeof lively !== 'undefined' && lively.ast;
-  if (!astMod && typeof System !== 'undefined' && typeof System.get === 'function' && typeof System.decanonicalize === 'function') {
-    try { astMod = System.get(System.decanonicalize('lively.ast')); } catch (_) {}
-  }
-  if (astMod?.parseFunction && astMod?.query?.topLevelDeclsAndRefs) {
-    try {
-      const fnAst = astMod.parseFunction(funcSource);
-      const program = { type: 'Program', body: [{ type: 'ExpressionStatement', expression: fnAst }] };
-      return new Set(astMod.query.topLevelDeclsAndRefs(program).undeclaredNames);
-    } catch (_) {}
-  }
-  const stripped = funcSource
-    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ')
-    .replace(/(["'`])(?:\\.|(?!\1)[\s\S])*\1/g, ' ');
-  const paramMatch = stripped.match(/^(?:async\s+)?(?:function\b[^\(]*\(([^)]*)\)|\(([^)]*)\)\s*=>|([A-Za-z_$][\w$]*)\s*=>)/);
-  const params = new Set(
-    ((paramMatch && (paramMatch[1] || paramMatch[2] || paramMatch[3])) || '')
-      .split(/[\s,=:\[\]{}.]+/)
-      .filter(Boolean)
-  );
-  const body = paramMatch ? stripped.slice(paramMatch[0].length) : stripped;
-  const refs = new Set();
-  const re = /(?:^|[^.\w$])([A-Za-z_$][\w$]*)/g;
-  let m;
-  while ((m = re.exec(body))) {
-    if (!params.has(m[1])) refs.add(m[1]);
-  }
-  return refs;
-}
+import { freeIdentifiersOfFunctionSource } from './free-identifiers.js';
 
 function usesVarMapping (funcSource, varMapping) {
   if (!varMapping) return false;
@@ -45,8 +15,11 @@ export class AttributeConnection {
     this.init(source, sourceProp, target, targetProp, spec);
   }
 
+  get __dont_serialize__ () {
+    return ['isActive', 'converter', 'updater', '_converterFunc', '_updaterFunc'];
+  }
+
   init (source, sourceProp, target, targetProp, spec) {
-    this.doNotSerialize = ['isActive', 'converter', 'updater', '_converterFunc', '_updaterFunc'];
     this.sourceObj = source;
     this.sourceAttrName = sourceProp;
     this.targetObj = target;
