@@ -220,7 +220,7 @@ export function runEval (System, code, options) {
   // delay eval to ensure SystemJS module record
   if (!module.record()) {
     if (targetModule.startsWith('lively://')) {
-      module.ensureRecord();
+      module.ensureRecord(true);
     } else if (!options.sync && !options._moduleImported) {
       return System.import(targetModule)
         .catch(err => null)

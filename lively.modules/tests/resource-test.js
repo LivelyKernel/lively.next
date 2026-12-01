@@ -98,4 +98,27 @@ describe('lively:// workspace resources', () => {
       delete S.global.__workspaceFirstDoitProbe;
     }
   });
+
+  it('does not poison System.registry when importing a throwing lively:// module', async () => {
+    const throwingId = `${id}_throwing`;
+    const throwingUrl = `lively://my-virtual/${throwingId}.cp.js`;
+    morphs[throwingId] = { textString: 'export const y = 1;\nthrow new Error("virtual module boom");\n' };
+
+    let importError;
+    try { await S.import(throwingUrl); } catch (err) { importError = err; }
+    expect(importError).to.not.be.undefined;
+    expect(S.get(throwingUrl)).equals(undefined);
+    expect(S.loads?.[throwingUrl]).equals(undefined);
+    expect(S.REGISTER_INTERNAL.records[throwingUrl]).equals(undefined);
+    expect(module(S, throwingUrl)._evaluationsInProgress).equals(0);
+
+    morphs[throwingId].textString = 'export const y = 777;\n';
+    const recovered = await S.import(throwingUrl);
+    expect(recovered.y).equals(777);
+  });
+
+  it('detects namespace re-export syntax as esm format', () => {
+    const nsMod = module(S, 'local://workspace-resource-test/ns-reexport.js');
+    expect(nsMod.format('export * as ns from "./dep.js";\n')).equals('esm');
+  });
 });
