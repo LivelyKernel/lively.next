@@ -1,10 +1,191 @@
 /*global System*/
 import fs from "fs";
+import http from "node:http";
+import https from "node:https";
 import path, { join } from "path";
+import { setTimeout as nodeSetTimeout, clearTimeout as nodeClearTimeout } from "node:timers";
 import { fileURLToPath, pathToFileURL } from "url";
+import zlib from "node:zlib";
 let Generator;
 const jspmAvailabilityCache = new Map();
 const JSPM_AVAILABILITY_TTL = 60 * 1000;
+const NODE_HTTP_TIMEOUT_MS = 30 * 1000;
+const NODE_HTTP_MAX_REDIRECTS = 10;
+const nodeHttpAgent = new http.Agent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 4, timeout: 5000 });
+const nodeHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16, maxFreeSockets: 4, timeout: 5000 });
+
+/** Normalize request headers from a Headers, tuple array, or plain object. */
+function normalizeRequestHeaders (rawHeaders) {
+  const result = {};
+  if (!rawHeaders) return result;
+  if (typeof rawHeaders.entries === 'function') {
+    for (const [key, value] of rawHeaders.entries()) result[key.toLowerCase()] = value;
+  } else if (Array.isArray(rawHeaders)) {
+    for (const [key, value] of rawHeaders) result[String(key).toLowerCase()] = String(value);
+  } else {
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      if (value !== undefined) result[key.toLowerCase()] = String(value);
+    }
+  }
+  return result;
+}
+
+/** Decompress a buffered HTTP response body according to `Content-Encoding`. */
+function decompressBody (raw, encoding) {
+  if (!raw.length || !encoding) return raw;
+  const kind = encoding.toLowerCase().trim();
+  if (kind === 'br') return zlib.brotliDecompressSync(raw);
+  if (kind === 'gzip' || kind === 'x-gzip') return zlib.gunzipSync(raw);
+  if (kind === 'deflate') {
+    try { return zlib.inflateSync(raw); } catch { return zlib.inflateRawSync(raw); }
+  }
+  return raw;
+}
+
+/**
+ * Pure `node:http`/`node:https` fetch adapter for `@jspm/generator` under NW.js.
+ * Inside NW.js's `--enable-node-worker` on Windows, Node's undici `fetch` can
+ * leave `response.arrayBuffer()` permanently pending after the socket closes,
+ * and a cross-realm Chromium `AbortSignal.timeout()` does not abort it.
+ */
+export async function nodeHttpFetch (inputUrl, init = {}) {
+  let currentUrl = typeof inputUrl === 'string' ? inputUrl : inputUrl.toString();
+  const method = (init.method || 'GET').toUpperCase();
+  const redirectMode = init.redirect || 'follow';
+  const baseHeaders = normalizeRequestHeaders(init.headers);
+  if (method !== 'HEAD' && !('accept-encoding' in baseHeaders)) {
+    baseHeaders['accept-encoding'] = 'br, gzip, deflate';
+  }
+  const timeoutMs = init.timeout ?? NODE_HTTP_TIMEOUT_MS;
+  const initialOrigin = new URL(currentUrl).origin;
+
+  for (let redirects = 0; redirects <= NODE_HTTP_MAX_REDIRECTS; redirects++) {
+    const parsed = new URL(currentUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Unsupported protocol for nodeHttpFetch: ${parsed.protocol}`);
+    }
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const agent = parsed.protocol === 'https:' ? nodeHttpsAgent : nodeHttpAgent;
+    const requestHeaders = { ...baseHeaders };
+    if (parsed.origin !== initialOrigin) delete requestHeaders.authorization;
+
+    const result = await new Promise((resolve, reject) => {
+      if (init.signal?.aborted) {
+        reject(init.signal.reason || new Error(`Request aborted for ${currentUrl}`));
+        return;
+      }
+      let settled = false;
+      let resRef = null;
+      let req = null;
+      let timer = null;
+      const cleanup = () => {
+        if (timer) nodeClearTimeout(timer);
+        if (init.signal && onAbort) {
+          try { init.signal.removeEventListener('abort', onAbort); } catch {}
+        }
+      };
+      const done = value => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const fail = err => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try { req?.destroy(); } catch {}
+        try { resRef?.destroy(); } catch {}
+        reject(err);
+      };
+      const onAbort = () => fail(init.signal?.reason || new Error(`Request aborted for ${currentUrl}`));
+      if (init.signal) {
+        try { init.signal.addEventListener('abort', onAbort, { once: true }); } catch {}
+      }
+
+      req = transport.request(parsed, { method, headers: requestHeaders, agent }, res => {
+        resRef = res;
+        const status = res.statusCode || 0;
+        const statusText = res.statusMessage || '';
+        const location = res.headers.location;
+        if (redirectMode !== 'manual' && location && [301, 302, 303, 307, 308].includes(status)) {
+          res.resume();
+          done({ redirect: new URL(location, currentUrl).href });
+          return;
+        }
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value === undefined) continue;
+          if (Array.isArray(value)) {
+            for (const entry of value) headers.append(key, entry);
+          } else {
+            headers.set(key, String(value));
+          }
+        }
+        if (method === 'HEAD' || status === 204 || status === 304) {
+          res.resume();
+          done({ status, statusText, headers, body: Buffer.alloc(0) });
+          return;
+        }
+        const chunks = [];
+        let ended = false;
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('error', fail);
+        res.on('end', () => {
+          ended = true;
+          try {
+            const raw = Buffer.concat(chunks);
+            const encoding = res.headers['content-encoding'];
+            const body = decompressBody(raw, encoding);
+            if (encoding) {
+              headers.delete('content-encoding');
+              headers.delete('content-length');
+            }
+            done({ status, statusText, headers, body });
+          } catch (err) {
+            fail(err);
+          }
+        });
+        res.on('close', () => {
+          if (!ended && !res.complete) {
+            fail(new Error(`Response closed prematurely for ${currentUrl}`));
+          }
+        });
+      });
+
+      timer = nodeSetTimeout(() => {
+        fail(new Error(`Request timed out after ${timeoutMs}ms for ${currentUrl}`));
+      }, timeoutMs);
+      req.on('error', fail);
+      req.end();
+    });
+
+    if (result.redirect) {
+      currentUrl = result.redirect;
+      continue;
+    }
+
+    const { status, statusText, headers, body } = result;
+    return {
+      url: currentUrl,
+      status,
+      statusText,
+      ok: status >= 200 && status < 300,
+      headers,
+      async arrayBuffer () {
+        return body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+      },
+      async text () {
+        return body.toString('utf8');
+      },
+      async json () {
+        return JSON.parse(body.toString('utf8'));
+      }
+    };
+  }
+
+  throw new Error(`Too many redirects for ${currentUrl}`);
+}
 
 // Deps that cannot be resolved via jspm.io CDN:
 // - native binary packages (platform-specific compiled addons)
@@ -78,7 +259,7 @@ async function isUnavailableOnJspm (url, fetchModule, availabilityCache) {
 
 export async function findUnavailableJspmPackages (
   importMap,
-  fetchModule = fetch,
+  fetchModule = process.versions?.nw ? nodeHttpFetch : fetch,
   availabilityCache = jspmAvailabilityCache
 ) {
   const urls = [...moduleUrlsIn(importMap)];
@@ -223,7 +404,11 @@ export async function generateImportMapForPackage (packageDir, { update = false 
   if (!update && cached && JSON.stringify(cached._dependencies) === JSON.stringify(dependencies) && Array.isArray(cached._modules) && mappedModules.every(url => cached._modules.includes(url))) {
     return cached;
   }
-  if (!Generator) ({ Generator } = await import('@jspm/generator'));
+  if (!Generator) {
+    const jspm = await import('@jspm/generator');
+    Generator = jspm.Generator;
+    if (process.versions?.nw) jspm.setFetch(nodeHttpFetch);
+  }
   const providers = { ...cached?._providers };
   const failed = {};
   // Reuse previously selected URLs, except when refreshing or changing providers.
