@@ -165,11 +165,7 @@ export function newMorphId (classOrClassName) {
   return prefix + '_' + string.newUUID().replace(/-/g, '_');
 }
 
-async function lazyInspect (obj) {
-  // lazy load
-  const { openInWindow: realInspect } = await System.import('lively.ide/js/inspector/ui.cp.js');
-  inspect = realInspect; // eslint-disable-line no-use-before-define
-  return realInspect({ targetObject: obj });
+export async function inspect (obj) {
+  const { openInWindow } = await System.import('lively.ide/js/inspector/ui.cp.js');
+  return openInWindow({ targetObject: obj });
 }
-
-export let inspect = lazyInspect;
