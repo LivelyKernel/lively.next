@@ -167,6 +167,129 @@ const exportsOfScopes = new WeakMap();
 // The functions that the top-level declarations of a module source define, per top-level scope of the source.
 const functionsOfScopes = new WeakMap();
 const isFunctionExpression = node => node?.type === 'ArrowFunctionExpression' || node?.type === 'FunctionExpression';
+const managedPropertyAccessorSym = Symbol.for('lively-managed-property-accessor');
+const managedPropertyOriginalSym = Symbol.for('lively-managed-property-original');
+const nestedScopeNodeTypes = new Set([
+  'FunctionExpression', 'ArrowFunctionExpression', 'FunctionDeclaration',
+  'ClassExpression', 'ClassDeclaration', 'ObjectMethod', 'ClassMethod', 'ClassPrivateMethod'
+]);
+
+function ownReturnStatements (node, out = []) {
+  if (!node || typeof node !== 'object') return out;
+  if (node.type === 'ReturnStatement') { out.push(node); return out; }
+  if (nestedScopeNodeTypes.has(node.type)) return out;
+  for (const child of childNodes(node)) ownReturnStatements(child, out);
+  return out;
+}
+
+/**
+ * Inspect `fnNode` for class/lexical references needed to record a managed-property accessor on toggle:
+ * whether it uses `super`, references `className`, or (for an arrow) captures lexical `this`/`arguments`.
+ */
+function inspectManagedAccessor (fnNode, className) {
+  let usesSuper = false, usesClassName = false, lexicalFlags = 0, usesArguments = false;
+  const isArrow = fnNode.type === 'ArrowFunctionExpression';
+  const walkAll = node => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'Super') usesSuper = true;
+    if (className && node.type === 'Identifier' && node.name === className) usesClassName = true;
+    for (const child of childNodes(node)) {
+      if (child.type === 'ClassExpression' || child.type === 'ClassDeclaration') continue;
+      walkAll(child);
+    }
+  };
+  walkAll(fnNode);
+  if (isArrow) {
+    const walkArrow = (node, parent) => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type === 'ThisExpression' || node.type === 'Super') lexicalFlags |= 1;
+      if (node.type === 'Identifier' && node.name === 'arguments' &&
+          !(parent?.type === 'MemberExpression' && !parent.computed && parent.property === node) &&
+          !(parent?.type === 'Property' && !parent.computed && parent.key === node)) {
+        usesArguments = true;
+      }
+      for (const child of childNodes(node)) {
+        if (nestedScopeNodeTypes.has(child.type) && child.type !== 'ArrowFunctionExpression') continue;
+        walkArrow(child, node);
+      }
+    };
+    for (const child of childNodes(fnNode)) walkArrow(child, fnNode);
+  }
+  return { usesSuper, usesClassName, lexicalFlags, usesArguments };
+}
+
+/**
+ * Map `propKey:get` / `propKey:set` to the inline accessor metadata inside a class's `static get properties ()`,
+ * when that getter has a single return statement returning an object literal.
+ */
+function managedPropertyAccessorsOf (propsMethod, className) {
+  const accessors = new Map();
+  if (!propsMethod) return accessors;
+  const isAcorn = propsMethod.type === 'MethodDefinition';
+  const fn = isAcorn ? propsMethod.value : propsMethod;
+  const body = fn?.body?.body;
+  if (!Array.isArray(body)) return accessors;
+  const returns = [];
+  for (const stmt of body) ownReturnStatements(stmt, returns);
+  if (returns.length !== 1 || returns[0].argument?.type !== 'ObjectExpression') return accessors;
+  const singleReturn = body.length === 1 && body[0] === returns[0];
+  let propsScope;
+  if (!singleReturn && isAcorn) {
+    try { propsScope = query.resolveReferences(query.scopes(fn)); } catch (error) { propsScope = null; }
+  }
+  const capturesLocal = fnNode => {
+    if (singleReturn) return false;
+    if (!propsScope) return true;
+    for (const [ref, { decl }] of propsScope.resolvedRefMap) {
+      if (ref.start < fnNode.start || ref.end > fnNode.end || !decl) continue;
+      if (decl.start >= fn.start && decl.end <= fn.end &&
+          !(decl.start >= fnNode.start && decl.end <= fnNode.end)) return true;
+    }
+    return false;
+  };
+  for (const prop of returns[0].argument.properties) {
+    if (prop.computed || (prop.type !== 'Property' && prop.type !== 'ObjectProperty')) continue;
+    if (prop.type === 'Property' && prop.kind !== 'init') continue;
+    if (prop.value?.type !== 'ObjectExpression') continue;
+    const propKey = prop.key.name ?? String(prop.key.value);
+    for (const acc of prop.value.properties) {
+      if (acc.computed) continue;
+      let accKey, isMethod, start, end, fnNode;
+      if (acc.type === 'Property' && acc.kind === 'init' && isFunctionExpression(acc.value)) {
+        accKey = acc.key.name ?? String(acc.key.value);
+        isMethod = !!acc.method;
+        start = isMethod ? acc.start : acc.value.start;
+        end = isMethod ? acc.end : acc.value.end;
+        fnNode = acc.value;
+      } else if (acc.type === 'ObjectMethod' && acc.kind === 'method') {
+        accKey = acc.key.name ?? String(acc.key.value);
+        isMethod = true;
+        start = acc.start;
+        end = acc.end;
+        fnNode = acc;
+      } else if (acc.type === 'ObjectProperty' && isFunctionExpression(acc.value)) {
+        accKey = acc.key.name ?? String(acc.key.value);
+        isMethod = false;
+        start = acc.value.start;
+        end = acc.value.end;
+        fnNode = acc.value;
+      } else continue;
+      if (accKey !== 'get' && accKey !== 'set') continue;
+      accessors.set(propKey + ':' + accKey, {
+        propKey,
+        kind: accKey,
+        isMethod,
+        isAcorn,
+        start,
+        end,
+        unsupported: isAcorn ? unsupportedMethodSyntax(fnNode) : undefined,
+        capturesLocal: capturesLocal(fnNode),
+        ...inspectManagedAccessor(fnNode, className)
+      });
+    }
+  }
+  return accessors;
+}
 /**
  * The functions that the top-level declarations of the module source of `scope` (see sourceExports) write:
  * `functions` maps each variable declared with an arrow function or a function expression to that node, or to null
@@ -224,7 +347,11 @@ function compilerReferencesResolved (source, { recorderName, sourceAccessorName 
   const module = () => member(identifier(recorderName), '__currentLivelyModule');
   const call = name => ({ type: 'CallExpression', callee: member(module(), name), arguments: [] });
   const named = (node, key) => !node.computed && (node.type === 'MemberExpression' || key === 'key');
-  const ast = parseFunction(source);
+  let ast;
+  try { ast = parseFunction(source); } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    ast = parseMethod(source).value;
+  }
   for (const nodes = [ast]; nodes.length;) {
     const node = nodes.pop();
     for (const [key, value] of Object.entries(node)) {
@@ -981,7 +1108,11 @@ class ModuleInterface {
         if (functions.has(name) && !intercepted(value)) native.push(name);
         continue;
       }
-      if (meta.kind === 'class' || value[Symbol.for('__LivelyClassName__')]) changes.push(...this.debugClassChanges(value, meta));
+      if (meta.kind === 'class' || value[Symbol.for('__LivelyClassName__')]) {
+        const unrecorded = new Set();
+        changes.push(...this.debugClassChanges(value, meta, undefined, unrecorded));
+        if (unrecorded.size) native.push(name + '.' + (unrecorded.size > 1 ? '{' + [...unrecorded].sort().join(', ') + '}' : [...unrecorded][0]));
+      }
       else {
         changes.push(() => {
           const bindings = value[Symbol.for('lively-debug-bindings')];
@@ -1061,18 +1192,23 @@ class ModuleInterface {
     const classNode = this.classNodeOfSource(meta), offset = start - 1, members = classNode?.body.body || [];
     const methods = members.filter(method => ['MethodDefinition', 'ClassMethod', 'ClassPrivateMethod'].includes(method.type));
     const privateNames = new Set(members.flatMap(member => member.key?.type === 'PrivateIdentifier' ? [member.key.name] : []));
+    const planMethods = methods.map(method => ({
+      method,
+      computed: method.computed && (method.static ? 'static ' : '') + '[' + moduleSource.slice(offset + method.key.start, offset + method.key.end) + ']',
+      key: method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : !method.computed && methodKey(method.key),
+      kind: method.kind === 'get' || method.kind === 'set' ? method.kind : 'value',
+      // A method that only the transpiler reads, such as one with JSX, is compiled from its compiled source.
+      unsupported: method.type === 'MethodDefinition' ? unsupportedMethodSyntax(method.value) : undefined,
+      privateNames: [...privateNames].filter(name => method.key.type !== 'PrivateIdentifier' || name !== method.key.name)
+    }));
+    const propsEntry = planMethods.find(({ method, computed, key, kind }) =>
+      method.static && !computed && kind === 'get' && key === 'properties');
     const plan = {
       classNode,
       name: classNode?.id?.name,
-      methods: methods.map(method => ({
-        method,
-        computed: method.computed && (method.static ? 'static ' : '') + '[' + moduleSource.slice(offset + method.key.start, offset + method.key.end) + ']',
-        key: method.kind === 'constructor' ? Symbol.for('lively-instance-initialize') : !method.computed && methodKey(method.key),
-        kind: method.kind === 'get' || method.kind === 'set' ? method.kind : 'value',
-        // A method that only the transpiler reads, such as one with JSX, is compiled from its compiled source.
-        unsupported: method.type === 'MethodDefinition' ? unsupportedMethodSyntax(method.value) : undefined,
-        privateNames: [...privateNames].filter(name => method.key.type !== 'PrivateIdentifier' || name !== method.key.name)
-      }))
+      privateNames: [...privateNames],
+      methods: planMethods,
+      managedAccessors: managedPropertyAccessorsOf(propsEntry?.method, classNode?.id?.name)
     };
     plans.set(key, plan);
     return plan;
@@ -1126,7 +1262,7 @@ class ModuleInterface {
    * recorded with its bindings, keep their recording; a function that other code installed in place
    * of a method runs as it is. The definitions of a class by one evaluation of its module warn once.
    */
-  debugClassChanges (klass, meta, bindings) {
+  debugClassChanges (klass, meta, bindings, unrecorded) {
     if (!meta?.moduleSource) return [];
     if (bindings === undefined && debugRecordedDefinitions.has(klass) && debugRecordedDefinitions.get(klass) === meta.evalId) return [];
     const source = meta.moduleSource, plan = this.debugClassPlan(meta), offset = meta.start - 1;
@@ -1170,6 +1306,71 @@ class ModuleInterface {
         current[kind] = this.recordDebugClosure(func, classCells, offset + method.start, offset + method.end, source, String(key));
         Object.defineProperty(holder, key, current);
       });
+    }
+    // Wrap inline managed-property accessors on classes compiled without debugging (e.g. module toggle).
+    if (bindings === undefined && !warnings.length && klass.prototype) {
+      for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(klass.prototype))) {
+        for (const kind of ['get', 'set']) {
+          const installed = descriptor[kind];
+          const constrained = installed?.[managedPropertyOriginalSym];
+          const func = constrained || installed;
+          const ma = typeof func === 'function' && func[managedPropertyAccessorSym];
+          if (!ma || ma.key !== key || ma.kind !== kind || func[Symbol.for('lively-debug-interception')]) continue;
+          const owner = ma.owner;
+          let targetPlan, targetOffset;
+          if (owner === klass) {
+            targetPlan = plan;
+            targetOffset = offset;
+          } else {
+            const ownerMeta = owner?.[Symbol.for('lively-object-meta')];
+            if (!ownerMeta || ownerMeta.moduleSource !== source) continue;
+            targetPlan = this.debugClassPlan(ownerMeta);
+            targetOffset = ownerMeta.start - 1;
+          }
+          const canUpdate = constrained
+            ? !!Object.getOwnPropertyDescriptor(installed, managedPropertyOriginalSym)?.writable
+            : descriptor.configurable;
+          if (!canUpdate) {
+            if (owner === klass) fixed.add(key);
+            continue;
+          }
+          const entry = targetPlan.managedAccessors?.get(key + ':' + kind);
+          if (!entry || entry.capturesLocal || entry.usesArguments) {
+            if (owner === klass && unrecorded) unrecorded.add(key);
+            continue;
+          }
+          if (entry.unsupported) {
+            if (owner === klass) {
+              warnings.push([`Could not enable Lively debugger for ${key} in ${this.id}; running natively`,
+                new Error(`The Lively debugger cannot run ${entry.unsupported} syntax`)]);
+            }
+            continue;
+          }
+          changes.push(() => {
+            if (entry.isAcorn && targetPlan.privateNames.length) {
+              Object.defineProperty(func, Symbol.for('lively-debug-private-names'), {value: targetPlan.privateNames, configurable: true});
+            } else if (!entry.isAcorn) {
+              Object.defineProperty(func, Symbol.for('lively-debug-function-source'), {value: compilerReferencesResolved(func.toString(), this), configurable: true});
+            }
+            const cells = {};
+            if (entry.usesSuper) cells.__lively_class__ = declaringClassCell(owner);
+            if (entry.usesClassName && targetPlan.name && this.evaluationRecorder()[targetPlan.name] !== owner) {
+              cells[targetPlan.name] = declaringClassCell(owner);
+            }
+            const start = targetOffset + entry.start, end = targetOffset + entry.end;
+            const wrapped = entry.isMethod
+              ? this.recordDebugMethod(func, cells, start, end, source, kind)
+              : this.recordDebugClosure(func, cells, start, end, source, kind, entry.lexicalFlags & 1 ? owner : undefined, undefined, undefined, false, entry.lexicalFlags);
+            if (constrained) {
+              installed[managedPropertyOriginalSym] = wrapped;
+            } else {
+              const current = Object.getOwnPropertyDescriptor(klass.prototype, key);
+              current[kind] = wrapped;
+              Object.defineProperty(klass.prototype, key, current);
+            }
+          });
+        }
+      }
     }
     if (fixed.size) {
       warnings.push([`[lively.modules] Methods of the class ${name} in ${this.id} that cannot be redefined run ` +

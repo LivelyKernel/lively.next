@@ -212,9 +212,15 @@ export function inferFunctionNames(node) {
         if (child.type === 'Property' && functionExpressionTypes.includes(child.value.type) && !child.value.id) {
             const key = child.key, symbol = key.type === 'MemberExpression' && !key.computed && key.object.name === 'Symbol';
             const name = !child.computed ? key.name ?? String(key.value) : symbol ? '[Symbol.' + key.property.name + ']' : undefined;
-            if (name !== undefined) child.value.inferredName = child.kind === 'init' ? name : child.kind + ' ' + name;
+            if (name !== undefined) {
+                child.value.inferredName = child.kind === 'init' ? name : child.kind + ' ' + name;
+                if (!child.computed && (child.kind === 'get' || child.kind === 'set')) Object.assign(child.value, {accessorKind: child.kind, accessorKey: name});
+            }
             // The source of a method or accessor starts at its property, with its kind and key.
-            if ((child.method || child.kind !== 'init') && typeof child.source === 'string') child.value.methodSource = child.source;
+            if (child.method || child.kind !== 'init') {
+                if (typeof child.source === 'string') child.value.methodSource = child.source;
+                if (typeof child.start === 'number') child.value.methodStart = child.start;
+            }
         }
         if (child.type === 'VariableDeclarator' && child.id.type === 'Identifier') name(child.init, child.id.name);
         if (child.type === 'AssignmentExpression' && child.left.type === 'Identifier' && ['=', '&&=', '||=', '??='].includes(child.operator))

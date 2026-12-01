@@ -1,6 +1,6 @@
 import { stackCaptureMode, interceptionRunsNatively, enableDebugSupport, disableDebugSupport, debugSupportEnabled, Continuation, setNativeBoundaryRuntime, callAtNativeBoundary, resumePast } from './stackReification.js';
 import { getCurrentASTRegistry } from './rewriter.js';
-import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, callOf, continueCall, writtenToString, adoptConstructor, withComputation, newComputation, computationNumber, lastComputationNumber, withoutAssignments } from './exception.js';
+import { withDebugModule, markInstrumented, nativeCaller, withNativeCaller, nativeCallerCannotWait, nativeFrameClosure, callOf, continueCall, writtenToString, adoptConstructor, withComputation, newComputation, computationNumber, lastComputationNumber, withoutAssignments, attachUnwindMetadata, interceptionSuppressed } from './exception.js';
 
 const constructorKey = Symbol.for('lively-debug-constructor'), superclassKey = Symbol.for('lively-instance-superclass'),
   initializerKey = Symbol.for('lively-instance-initialize');
@@ -178,7 +178,7 @@ export function installModuleDebugger (System, { open } = {}) {
           : Reflect.apply(func, receiver, args)), async, true)
         : runNatively(receiver, args, newTarget);
       const call = (receiver, args, newTarget) => {
-        if (preparing || !module.debuggingEnabled) return runWithoutDebugger(receiver, args, newTarget, isAsync(func));
+        if (preparing || interceptionSuppressed() || !module.debuggingEnabled) return runWithoutDebugger(receiver, args, newTarget, isAsync(func));
         // A call by native iteration or parameter initialization and a conversion cannot wait for the debugger: a function
         // that instrumented code created runs a conversion past its stops here, the compiled function of another one as
         // the call that it continues (see callOf).
@@ -199,11 +199,7 @@ export function installModuleDebugger (System, { open } = {}) {
             if (result?.isManagedGenerator) result.debuggerRuntime = runtime;
             return result;
           } catch (error) {
-            const unwind = error && (error.isUnwindException ? error : error.unwindException);
-            if (newTarget && unwind) {
-              const info = unwind.frameInfo.find(info => getCurrentASTRegistry()[info[4]]?.[info[5]] === compiled._cachedAst);
-              if (info) info.newTarget = newTarget;
-            }
+            attachUnwindMetadata(error, compiled, {newTarget, managedAccessor: func[Symbol.for('lively-managed-property-accessor')]});
             throw error;
           }
         }));
@@ -238,8 +234,8 @@ export function installModuleDebugger (System, { open } = {}) {
         get (target, key, receiver) {
           if (key === Symbol.for('lively-debug-interception')) return true;
           if (key === 'toString') return writtenToString(target);
-          if (key === Symbol.for('lively-debug-async')) return !preparing && module.debuggingEnabled && isAsync(prepare());
-          if (['livelyDebuggingEnabled', '_cachedAst', '_cachedScopeObject'].includes(key) && !preparing && module.debuggingEnabled) return prepare()[key];
+          if (key === Symbol.for('lively-debug-async')) return !preparing && !interceptionSuppressed() && module.debuggingEnabled && isAsync(prepare());
+          if (['livelyDebuggingEnabled', '_cachedAst', '_cachedScopeObject'].includes(key) && !preparing && !interceptionSuppressed() && module.debuggingEnabled) return prepare()[key];
           return Reflect.get(target, key, receiver);
         },
         apply (target, receiver, args) {

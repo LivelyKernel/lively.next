@@ -655,43 +655,506 @@ describe('suspended continuation and closure persistence', function () {
     }
   });
 
-  it('restarts and applies the getter of a managed property, not the get method of its receiver, in a live and a restored stop', async () => {
+  it('restarts and applies the getter and setter of a managed property, not the get or set method of its receiver, in a live and a restored stop', async () => {
     const file = resource('local://closure-persistence/managed.js'), mod = System.get('@lively-env').moduleEnv(file.url);
     const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
     runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
     System.debuggerInterception = true;
-    // Gauge has the managed property level, whose getter stops once; its superclass Named has a get(name) method, as
-    // Morph does. After an edit of the getter, the live stop refuses both actions, and the restored one continues in the
-    // getter as it ran.
-    const source = 'class Named { get (name) { return "GET " + name; } }\n' +
+    // Gauge has the managed property level, whose getter and setter stop once; its superclass Named has get(name) and
+    // set(name, v) methods, as Morph does. The edit also introduces a reference to the module binding `factor`.
+    const source = 'const factor = 100;\n' +
+      'class Named { get (name) { return "GET " + name; } set (name, v) { return "SET " + name + ":" + v; } }\n' +
       'class Gauge extends Named {\n' +
+      '  static get properties () {\n' +
+      '    return {\n' +
+      '      level: {\n' +
+      '        get () { if (this.stops) { this.stops--; debugger; } return this._state.level; },\n' +
+      '        set (v) { if (this.stops) { this.stops--; debugger; } this._state.level = v; this.scaled = v * 2; }\n' +
+      '      }\n' +
+      '    };\n' +
+      '  }\n' +
+      '}\n' +
+      'export const scenarios = {\n' +
+      '  getter: () => { const g = new Gauge(); g._state = { level: 3 }; g.stops = 1; return g.level; },\n' +
+      '  setter: () => { const g = new Gauge(); g._state = { level: 0 }; g.stops = 1; g.level = 5; return g.scaled; }\n' +
+      '};\n';
+    const edited = source.replace('return this._state.level;', 'return this._state.level * factor;')
+      .replace('this.scaled = v * 2;', 'this.scaled = v * 3;');
+    const removedGetter = source.replace(
+      'get () { if (this.stops) { this.stops--; debugger; } return this._state.level; },\n', '');
+    const removedProperty = source.replace(/level: \{[\s\S]*?\n      \}/, '');
+    await file.write(source);
+    try {
+      const {scenarios} = await System.import(file.url), results = {live: [], restored: []};
+      for (const [kind, outcomes] of Object.entries(results)) {
+        for (const name of ['getter', 'setter']) {
+          for (const [action, edit] of [['restartFrame', false], ['applySavedMethod', false], ['restartFrame', true], ['applySavedMethod', true]]) {
+            await mod.changeSource(source, {doSave: false});
+            const pending = scenarios[name](), {continuation, callbacks} = stops.shift();
+            const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+            if (edit) await mod.changeSource(edited, {doSave: false});
+            let result, failure;
+            try { result = await stopped[action](); } catch (error) { failure = error.message.split(':')[0]; }
+            for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
+            callbacks.onComplete(result?.isContinuation ? undefined : result);
+            outcomes.push([name, action, edit, failure || await Promise.resolve(pending).catch(error => 'rejected: ' + error.message)]);
+          }
+        }
+      }
+      const expected = [
+        ['getter', 'restartFrame', false, 3], ['getter', 'applySavedMethod', false, 3],
+        ['getter', 'restartFrame', true, 300], ['getter', 'applySavedMethod', true, 300],
+        ['setter', 'restartFrame', false, 10], ['setter', 'applySavedMethod', false, 10],
+        ['setter', 'restartFrame', true, 15], ['setter', 'applySavedMethod', true, 15]];
+      expect(results, JSON.stringify(results)).deep.equals({live: expected, restored: expected});
+
+      // Removing the custom getter (falling back to auto-generated getter) or removing the property refuses cleanly.
+      const refusal = 'The debugger cannot find the saved source of the selected frame, which runs the getter of the managed property level';
+      for (const variant of [removedGetter, removedProperty]) {
+        for (const kind of ['live', 'restored']) {
+          for (const action of ['restartFrame', 'applySavedMethod']) {
+            await mod.changeSource(source, {doSave: false});
+            const pending = scenarios.getter(), {continuation, callbacks} = stops.shift();
+            const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+            await mod.changeSource(variant, {doSave: false});
+            let failure;
+            try { await stopped[action](); } catch (error) { failure = error.message.split(':')[0]; }
+            callbacks.onCancel();
+            await pending;
+            expect(failure, `${kind} ${action}`).equals(refusal);
+          }
+        }
+      }
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await file.remove();
+    }
+  });
+
+  it('restarts and applies an inherited managed property accessor on a subclass when its declaring superclass is edited', async () => {
+    const dir = 'local://closure-persistence/inherited-managed/';
+    const baseFile = resource(dir + 'base.js'), subFile = resource(dir + 'sub.js');
+    const baseMod = System.get('@lively-env').moduleEnv(baseFile.url), subMod = System.get('@lively-env').moduleEnv(subFile.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    const baseSource = 'export class Base {\n' +
+      '  static get properties () {\n' +
+      '    return {\n' +
+      '      level: {\n' +
+      '        defaultValue: 1,\n' +
+      '        get () { if (this.stops) { this.stops--; debugger; } return this._state.level; },\n' +
+      '        set (v) { if (this.stops) { this.stops--; debugger; } this._state.level = v; this.scaled = v * 2; }\n' +
+      '      }\n' +
+      '    };\n' +
+      '  }\n' +
+      '}\n';
+    const baseEdited = baseSource.replace('return this._state.level;', 'return this._state.level + 10;')
+      .replace('this.scaled = v * 2;', 'this.scaled = v * 5;');
+    const subSource = 'import { Base } from "./base.js";\n' +
+      'export class Sub extends Base {\n' +
+      '  static get properties () { return { level: { defaultValue: 5 }, other: { defaultValue: 1 } }; }\n' +
+      '}\n' +
+      'export class SubOverride extends Base {\n' +
       '  static get properties () {\n' +
       '    return { level: { get () { if (this.stops) { this.stops--; debugger; } return this._state.level; } } };\n' +
       '  }\n' +
       '}\n' +
-      'export function read () { const g = new Gauge(); g._state = { level: 3 }; g.stops = 1; return g.level; }\n';
-    const edited = source.replace('return this._state.level;', 'return this._state.level * 100;');
-    const refusal = 'The debugger cannot find the saved source of the selected frame, which runs the getter or setter of a property list,' +
-      ' such as of a managed property';
+      'export const scenarios = {\n' +
+      '  subGet: () => { const s = new Sub(); s._state = { level: 3 }; s.stops = 1; return s.level; },\n' +
+      '  subSet: () => { const s = new Sub(); s._state = { level: 0 }; s.stops = 1; s.level = 4; return s.scaled; },\n' +
+      '  overrideGet: () => { const s = new SubOverride(); s._state = { level: 3 }; s.stops = 1; return s.level; },\n' +
+      '  overrideSet: () => { const s = new SubOverride(); s._state = { level: 0 }; s.stops = 1; s.level = 4; return s.scaled; }\n' +
+      '};\n';
+    const subEdited = subSource.replace('return this._state.level;', 'return this._state.level + 200;');
+    await baseFile.write(baseSource);
+    await subFile.write(subSource);
+    try {
+      const {scenarios} = await System.import(subFile.url), results = {live: [], restored: []};
+      for (const [kind, outcomes] of Object.entries(results)) {
+        for (const [name, editMod, editedSource] of [
+          ['subGet', baseMod, baseEdited],
+          ['subSet', baseMod, baseEdited],
+          ['overrideGet', subMod, subEdited],
+          ['overrideSet', baseMod, baseEdited]
+        ]) {
+          for (const action of ['restartFrame', 'applySavedMethod']) {
+            await baseMod.changeSource(baseSource, {doSave: false});
+            await subMod.changeSource(subSource, {doSave: false});
+            const pending = scenarios[name](), {continuation, callbacks} = stops.shift();
+            const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+            await editMod.changeSource(editedSource, {doSave: false});
+            let result = await stopped[action]();
+            for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
+            callbacks.onComplete(result?.isContinuation ? undefined : result);
+            outcomes.push([name, action, await pending]);
+          }
+        }
+      }
+      const expected = [
+        ['subGet', 'restartFrame', 13], ['subGet', 'applySavedMethod', 13],
+        ['subSet', 'restartFrame', 20], ['subSet', 'applySavedMethod', 20],
+        ['overrideGet', 'restartFrame', 203], ['overrideGet', 'applySavedMethod', 203],
+        ['overrideSet', 'restartFrame', 20], ['overrideSet', 'applySavedMethod', 20]];
+      expect(results, JSON.stringify(results)).deep.equals({live: expected, restored: expected});
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await subMod.unload();
+      await baseMod.unload();
+      await resource(dir).remove();
+    }
+  });
+
+  it('restarts and applies a managed property setter wrapped by enforceNumericConstraints in a live and a restored stop', async () => {
+    const file = resource('local://closure-persistence/constrained-managed.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    const source = 'class Meter {\n' +
+      '  static get properties () {\n' +
+      '    return {\n' +
+      '      level: {\n' +
+      '        enforceNumericConstraints: true, min: 0, max: 10,\n' +
+      '        set (v) { if (this.stops) { this.stops--; debugger; } this._state.level = v * 2; }\n' +
+      '      }\n' +
+      '    };\n' +
+      '  }\n' +
+      '}\n' +
+      'export function assign () { const m = new Meter(); m._state = { level: 0 }; m.stops = 1; m.level = 50; return m; }\n';
+    const edited = source.replace('this._state.level = v * 2;', 'this._state.level = v * 3;');
     await file.write(source);
     try {
-      const {read} = await System.import(file.url), results = {live: [], restored: []};
+      const {assign} = await System.import(file.url), results = {live: [], restored: []};
       for (const [kind, outcomes] of Object.entries(results)) {
         for (const [action, edit] of [['restartFrame', false], ['applySavedMethod', false], ['restartFrame', true], ['applySavedMethod', true]]) {
           await mod.changeSource(source, {doSave: false});
-          const pending = read(), {continuation, callbacks} = stops.shift();
+          assign();
+          const {continuation, callbacks} = stops.shift();
           const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
           if (edit) await mod.changeSource(edited, {doSave: false});
-          let result, failure;
-          try { result = await stopped[action](); } catch (error) { failure = error.message.split(':')[0]; }
+          let result = await stopped[action]();
           for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
           callbacks.onComplete(result?.isContinuation ? undefined : result);
-          outcomes.push([action, edit, failure || await Promise.resolve(pending).catch(error => 'rejected: ' + error.message)]);
+          outcomes.push([action, edit, stopped.currentFrame.getThis()._state.level]);
         }
       }
-      expect(results, JSON.stringify(results)).deep.equals({
-        live: [['restartFrame', false, 3], ['applySavedMethod', false, 3], ['restartFrame', true, refusal], ['applySavedMethod', true, refusal]],
-        restored: [['restartFrame', false, 3], ['applySavedMethod', false, 3], ['restartFrame', true, 3], ['applySavedMethod', true, 3]]});
+      const expected = [['restartFrame', false, 20], ['applySavedMethod', false, 20], ['restartFrame', true, 30], ['applySavedMethod', true, 30]];
+      expect(results, JSON.stringify(results)).deep.equals({live: expected, restored: expected});
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await file.remove();
+    }
+  });
+
+  it('handles string-literal "set up" methods, plain object get methods, non-intercepted get methods and local-class managed properties without misclassification', async () => {
+    const dir = 'local://closure-persistence/accessor-edge-cases/';
+    const file = resource(dir + 'edge.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const plainFile = resource(dir + 'plain.js'), plainMod = System.get('@lively-env').moduleEnv(plainFile.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    const plainSource = 'export class Direct { get (k) { return "plain " + k; } }\n';
+    const plainEdited = plainSource.replace('"plain " + k', '"edited plain " + k');
+    const source = 'import { Direct } from "./plain.js";\n' +
+      'class Named { get (name) { return "GET " + name; } }\n' +
+      'class Literal {\n' +
+      '  "set up" () { debugger; return "old setup"; }\n' +
+      '  set up (v) { this._up = v; }\n' +
+      '  get "get down" () { debugger; return "old down"; }\n' +
+      '}\n' +
+      'export const cache = { get (k) { debugger; return "old " + k; } };\n' +
+      'export const scenarios = {\n' +
+      '  setUp: () => new Literal()["set up"](),\n' +
+      '  getDown: () => new Literal()["get down"],\n' +
+      '  cacheGet: () => cache.get("a"),\n' +
+      '  stepIntoDirect: () => { const d = new Direct(); debugger; return d.get("z"); },\n' +
+      '  localManaged: () => {\n' +
+      '    class Local extends Named {\n' +
+      '      static get properties () { return { level: { get () { debugger; return 7; } } }; }\n' +
+      '    }\n' +
+      '    return new Local().level;\n' +
+      '  }\n' +
+      '};\n';
+    const edited = source.replace('"old setup"', '"new setup"').replace('"old down"', '"new down"')
+      .replace('"old " + k', '"edited " + k').replace('return 7;', 'return 9;');
+    await plainFile.write(plainSource);
+    await file.write(source);
+    try {
+      const exports = await System.import(file.url);
+      // 1. String-literal "set up" () {} and get "get down" () {} (live and restored).
+      const literalResults = {live: [], restored: []};
+      for (const [kind, outcomes] of Object.entries(literalResults)) {
+        for (const name of ['setUp', 'getDown']) {
+          for (const action of ['restartFrame', 'applySavedMethod']) {
+            await mod.changeSource(source, {doSave: false});
+            const pending = exports.scenarios[name](), {continuation, callbacks} = stops.shift();
+            const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+            await mod.changeSource(edited, {doSave: false});
+            let result = await stopped[action]();
+            for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
+            callbacks.onComplete(result?.isContinuation ? undefined : result);
+            outcomes.push([name, action, await pending]);
+          }
+        }
+      }
+      const expectedLiteral = [
+        ['setUp', 'restartFrame', 'new setup'], ['setUp', 'applySavedMethod', 'new setup'],
+        ['getDown', 'restartFrame', 'new down'], ['getDown', 'applySavedMethod', 'new down']];
+      expect(literalResults).deep.equals({live: expectedLiteral, restored: expectedLiteral});
+
+      // 2. Plain object { get (k) {} }: patched in place applies; module re-eval reports closure/function error (not managed property).
+      await mod.changeSource(source, {doSave: false});
+      {
+        const pending = exports.scenarios.cacheGet(), {continuation, callbacks} = stops.shift();
+        mod.recorder.cache.get = function get (k) { return 'patched ' + k; };
+        let result = await continuation.restartFrame();
+        while (result?.isContinuation) result = await result.resume();
+        callbacks.onComplete(result);
+        expect(await pending).equals('patched a');
+      }
+      await mod.changeSource(source, {doSave: false});
+      {
+        const pending = exports.scenarios.cacheGet(), {continuation, callbacks} = stops.shift();
+        await mod.changeSource(edited, {doSave: false});
+        let failure = '';
+        try { await continuation.applySavedMethod(); } catch (error) { failure = error.message; }
+        callbacks.onCancel();
+        await pending;
+        expect(failure).includes('closure or a function');
+        expect(failure).not.includes('managed property');
+      }
+
+      // 3. Step Into non-intercepted class method named get(k) applies saved edit.
+      await plainMod.changeSource(plainSource, {doSave: false});
+      await mod.changeSource(source, {doSave: false});
+      for (const action of ['restartFrame', 'applySavedMethod']) {
+        await plainMod.changeSource(plainSource, {doSave: false});
+        const pending = exports.scenarios.stepIntoDirect(), {continuation, callbacks} = stops.shift();
+        const entered = await (await continuation.stepOver()).stepInto();
+        await plainMod.changeSource(plainEdited, {doSave: false});
+        let result = await entered[action]();
+        for (let steps = 0; result?.isContinuation && !result.exception && steps < 5; steps++) result = await result.resume();
+        callbacks.onComplete(result?.isContinuation ? undefined : result);
+        expect(await pending, action).equals('edited plain z');
+      }
+
+      // 4. Local-class managed property: leniently serializes and refuses after edit without falling back to Named#get.
+      const refusal = 'The debugger cannot find the saved source of the selected frame, which runs the getter of the managed property level';
+      for (const kind of ['live', 'restored']) {
+        for (const action of ['restartFrame', 'applySavedMethod']) {
+          await mod.changeSource(source, {doSave: false});
+          const pending = exports.scenarios.localManaged(), {continuation, callbacks} = stops.shift();
+          const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+          await mod.changeSource(edited, {doSave: false});
+          let failure;
+          try { await stopped[action](); } catch (error) { failure = error.message.split(':')[0]; }
+          callbacks.onCancel();
+          await pending;
+          expect(failure, `${kind} ${action}`).equals(refusal);
+        }
+      }
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await plainMod.unload();
+      await resource(dir).remove();
+    }
+  });
+
+  it('handles mixin-class managed properties without serialization crashes or stale execution after edits', async () => {
+    const file = resource('local://closure-persistence/mixin-managed.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    const source = 'class Named { get (name) { return "NAMED:" + name; } }\n' +
+      'const AnonMixin = Base => class extends Base {\n' +
+      '  static get properties () {\n' +
+      '    return { level: { get () { if (this.stops) { this.stops--; debugger; } return this._state.level; } } };\n' +
+      '  }\n' +
+      '};\n' +
+      'const NamedMixin = Base => class Mixed extends Base {\n' +
+      '  static get properties () {\n' +
+      '    return { level: { get () { if (this.stops) { this.stops--; debugger; } return this._state.level + 1; } } };\n' +
+      '  }\n' +
+      '};\n' +
+      'export class AnonWidget extends AnonMixin(Named) {}\n' +
+      'export class NamedWidget extends NamedMixin(Named) {}\n' +
+      'export const scenarios = {\n' +
+      '  anon: () => { const w = new AnonWidget(); w._state = { level: 3 }; w.stops = 1; return w.level; },\n' +
+      '  named: () => { const w = new NamedWidget(); w._state = { level: 3 }; w.stops = 1; return w.level; }\n' +
+      '};\n';
+    const edited = source.replace('return this._state.level;', 'return this._state.level + 100;')
+      .replace('return this._state.level + 1;', 'return this._state.level + 200;');
+    await file.write(source);
+    try {
+      const {scenarios} = await System.import(file.url);
+      const refusal = 'The debugger cannot find the saved source of the selected frame, which runs the getter of the managed property level';
+      for (const sc of ['anon', 'named']) {
+        for (const kind of ['live', 'restored']) {
+          for (const action of ['restartFrame', 'applySavedMethod']) {
+            await mod.changeSource(source, {doSave: false});
+            const pending = scenarios[sc](), {continuation, callbacks} = stops.shift();
+            const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+            await mod.changeSource(edited, {doSave: false});
+            let failure;
+            try { await stopped[action](); } catch (error) { failure = error.message.split(':')[0]; }
+            callbacks.onCancel();
+            await pending;
+            expect(failure, `${sc} ${kind} ${action}`).equals(refusal);
+          }
+        }
+      }
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await mod.unload();
+      await file.remove();
+    }
+  });
+
+  it('keeps unchanged inherited accessors intact and applies edits across super.properties, helper descriptors and cache invalidation', async () => {
+    const dir = 'local://closure-persistence/managed-properties-patterns/';
+    const baseFile = resource(dir + 'base.js'), subFile = resource(dir + 'sub.js'), helperFile = resource(dir + 'helper.js');
+    const baseMod = System.get('@lively-env').moduleEnv(baseFile.url);
+    const subMod = System.get('@lively-env').moduleEnv(subFile.url);
+    const helperMod = System.get('@lively-env').moduleEnv(helperFile.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    const baseSource = 'export class Base {\n' +
+      '  static get properties () {\n' +
+      '    return { level: { get () { if (this.stops) { this.stops--; debugger; } return this._state.level; } } };\n' +
+      '  }\n' +
+      '}\n' +
+      'export function runBase () { const b = new Base(); b._state = { level: 3 }; b.stops = 1; return b.level; }\n';
+    const baseEdited = baseSource.replace('return this._state.level;', 'return this._state.level + 100;');
+    const subSource = 'import { Base } from "./base.js";\n' +
+      'export class PlainSub extends Base { static get properties () { return { other: { defaultValue: 1 } }; } }\n' +
+      'export class SpreadSub extends Base { static get properties () { return { ...super.properties, extra: { defaultValue: 2 } }; } }\n' +
+      'export function runPlain () { const s = new PlainSub(); s._state = { level: 3 }; s.stops = 1; return s.level; }\n' +
+      'export function runSpread () { const s = new SpreadSub(); s._state = { level: 3 }; s.stops = 1; return s.level; }\n';
+    const helperSource = 'function makeLevelProp () {\n' +
+      '  return { get () { if (this.stops) { this.stops--; debugger; } return this._state.level; } };\n' +
+      '}\n' +
+      'export class HelperGauge { static get properties () { return { level: makeLevelProp() }; } }\n' +
+      'export function runHelper () { const g = new HelperGauge(); g._state = { level: 3 }; g.stops = 1; return g.level; }\n';
+    const helperEdited = helperSource.replace('return this._state.level;', 'return this._state.level + 50;');
+    await baseFile.write(baseSource);
+    await subFile.write(subSource);
+    await helperFile.write(helperSource);
+    try {
+      const {PlainSub, SpreadSub, runPlain, runSpread} = await System.import(subFile.url);
+      const {Base, runBase} = baseMod.recorder;
+      const {HelperGauge, runHelper} = await System.import(helperFile.url);
+      const sym = Symbol.for('lively-managed-property-accessor');
+      const getDesc = klass => Object.getOwnPropertyDescriptor(klass.prototype, 'level').get;
+      expect(Object.prototype.hasOwnProperty.call(getDesc(PlainSub), '_cachedAst')).equals(false);
+      expect(Object.prototype.hasOwnProperty.call(getDesc(SpreadSub), '_cachedAst')).equals(false);
+      expect(Object.prototype.hasOwnProperty.call(getDesc(HelperGauge), '_cachedAst')).equals(false);
+      expect(getDesc(SpreadSub)[sym].owner).equals(Base);
+
+      // Unchanged PlainSub keeps frame.func identical in live and restored stops.
+      for (const kind of ['live', 'restored']) {
+        const pending = runPlain(), {continuation, callbacks} = stops.shift();
+        const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+        const prevFunc = stopped.currentFrame.func;
+        await stopped.applySavedMethod();
+        expect(stopped.currentFrame.func === prevFunc, `unchanged ${kind}`).equals(true);
+        let result = await stopped.resume();
+        while (result?.isContinuation) result = await result.resume();
+        callbacks.onComplete(result);
+        expect(await pending).equals(3);
+      }
+
+      // SpreadSub (...super.properties) applies edit when Base is edited in another module.
+      {
+        const pending = runSpread(), {continuation, callbacks} = stops.shift();
+        await baseMod.changeSource(baseEdited, {doSave: false});
+        let result = await (await continuation.applySavedMethod()).resume();
+        while (result?.isContinuation) result = await result.resume();
+        callbacks.onComplete(result);
+        expect(await pending).equals(103);
+      }
+
+      // Helper-built descriptor applies edit in live and restored stops.
+      for (const kind of ['live', 'restored']) {
+        await helperMod.changeSource(helperSource, {doSave: false});
+        const pending = runHelper(), {continuation, callbacks} = stops.shift();
+        const stopped = kind === 'restored' ? roundTrip(continuation) : continuation;
+        await helperMod.changeSource(helperEdited, {doSave: false});
+        let result = await (await stopped.applySavedMethod()).resume();
+        while (result?.isContinuation) result = await result.resume();
+        callbacks.onComplete(result);
+        expect(await pending, `helper ${kind}`).equals(53);
+      }
+
+      // Cache invalidation on Base keeps non-debugger accessors so Apply Saved Method continues to work.
+      await baseMod.changeSource(baseSource, {doSave: false});
+      const cacheSym = Symbol.for('lively.classes-properties-and-settings');
+      Base[cacheSym].classHierarchy = 'stale';
+      new Base().propertiesAndPropertySettings();
+      expect(Object.prototype.hasOwnProperty.call(getDesc(Base), '_cachedAst')).equals(false);
+      {
+        const pending = runBase(), {continuation, callbacks} = stops.shift();
+        await baseMod.changeSource(baseEdited, {doSave: false});
+        Base[cacheSym].classHierarchy = 'stale';
+        new Base().propertiesAndPropertySettings();
+        let result = await (await continuation.applySavedMethod()).resume();
+        while (result?.isContinuation) result = await result.resume();
+        callbacks.onComplete(result);
+        expect(await pending).equals(103);
+      }
+      expect(stops).length(0);
+    } finally {
+      runtime.open = open;
+      System.debuggerInterception = automatic;
+      await subMod.unload();
+      await baseMod.unload();
+      await helperMod.unload();
+      await resource(dir).remove();
+    }
+  });
+
+  it('does not collide computed object-literal accessors with static getters on restartFrame', async () => {
+    const file = resource('local://closure-persistence/computed-accessors.js'), mod = System.get('@lively-env').moduleEnv(file.url);
+    const runtime = installModuleDebugger(System), open = runtime.open, automatic = System.debuggerInterception, stops = [];
+    runtime.open = (continuation, callbacks) => { stops.push({continuation, callbacks}); };
+    System.debuggerInterception = true;
+    const source = 'const dynKey = "actualProp";\n' +
+      'export const topObj = {\n' +
+      '  stops: 0,\n' +
+      '  get dynKey () { return "WRONG_STATIC"; },\n' +
+      '  get [dynKey] () { if (this.stops) { this.stops--; debugger; } return "computed-ok"; },\n' +
+      '  get undefined () { return "WRONG_UNDEFINED"; },\n' +
+      '  get [Symbol.toStringTag] () { if (this.stops) { this.stops--; debugger; } return "symtag-ok"; }\n' +
+      '};\n' +
+      'export const scenarios = {\n' +
+      '  compDyn: () => { topObj.stops = 1; return topObj[dynKey]; },\n' +
+      '  compSymTag: () => { topObj.stops = 1; return topObj[Symbol.toStringTag]; }\n' +
+      '};\n';
+    await file.write(source);
+    try {
+      const {scenarios} = await System.import(file.url);
+      for (const [name, expected] of [['compDyn', 'computed-ok'], ['compSymTag', 'symtag-ok']]) {
+        const pending = scenarios[name](), {continuation, callbacks} = stops.shift();
+        const ast = continuation.currentFrame.func.getAst();
+        expect([ast.accessorKind, ast.accessorKey], name).deep.equals([undefined, undefined]);
+        let result = await continuation.restartFrame();
+        while (result?.isContinuation) result = await result.resume();
+        callbacks.onComplete(result);
+        expect(await pending, name).equals(expected);
+      }
       expect(stops).length(0);
     } finally {
       runtime.open = open;

@@ -60,6 +60,30 @@ const defaultPropertiesKey = 'properties';
 const defaultInstanceInitializerMethod = 'initializeProperties';
 const propertiesAndSettingsCacheSym = Symbol.for('lively.classes-properties-and-settings');
 const defaultPropertiesCacheSym = Symbol.for('lively.classes-default-properties');
+const managedPropertyAccessorSym = Symbol.for('lively-managed-property-accessor');
+const managedPropertyOriginalSym = Symbol.for('lively-managed-property-original');
+const objMetaSym = Symbol.for('lively-object-meta');
+const debuggerStateSym = Symbol.for('lively-debugger-state');
+
+function withoutDebuggerInterception (fn) {
+  const state = globalThis[debuggerStateSym];
+  if (!state) return fn();
+  state.suppressInterception = (state.suppressInterception || 0) + 1;
+  try { return fn(); } finally { state.suppressInterception--; }
+}
+
+function sameSourceMeta (a, b) {
+  return !!a && !!b && (a === b || typeof a.moduleSource === 'string' && a.moduleSource === b.moduleSource && a.start === b.start && a.end === b.end);
+}
+
+function sameAccessorDefinition (curr, prev) {
+  return curr === prev || typeof prev === 'function' && sameSourceMeta(curr[objMetaSym], prev[objMetaSym]);
+}
+
+function inheritedAccessorOwner (accessor, owner) {
+  const existing = accessor[managedPropertyAccessorSym]?.owner;
+  return existing && existing !== owner && owner.prototype instanceof existing ? existing : owner;
+}
 
 const defaultPropertySettings = {
   defaultSetter: null,
@@ -85,7 +109,7 @@ function hasManagedProperties (klass) {
 }
 
 export function prepareClassForManagedPropertiesAfterCreation (klass) {
-  let { properties, propertySettings } = propertiesAndSettingsInHierarchyOf(klass);
+  let { properties, propertySettings, accessorOwners } = propertiesAndSettingsInHierarchyOf(klass);
   klass[propertiesAndSettingsCacheSym] = {
     properties,
     order: obj.sortKeysWithBeforeAndAfterConstraints(properties),
@@ -98,10 +122,10 @@ export function prepareClassForManagedPropertiesAfterCreation (klass) {
                'a valid property descriptor map');
     return;
   }
-  prepareClassForProperties(klass, propertySettings, properties);
+  prepareClassForProperties(klass, propertySettings, properties, accessorOwners);
 }
 
-function prepareClassForProperties (klass, propertySettings, properties) {
+function prepareClassForProperties (klass, propertySettings, properties, accessorOwners = {}) {
   ensurePropertyInitializer(klass);
 
   let {
@@ -114,13 +138,21 @@ function prepareClassForProperties (klass, propertySettings, properties) {
 
   keys.forEach(key => {
     let descriptor = properties[key];
+    let owners = accessorOwners[key];
 
     // ... define a getter to the property for the outside world...
     let hasGetter = myProto.hasOwnProperty(key) && myProto.__lookupGetter__(key);
     if (!hasGetter || hasGetter._wasGenerated) {
+      let hasUserGetter = typeof descriptor.get === 'function';
       let getter = descriptor.get ||
                 (typeof defaultGetter === 'function' && function () { return defaultGetter.call(this, key); }) ||
                 function () { return this[valueStoreProperty][key]; };
+      if (hasUserGetter) {
+        Object.defineProperty(getter, managedPropertyAccessorSym, {
+          value: { owner: owners?.get || klass, key, kind: 'get' },
+          configurable: true
+        });
+      }
       getter._wasGenerated = true;
       myProto.__defineGetter__(key, getter);
     }
@@ -131,12 +163,30 @@ function prepareClassForProperties (klass, propertySettings, properties) {
       let descrHasSetter = descriptor.hasOwnProperty('set');
       let setterNeeded = descrHasSetter || !descriptor.readOnly;
       if (setterNeeded) {
+        let hasUserSetter = typeof descriptor.set === 'function';
         let setter = descriptor.set ||
                   (typeof defaultSetter === 'function' && function (val) { defaultSetter.call(this, key, val); }) ||
                   function (val) { this[valueStoreProperty][key] = val; };
+        if (hasUserSetter) {
+          Object.defineProperty(setter, managedPropertyAccessorSym, {
+            value: { owner: owners?.set || klass, key, kind: 'set' },
+            configurable: true
+          });
+        }
         if (descriptor.enforceNumericConstraints === true) {
           const originalSetter = setter;
-          setter = function (value) { return originalSetter.call(this, constrainNumericValue(value, descriptor)); };
+          const constrained = function (value) {
+            const target = hasUserSetter ? constrained[managedPropertyOriginalSym] : originalSetter;
+            return target.call(this, constrainNumericValue(value, descriptor));
+          };
+          if (hasUserSetter) {
+            Object.defineProperty(constrained, managedPropertyOriginalSym, {
+              value: originalSetter,
+              writable: true,
+              configurable: true
+            });
+          }
+          setter = constrained;
         }
         setter._wasGenerated = true;
         myProto.__defineSetter__(key, setter);
@@ -158,14 +208,14 @@ function ensurePropertyInitializer (klass) {
       let cached = klass[propertiesAndSettingsCacheSym];
       if (cached) {
         if (cached.classHierarchy != getClassHierarchy(klass)) {
-          let { properties, propertySettings } = propertiesAndSettingsInHierarchyOf(klass);
+          let { properties, propertySettings, accessorOwners } = propertiesAndSettingsInHierarchyOf(klass);
           klass[propertiesAndSettingsCacheSym] = {
             properties,
             propertySettings,
             order: obj.sortKeysWithBeforeAndAfterConstraints(properties),
             classHierarchy: getClassHierarchy(klass)
           };
-          prepareClassForProperties(klass, propertySettings, properties);
+          prepareClassForProperties(klass, propertySettings, properties, accessorOwners);
         } else {
           return cached;
         }
@@ -212,16 +262,25 @@ function propertiesAndSettingsInHierarchyOf (klass) {
   // walks class proto chain
   let propertySettings = { ...defaultPropertySettings };
   let properties = {};
-  let allPropSettings = obj.valuesInPropertyHierarchy(klass, 'propertySettings');
-  let allProps = obj.valuesInPropertyHierarchy(klass, 'properties');
+  let accessorOwners = {};
+  let { allPropSettings, propOwners } = withoutDebuggerInterception(() => {
+    let allPropSettings = obj.valuesInPropertyHierarchy(klass, 'propertySettings');
+    let propOwners = [];
+    for (let owner = klass; owner; owner = Object.getPrototypeOf(owner)) {
+      if (Object.prototype.hasOwnProperty.call(owner, defaultPropertiesKey)) {
+        propOwners.unshift([owner, owner[defaultPropertiesKey]]);
+      }
+    }
+    return { allPropSettings, propOwners };
+  });
 
   for (var i = 0; i < allPropSettings.length; i++) {
     let current = allPropSettings[i];
     current && typeof current === 'object' && Object.assign(propertySettings, current);
   }
 
-  for (var i = 0; i < allProps.length; i++) {
-    let current = allProps[i];
+  for (var i = 0; i < propOwners.length; i++) {
+    let [owner, current] = propOwners[i];
     if (typeof current !== 'object') {
       console.error(
         `[initializeProperties] ${klass} encountered property declaration ` +
@@ -230,11 +289,21 @@ function propertiesAndSettingsInHierarchyOf (klass) {
     }
     // "deep" merge
     for (let name in current) {
-      properties[name] = { ...properties[name], ...current[name] };
+      let descr = current[name];
+      let prev = properties[name];
+      properties[name] = { ...prev, ...descr };
+      if (descr && typeof descr === 'object') {
+        if (typeof descr.get === 'function' && !(accessorOwners[name]?.get && sameAccessorDefinition(descr.get, prev?.get))) {
+          (accessorOwners[name] ||= {}).get = inheritedAccessorOwner(descr.get, owner);
+        }
+        if (typeof descr.set === 'function' && !(accessorOwners[name]?.set && sameAccessorDefinition(descr.set, prev?.set))) {
+          (accessorOwners[name] ||= {}).set = inheritedAccessorOwner(descr.set, owner);
+        }
+      }
     }
   }
 
-  return { properties, propertySettings };
+  return { properties, propertySettings, accessorOwners };
 }
 
 function prepareInstanceForProperties (instance, propertySettings, properties, values, sortedKeys) {

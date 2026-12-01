@@ -86,10 +86,13 @@ module retains runtime closures; the saved `charge` frame proceeds.
 - The System Browser's module menu entry **Toggle module debugger interception**, or `await
   module(id).setDebuggingEnabled(true)` (`module` from `lively.modules`), enables interception
   explicitly, also without a `debugger;` statement. Without rerunning the module, it wraps the
-  classes and functions of its class and function declarations and its default export, and the arrow
-  functions and function expressions that only the declaration of a top-level variable assigns.
-  Until the module is reloaded, its other functions, such as object-literal methods, run natively,
-  and a function that a workspace doit assigned runs as assigned; one warning names them.
+  classes (including inline `get`/`set` accessors of `static get properties ()`, unwrapping
+  `enforceNumericConstraints`) and functions of its class and function declarations and its default
+  export, and the arrow functions and function expressions that only the declaration of a top-level
+  variable assigns. Until the module is reloaded, its other functions, such as object-literal
+  methods and managed-property accessors built dynamically or capturing locals of `properties ()`,
+  run natively, and a function that a workspace doit assigned runs as assigned; one warning names
+  them.
 - Turned off, the module's functions run natively again; closures created while it was on skip their
   stops, or run past them with a one-time warning within a captured computation, and pass on their
   exceptions unchanged. Turned on again, they intercept again, except closures created while it was
@@ -283,11 +286,12 @@ of the bundle (`_object_spread$v`), or their module.
   snapshots with a warning. Saving a debugger with a frame in a method of such a class, or a
   retained runtime closure of such a class that uses `super`, throws `Cannot save super callback`.
 - **Editing.** Apply Saved Method and Restart Frame take the saved method (in a getter or setter
-  frame, the saved getter or setter) of the class that defines the frame's method, also in a frame
-  that an override reached through `super`, for another method or a closure the receiver's function
-  of that name (`const remove = () => …` in a Morph method restarts `Morph#remove`; Apply Saved
-  Method refuses; none for the `get ()` or `set ()` of a managed property, or for any function named
-  `get` or `set` outside a class, such as `{ get (k) {…} }`), or, for a top-level
+  frame, or in the `get ()` or `set (v)` of a managed property of `lively.classes`, the saved
+  getter or setter, unwrapping `enforceNumericConstraints` when set) of the class that defines the
+  frame's method or managed-property accessor, also in a frame that an override reached through
+  `super` or an inherited managed property on a subclass, for another method or a closure the
+  receiver's function of that name (`const remove = () => …` in a Morph method restarts
+  `Morph#remove`; Apply Saved Method refuses), or, for a top-level
   function, the one its module recorder holds by name; the status line tells whether the frame
   continues or restarts in the saved source. Apply Saved Method continues only if the executed code,
   the arguments, the expressions it has computed and the `let`, `const` and function declarations of

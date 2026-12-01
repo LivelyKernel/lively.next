@@ -2,6 +2,7 @@ import { Path, obj } from 'lively.lang';
 import { parse, query, escodegen, withMozillaAstDo } from 'lively.ast';
 import { RuntimeSourceDescriptor } from 'lively.classes/source-descriptors.js';
 import { withSuperclasses, objMetaSymbol } from 'lively.classes/util.js';
+import { bindsClassNameInBody } from 'lively.classes/class-to-function-transform.js';
 import { module } from 'lively.modules';
 import { lowerWrittenMethod } from 'lively.context/lib/exception.js';
 
@@ -55,6 +56,14 @@ function moduleContext (owner, member) {
   return ast?.body && { source, ast, moduleName: descriptor.module.shortName(), name };
 }
 
+function managedAccessorName (func) {
+  const managed = func?.managedAccessor?.();
+  if (!managed) return undefined;
+  const ownerName = managed.owner?.name;
+  const prefix = ownerName && bindsClassNameInBody(ownerName) && ownerName !== '__default_class_0__' ? ownerName + '.' : '';
+  return prefix + managed.kind + ' ' + managed.key;
+}
+
 /**
  * The module source of a frame's function and the map from the frame's AST
  * nodes to the nodes of that source. Functions without Lively source metadata,
@@ -77,7 +86,7 @@ function sourceContextForFrame (frame) {
   if (context) {
     const { source, ast, moduleName } = context, recorded = frame.getOriginalAst();
     // A restored function has no original, so it keeps the name of its live frame label.
-    const name = context.name || original && String(original.displayName || original.name);
+    const name = context.name || managedAccessorName(func) || original && String(original.displayName || original.name);
     func.debuggerSource = { source, ast, moduleName, name };
     context = { ...func.debuggerSource, url: module(moduleName).id, nodes: new Map() };
     // Compiler transformations can change the body; never guess a source position.
@@ -97,7 +106,7 @@ function sourceContextForFrame (frame) {
 export function sourceNameForFrame (frame) {
   const original = frame.func.originalFunction, constructor = original?.[Symbol.for('lively-debug-constructor')];
   if (constructor) return String(constructor.name) + '.constructor';
-  return String(sourceContextForFrame(frame)?.name || original && (original.displayName || original.name) || frame.func.name() || '<anonymous>');
+  return String(sourceContextForFrame(frame)?.name || managedAccessorName(frame.func) || original && (original.displayName || original.name) || frame.func.name() || '<anonymous>');
 }
 
 /** The zero-based line and column of the frame's current node in its displayed source. */

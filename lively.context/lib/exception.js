@@ -19,6 +19,8 @@ let Global = typeof window !== "undefined" ? window : globalThis;
  * are its properties, the other module variables hold code, constants and caches of the code that a copy compiles.
  */
 const debuggerState = Global[Symbol.for('lively-debugger-state')] ||= {};
+/** Whether module debugger interception is temporarily suppressed while collecting class property metadata. */
+export function interceptionSuppressed() { return (debuggerState.suppressInterception || 0) > 0; }
 const originalFunctionRefs = debuggerState.originalFunctionRefs ||= new WeakMap();
 export const originalFunctions = {
   get(ast) { return originalFunctionRefs.get(ast)?.deref(); },
@@ -250,8 +252,16 @@ export function runtimeFunctionAst(func, options = {}, source = runtimeFunctionS
   try { return parseFunction(source, options); } catch (error) {
     if (!(error instanceof SyntaxError) || !func[Symbol.for('lively-object-meta')]) throw error;
     const method = parseMethod(source, {...options, addAstIndex: false}, func[Symbol.for('lively-debug-private-names')]);
-    const {key, kind} = method, name = (key.type === 'PrivateIdentifier' ? '#' : '') + (key.name ?? String(key.value));
-    const ast = Object.assign(lowerWrittenMethod(method), {methodSource: source, inferredName: kind === 'get' || kind === 'set' ? kind + ' ' + name : name});
+    const {key, kind, computed} = method;
+    const symbol = key.type === 'MemberExpression' && !key.computed && key.object.name === 'Symbol';
+    const name = !computed ? (key.type === 'PrivateIdentifier' ? '#' : '') + (key.name ?? String(key.value))
+      : symbol ? '[Symbol.' + key.property.name + ']' : undefined;
+    const accessor = !computed && (kind === 'get' || kind === 'set');
+    const ast = Object.assign(lowerWrittenMethod(method), {
+      methodSource: source,
+      ...(name !== undefined && {inferredName: kind === 'get' || kind === 'set' ? kind + ' ' + name : name}),
+      ...(accessor && {accessorKind: kind, accessorKey: key.type === 'PrivateIdentifier' ? '_' + key.name : name})
+    });
     return options.addAstIndex ? custom.addAstIndex(ast) : ast;
   }
 }
@@ -853,6 +863,16 @@ const boundaryProxy = debuggerState.boundaryProxy ||= Symbol('native boundary');
 /** Whether the function `ast` is async and no generator: a call returns a promise. */
 export function isAsyncFunction(ast) { return !!ast?.async && !ast.generator; }
 
+/** Attach call metadata (`newTarget`, `managedAccessor`) onto the frameInfo of `compiled` in an unwind `error`. */
+export function attachUnwindMetadata(error, compiled, {newTarget, managedAccessor} = {}) {
+  const unwind = error && (error.isUnwindException ? error : error.unwindException);
+  if (!unwind || !newTarget && !managedAccessor) return;
+  const info = unwind.frameInfo.findLast(info => getCurrentASTRegistry()[info[4]]?.[info[5]] === compiled._cachedAst);
+  if (!info) return;
+  if (newTarget) info.newTarget = newTarget;
+  if (managedAccessor) info.managedPropertyAccessor = managedAccessor;
+}
+
 const nativeBoundaries = {
   get(target, key, receiver) {
     if (key === 'toString') return writtenToString(target);
@@ -862,7 +882,12 @@ const nativeBoundaries = {
   },
   apply(target, receiver, args) {
     const {direct, conversion, native} = callOf(target[boundaryProxy], receiver, args);
-    return callAtNativeBoundary(() => Reflect.apply(target, receiver, args), isAsyncFunction(target._cachedAst), conversion, direct, native);
+    return callAtNativeBoundary(() => {
+      try { return Reflect.apply(target, receiver, args); } catch (error) {
+        attachUnwindMetadata(error, target, {managedAccessor: target[Symbol.for('lively-managed-property-accessor')]});
+        throw error;
+      }
+    }, isAsyncFunction(target._cachedAst), conversion, direct, native);
   },
   construct(target, args, newTarget) {
     const {native} = callOf(target[boundaryProxy], undefined, args);
@@ -1058,7 +1083,7 @@ function registerFrameClosure(f, namespace, ast, parentFrameState, lexical) {
   const original = frameFunction(parentFrameState)?.func || originalFunctions.get(getCurrentASTRegistry()[namespace]?.[ast._parentEntry]);
   const meta = original?.[Symbol.for('lively-object-meta')];
   if (meta) Object.defineProperties(f, {
-    [Symbol.for('lively-object-meta')]: {value: {...meta, start: meta.start + ast.start, end: meta.start + ast.end}, configurable: true},
+    [Symbol.for('lively-object-meta')]: {value: {...meta, start: meta.start + (ast.methodStart ?? ast.start), end: meta.start + ast.end}, configurable: true},
     [Symbol.for('lively-module-meta')]: {value: original[Symbol.for('lively-module-meta')], configurable: true}
   });
   return module;
@@ -1262,6 +1287,8 @@ export class UnwindException {
         this.frameInfo.forEach(function(frameInfo) {
             const frame = this.createAndShiftFrame.apply(this, Array.from(frameInfo));
             if (frameInfo.newTarget) frame.newTarget = frameInfo.newTarget;
+            if (frameInfo.managedPropertyAccessor && !frame.func.managedPropertyAccessor)
+                frame.func.managedPropertyAccessor = {...frameInfo.managedPropertyAccessor};
         }, this);
         this.frameInfo = [];
         return this;

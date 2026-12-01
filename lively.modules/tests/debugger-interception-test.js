@@ -1369,4 +1369,93 @@ describe('module debugger interception', function () {
       await script(await load(source, options));
     });
   }
+
+  it('wraps inline managed-property accessors on module toggle, handles numeric constraints and same-module subclasses, and warns for dynamic ones', async () => {
+    S.debuggerInterception = false;
+    const source = [
+      'const factor = 10;',
+      'function makeDynamic () { return { get () { return 42; } }; }',
+      'export class Base {',
+      '  static get properties () {',
+      '    return {',
+      '      shorthand: {',
+      '        get () { if (this.boom) throw new Error("shorthand boom"); return this._state.shorthand; },',
+      '        set (v) { this._state.shorthand = v * 2; }',
+      '      },',
+      '      funcExpr: {',
+      '        get: function () { if (this.boom) throw new Error("funcExpr boom"); return this._state.funcExpr; },',
+      '        set: function (v) { this._state.funcExpr = v * 2; }',
+      '      },',
+      '      clamped: {',
+      '        enforceNumericConstraints: true, min: 0, max: 10,',
+      '        set (v) { if (this.boom) throw new Error("clamped boom"); this._state.clamped = v * 2; }',
+      '      },',
+      '      dynamic: makeDynamic()',
+      '    };',
+      '  }',
+      '}',
+      'export class Sub extends Base {',
+      '  static get properties () { return { extra: { get () { if (this.boom) throw new Error("extra boom"); return 9; } } }; }',
+      '}'
+    ].join('\n');
+    const { Base, Sub } = await load(source);
+    const mod = module(S, id);
+    const intercepted = fn => !!fn?.[Symbol.for('lively-debug-interception')];
+    const origSym = Symbol.for('lively-managed-property-original');
+    const desc = (klass, key) => Object.getOwnPropertyDescriptor(klass.prototype, key);
+
+    expect([
+      intercepted(desc(Base, 'shorthand').get),
+      intercepted(desc(Base, 'funcExpr').get),
+      intercepted(desc(Base, 'clamped').set[origSym]),
+      intercepted(desc(Sub, 'shorthand').get)
+    ]).deep.equals([false, false, false, false]);
+
+    await mod.setDebuggingEnabled(true);
+
+    expect([
+      intercepted(desc(Base, 'shorthand').get),
+      intercepted(desc(Base, 'shorthand').set),
+      intercepted(desc(Base, 'funcExpr').get),
+      intercepted(desc(Base, 'funcExpr').set),
+      intercepted(desc(Base, 'clamped').set[origSym]),
+      intercepted(desc(Base, 'dynamic').get),
+      intercepted(desc(Sub, 'shorthand').get),
+      intercepted(desc(Sub, 'extra').get)
+    ]).deep.equals([true, true, true, true, true, false, true, true]);
+
+    const toggleWarnings = warnings.filter(([text]) => /until the module is reloaded/.test(text));
+    expect(toggleWarnings).length(1);
+    expect(toggleWarnings[0][0]).includes('Base.dynamic');
+
+    // Stops on exception inside toggled shorthand getter and restarts with saved edit introducing module binding `factor`.
+    const b = new Base();
+    b._state = { shorthand: 3, clamped: 0 };
+    b.boom = true;
+    const pending = b.shorthand;
+    expect(stops).length(1);
+    const stop1 = stops.shift();
+    await mod.changeSource(source.replace('if (this.boom) throw new Error("shorthand boom"); return this._state.shorthand;', 'return this._state.shorthand * factor;'), { doSave: false });
+    let r1 = await stop1.continuation.restartFrame();
+    while (r1?.isContinuation) r1 = await r1.resume();
+    stop1.callbacks.onComplete(r1);
+    expect(await pending).equals(30);
+
+    // Constrained setter keeps numeric clamping and stops on exception when toggled.
+    const c = new Base();
+    c._state = { clamped: 0 };
+    c.boom = true;
+    c.clamped = 50;
+    expect(stops).length(1);
+    const stop2 = stops.shift();
+    expect(stop2.continuation.currentFrame.lookup('v')).equals(10);
+    stop2.callbacks.onCancel();
+
+    // Toggling off runs natively again without stopping.
+    await mod.setDebuggingEnabled(false);
+    const s = new Sub();
+    s.boom = true;
+    expect(() => s.extra).throws('extra boom');
+    expect(stops).length(0);
+  });
 });
