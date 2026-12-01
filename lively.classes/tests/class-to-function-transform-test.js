@@ -81,7 +81,23 @@ describe('class transform', () => {
     ['evaluates the computed keys of methods and fields in their order and converts each to a property key once',
       'var log = [], f = x => (log.push(x), x), conversions = 0, key = {toString() { conversions++; return "k"; }};' +
       ' class A { [f("m1")]() {} [f("f1")] = 1; static [f("s1")] = 2; [f("m2")]() {} [key] = 3; } new A(); new A();' +
-      ' [log, conversions, Object.keys(new A()), typeof A.prototype.m2, A.s1];', [['m1', 'f1', 's1', 'm2'], 1, ['f1', 'k'], 'function', 2]]
+      ' [log, conversions, Object.keys(new A()), typeof A.prototype.m2, A.s1];', [['m1', 'f1', 's1', 'm2'], 1, ['f1', 'k'], 'function', 2]],
+    ['lowers compound, logical and update assignments to super members',
+      'var keyCalls = 0, keyObj = {toString() { keyCalls++; return "x"; }};' +
+      ' class Base { constructor() { this._x = 10; this._y = 0; this._z = null; } get x() { return this._x; } set x(v) { this._x = v; }' +
+      ' get y() { return this._y; } set y(v) { this._y = v; } get z() { return this._z; } set z(v) { this._z = v; }' +
+      ' static _s = 4; static get s() { return this._s; } static set s(v) { this._s = v; } }' +
+      ' class Child extends Base { run() { var r1 = (super.x += 3); var r2 = super.x++; var r3 = ++super.x; var r4 = super.x--;' +
+      ' var r5 = (super[keyObj] *= 2); var r6 = super[keyObj]++;' +
+      ' var yMiss = (super.y &&= 99); var ySet = (super.y ||= 5); var yKeep = (super.y ||= 77); var zSet = (super.z ??= 8); var zKeep = (super.z ??= 9);' +
+      ' return [r1, r2, r3, r4, r5, r6, this._x, yMiss, ySet, yKeep, zSet, zKeep, keyCalls]; }' +
+      ' static runStatic() { var a = (super.s += 6); var b = super.s++; return [a, b, this._s]; } }' +
+      ' [new Child().run(), Child.runStatic()];',
+      [[13, 13, 15, 15, 28, 28, 29, 0, 5, 5, 8, 8, 2], [10, 10, 11]]],
+    ['lowers compound assignments to super when the right side also reads super or uses await',
+      'class Base { constructor() { this._x = 2; this._y = 5; } get x() { return this._x; } set x(v) { this._x = v; }' +
+      ' get y() { return this._y; } } class Child extends Base { run() { super.x += super.y; return this._x; } }' +
+      ' new Child().run();', 7]
   ]) {
     it(title, () => {
       const _rec = {};

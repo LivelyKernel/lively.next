@@ -10,10 +10,12 @@ const acornNodes = {
   },
   conditional: nodes.conditional,
   binaryExpr: (op, left, right) => nodes.binaryExpr(left, op, right),
-  logicalExpr: (op, left, right) => nodes.binaryExpr(left, op, right),
+  logicalExpr: (op, left, right) => ({ type: 'LogicalExpression', operator: op, left, right }),
   unaryExpr: (operator, argument) => {
     return { type: 'UnaryExpression', operator, argument };
   },
+  updateExpr: (operator, argument, prefix) => ({ type: 'UpdateExpression', operator, argument, prefix }),
+  awaitExpr: (argument) => ({ type: 'AwaitExpression', argument }),
   arrayExpr: (elements) => {
     return {
       elements, type: 'ArrayExpression'
@@ -29,7 +31,7 @@ const acornNodes = {
   literal: (val) => nodes.literal(val),
   property: (kind, key, val) => nodes.prop(key, val),
   returnStmt: nodes.returnStmt,
-  arrowFuncExpr: (args, body, generator, isAsync) => nodes.funcExpr({ arrow: true, expression: false, generator, isAsync }, args, ...body.body),
+  arrowFuncExpr: (args, body, isAsync = false) => nodes.funcExpr({ arrow: true, expression: false, generator: false, isAsync }, args, ...body.body),
   funcExpr: (id, args, body, generator, isAsync) => nodes.funcExpr({ id, expression: false, generator, isAsync }, args, ...body.body),
   objectLiteral: (props) => nodes.objectLiteral(props.map(prop => [prop.key, prop.value]).flat()),
   varDecl: nodes.varDecl,
@@ -269,17 +271,96 @@ function replaceSuperGetter (node, state, path, options) {
       n.id('this')]);
 }
 
+/** A fresh literal key node when `memberNode` has a static or literal computed key, or null otherwise. */
+function superStaticKey ({ property, computed }, options) {
+  if (!computed) return options.nodes.literal(property.name);
+  if (property.type === 'Literal' || property.type === 'StringLiteral' || property.type === 'NumericLiteral') {
+    return options.nodes.literal(property.value);
+  }
+  return null;
+}
+
+/** Whether `node` contains an AwaitExpression in the same function scope. */
+function hasAwaitExpression (node) {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(hasAwaitExpression);
+  if (node.type === 'AwaitExpression') return true;
+  if (isFunctionNode(node) || node.type === 'ClassExpression' || node.type === 'ClassDeclaration') return false;
+  for (const key of Object.keys(node)) {
+    if (key === 'loc' || key === 'range' || key === 'extra') continue;
+    if (hasAwaitExpression(node[key])) return true;
+  }
+  return false;
+}
+
 function replaceSuperSetter (node, state, path, options) {
   if (state.currentMethod === null) return node;
   console.assert(node.type === 'AssignmentExpression');
   console.assert(node.left.object.type === 'Super');
   const n = options.nodes;
-  return n.funcCall(
+  const holder = () => replaceSuper(node.left.object, state, path.concat(['left', 'object']), options);
+  const setCall = (keyNode, valueNode) => n.funcCall(
     n.member(options.functionNode, n.id('_set')),
-    [replaceSuper(node.left.object, state, path.concat(['left', 'object']), options),
-      superPropertyKey(node.left, options),
-      node.right,
-      n.id('this')]);
+    [holder(), keyNode, valueNode, n.id('this')]);
+  if (node.operator === '=') {
+    return setCall(superPropertyKey(node.left, options), node.right);
+  }
+  const getCall = keyNode => n.funcCall(
+    n.member(options.functionNode, n.id('_get')),
+    [holder(), keyNode, n.id('this')]);
+  const isLogical = node.operator === '&&=' || node.operator === '||=' || node.operator === '??=';
+  const op = node.operator.slice(0, -1);
+  if (superStaticKey(node.left, options)) {
+    const key = () => superStaticKey(node.left, options);
+    return isLogical
+      ? n.logicalExpr(op, getCall(key()), setCall(key(), node.right))
+      : setCall(key(), n.binaryExpr(op, getCall(key()), node.right));
+  }
+  const keyVar = '__lively_super_key__';
+  const expr = isLogical
+    ? n.logicalExpr(op, getCall(n.id(keyVar)), setCall(n.id(keyVar), node.right))
+    : setCall(n.id(keyVar), n.binaryExpr(op, getCall(n.id(keyVar)), node.right));
+  const isAsync = hasAwaitExpression(node.right);
+  const call = n.funcCall(
+    n.arrowFuncExpr([n.id(keyVar)], n.block([n.returnStmt(expr)]), isAsync),
+    [n.funcCall(n.member(options.functionNode, n.id('_propertyKey')), [node.left.property])]);
+  return isAsync ? n.awaitExpr(call) : call;
+}
+
+function replaceSuperUpdate (node, state, path, options) {
+  if (state.currentMethod === null) return node;
+  console.assert(node.type === 'UpdateExpression');
+  console.assert(node.argument.object.type === 'Super');
+  const n = options.nodes;
+  const holder = () => replaceSuper(node.argument.object, state, path.concat(['argument', 'object']), options);
+  const getCall = keyNode => n.funcCall(
+    n.member(options.functionNode, n.id('_get')),
+    [holder(), keyNode, n.id('this')]);
+  const setCall = (keyNode, valueNode) => n.funcCall(
+    n.member(options.functionNode, n.id('_set')),
+    [holder(), keyNode, valueNode, n.id('this')]);
+  const valVar = '__lively_super_val__';
+  const resVar = '__lively_super_res__';
+  const updateBody = keyNode => node.prefix
+    ? [n.returnStmt(setCall(keyNode, n.updateExpr(node.operator, n.id(valVar), true)))]
+    : [
+        n.varDecl(n.id(resVar), n.updateExpr(node.operator, n.id(valVar), false)),
+        n.exprStmt(setCall(keyNode, n.id(valVar))),
+        n.returnStmt(n.id(resVar))
+      ];
+  const staticKey = superStaticKey(node.argument, options);
+  if (staticKey) {
+    return n.funcCall(
+      n.arrowFuncExpr([n.id(valVar)], n.block(updateBody(staticKey))),
+      [getCall(superStaticKey(node.argument, options))]);
+  }
+  const keyVar = '__lively_super_key__';
+  return n.funcCall(
+    n.arrowFuncExpr([n.id(keyVar)], n.block([
+      n.varDecl(n.id(valVar), getCall(n.id(keyVar))),
+      ...updateBody(n.id(keyVar))
+    ])),
+    [n.funcCall(n.member(options.functionNode, n.id('_propertyKey')), [node.argument.property])]);
 }
 
 function checkForDirectSuperCall (body) {
@@ -597,6 +678,8 @@ class ClassReplaceVisitor extends Visitor {
 
     if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression' && node.left.object.type === 'Super') { node = replaceSuperSetter(node, state, path, state.options); }
 
+    if (node.type === 'UpdateExpression' && node.argument.type === 'MemberExpression' && node.argument.object.type === 'Super') { node = replaceSuperUpdate(node, state, path, state.options); }
+
     if (node.type === 'CallExpression' && node.callee.type === 'Super') { node = replaceDirectSuperCall(node, state, path, state.options); }
 
     if (node.type === 'CallExpression' && node.callee.object && node.callee.object.type === 'Super') { node = replaceSuperMethodCall(node, state, path, state.options); }
@@ -738,6 +821,13 @@ export function classToFunctionTransformBabel (path, state, options) {
       }
       if (node.left.type === 'MemberExpression' && node.left.object.type === 'Super') {
         path.replaceWith(replaceSuperSetter(node, state, getPropPath(path), options));
+      }
+    },
+
+    UpdateExpression (path, state) {
+      const { node } = path;
+      if (node.argument.type === 'MemberExpression' && node.argument.object.type === 'Super') {
+        path.replaceWith(replaceSuperUpdate(node, state, getPropPath(path), options));
       }
     },
 

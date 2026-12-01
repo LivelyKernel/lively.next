@@ -255,14 +255,18 @@ function replaceRefs (parsed, options) {
   const refsToReplace = topLevel.refs.filter(ref => shouldRefBeCaptured(ref, topLevel, options) &&
     !classDecls.some(({ id, body }) => ref.name === id.name && ref.start >= body.start && ref.end <= body.end));
   const locallyIgnored = [];
-  let intermediateCounter = 0;
+  const wrappedDestructurings = new WeakSet();
 
   const replaced = ReplaceVisitor.run(parsed, (node) => {
     // cs 2016/06/27, 1a4661
     // ensure keys of shorthand properties are not renamed while capturing
     if (node.type === 'Property' &&
-     refsToReplace.includes(node.key) &&
-     node.shorthand) { return prop(id(node.key.name), node.value); }
+     node.shorthand &&
+     (refsToReplace.includes(node.key) ||
+      refsToReplace.includes(node.value) ||
+      (node.value.type === 'AssignmentPattern' && refsToReplace.includes(node.value.left)))) {
+      return { ...node, shorthand: false };
+    }
 
     if (node.type === 'MethodDefinition' && node.computed) {
       const { key } = node;
@@ -297,31 +301,113 @@ function replaceRefs (parsed, options) {
     if (node.type === 'AssignmentExpression' &&
      refsToReplace.includes(node.left) &&
      options.declarationWrapper) {
-      return {
-        ...node,
-        right: declarationWrapperCall(
+      const name = node.left.name;
+      if (node.operator === '=') {
+        return {
+          ...node,
+          right: declarationWrapperCall(
+            options.declarationWrapper,
+            null,
+            literal(name),
+            literal('assignment'),
+            node.right,
+            options.captureObj,
+            options)
+        };
+      }
+      const capturedLeft = () => member(options.captureObj, id(name));
+      if (node.operator === '&&=' || node.operator === '||=' || node.operator === '??=') {
+        return {
+          type: 'LogicalExpression',
+          operator: node.operator.slice(0, -1),
+          left: capturedLeft(),
+          right: assign(
+            capturedLeft(),
+            declarationWrapperCall(
+              options.declarationWrapper,
+              null,
+              literal(name),
+              literal('assignment'),
+              node.right,
+              options.captureObj,
+              options))
+        };
+      }
+      return assign(
+        capturedLeft(),
+        declarationWrapperCall(
           options.declarationWrapper,
           null,
-          literal(node.left.name),
+          literal(name),
           literal('assignment'),
-          node.right,
+          { ...node, left: capturedLeft() },
           options.captureObj,
-          options)
-      };
+          options));
     }
 
-    // declaration wrapper for destructuring assignments like ({ a: blub, b, c } = d); => (_inter = d, _rec.a = _inter.a, _rec.b = _inter.b, _rec.c = _inter.c);
-    if (node.type === 'AssignmentExpression' && node.left.type === 'ObjectPattern') {
-      const intermediate = id(`__inter${intermediateCounter++}__`);
-      return nodes.sqncExpr(
-        assign(member(options.captureObj, intermediate), node.right),
-        ...node.left.properties.map(prop => {
-          if (prop.type === 'RestElement') {
-            return assign(prop.argument.name, member(options.captureObj, intermediate));
-          }
-          const key = prop.value || prop.key;
-          return assign(key, member(member(options.captureObj, intermediate), prop.key));
-        }), member(options.captureObj, intermediate));
+    if (node.type === 'AssignmentExpression' &&
+     (node.left.type === 'ObjectPattern' || node.left.type === 'ArrayPattern') &&
+     options.declarationWrapper &&
+     !wrappedDestructurings.has(node)) {
+      const seen = new Set();
+      const targets = [];
+      for (const ident of queryHelpers.declIds([node.left])) {
+        if (refsToReplace.includes(ident) && !seen.has(ident.name)) {
+          seen.add(ident.name);
+          targets.push(ident);
+        }
+      }
+      if (targets.length) {
+        wrappedDestructurings.add(node);
+        return nodes.sqncExpr(
+          node,
+          ...targets.map(target => assign(
+            member(options.captureObj, id(target.name)),
+            declarationWrapperCall(
+              options.declarationWrapper,
+              null,
+              literal(target.name),
+              literal('assignment'),
+              member(options.captureObj, id(target.name)),
+              options.captureObj,
+              options))));
+      }
+    }
+
+    if (node.type === 'UpdateExpression' &&
+     refsToReplace.includes(node.argument) &&
+     options.declarationWrapper) {
+      const name = node.argument.name;
+      const capturedArg = () => member(options.captureObj, id(name));
+      if (node.prefix) {
+        return assign(
+          capturedArg(),
+          declarationWrapperCall(
+            options.declarationWrapper,
+            null,
+            literal(name),
+            literal('assignment'),
+            { ...node, argument: capturedArg() },
+            options.captureObj,
+            options));
+      }
+      return funcCall(
+        nodes.funcExpr(
+          { arrow: true, expression: true },
+          ['__old'],
+          nodes.sqncExpr(
+            assign(
+              capturedArg(),
+              declarationWrapperCall(
+                options.declarationWrapper,
+                null,
+                literal(name),
+                literal('assignment'),
+                capturedArg(),
+                options.captureObj,
+                options)),
+            id('__old'))),
+        { ...node, argument: capturedArg() });
     }
 
     return node;
@@ -728,9 +814,8 @@ export function insertCapturesForExportedImports (parsed, options) {
         sourceExport = `export { ${decls.map(([local, imp]) => imp).join(',')} };\n`;
       } else if (stmt.declaration) {
         decls = stmt.declaration.declarations || [];
-        decls = decls.map(decl => {
-          return [decl.id.name, decl.id.name];
-        });
+        decls = decls.flatMap(decl =>
+          queryHelpers.declIds([decl.id]).map(boundId => [boundId.name, boundId.name]));
       } else {
         decls = stmt.specifiers.map(specifier => [specifier.exported.name, specifier.local.name]);
       }
@@ -778,24 +863,27 @@ function insertCapturesForExportDeclarations (parsed, options) {
       stmt.declaration = id(refId);
       arr.pushAt(body, assignExpr(options.captureObj, refId, decl.raw, false), body.indexOf(stmt));
     } else if (stmt.declaration.declarations) {
-      body.push(...stmt.declaration.declarations.map(decl => {
-        let assignVal = decl.id;
-        if (options.declarationWrapper) {
-          const alreadyWrapped = decl.init.callee &&
-                            decl.init.callee.name === options.declarationWrapper.name;
-          if (!alreadyWrapped) {
-            assignVal = declarationWrapperCall(
-              options.declarationWrapper,
-              decl,
-              literal(decl.id.name),
-              literal('assignment'),
-              decl.id,
-              options.captureObj,
-              options);
+      body.push(...stmt.declaration.declarations.flatMap(decl =>
+        queryHelpers.declIds([decl.id]).map(boundId => {
+          let assignVal = id(boundId.name);
+          if (options.declarationWrapper) {
+            const alreadyWrapped = decl.id.type === 'Identifier' &&
+                              decl.init?.callee &&
+                              decl.init.callee.name === options.declarationWrapper.name;
+            if (!alreadyWrapped) {
+              assignVal = declarationWrapperCall(
+                options.declarationWrapper,
+                decl,
+                literal(boundId.name),
+                literal('assignment'),
+                id(boundId.name),
+                options.captureObj,
+                options);
+            }
           }
-        }
-        return assignExpr(options.captureObj, decl.id, assignVal, false);
-      }));
+          return assignExpr(options.captureObj, id(boundId.name), assignVal, false);
+        })
+      ));
     } else if (stmt.declaration.type === 'FunctionDeclaration') {
       /* handled by function rewriter as last step */
 
@@ -911,24 +999,44 @@ function es6ModuleTransforms (parsed, options) {
           nodes = [stmt.declaration].concat(
             exportCallStmt(options.moduleExportFunc, stmt.declaration.id.name, stmt.declaration.id));
         } else {
-          nodes = decls.map(decl => {
+          const newNodes = [];
+          const exportStmts = [];
+          for (const decl of decls) {
             options.excludeDecls.push(decl.id);
-            return varDecl(decl.id,
-              assignExpr(
-                options.captureObj, decl.id,
-                options.declarationWrapper
+            if (decl.id.type === 'Identifier') {
+              newNodes.push(varDecl(decl.id,
+                assignExpr(
+                  options.captureObj, decl.id,
+                  options.declarationWrapper
+                    ? declarationWrapperCall(
+                      options.declarationWrapper,
+                      null,
+                      literal(decl.id.name),
+                      literal(stmt.declaration.kind),
+                      decl.init, options.captureObj,
+                      options)
+                    : decl.init,
+                  false).expression,
+                stmt.declaration.kind));
+              exportStmts.push(exportCallStmt(options.moduleExportFunc, decl.id.name, decl.id));
+            } else {
+              newNodes.push(varDecl(decl.id, decl.init, stmt.declaration.kind));
+              for (const boundId of queryHelpers.declIds([decl.id])) {
+                const value = options.declarationWrapper
                   ? declarationWrapperCall(
                     options.declarationWrapper,
                     null,
-                    literal(decl.id.name),
+                    literal(boundId.name),
                     literal(stmt.declaration.kind),
-                    decl.init, options.captureObj,
+                    id(boundId.name), options.captureObj,
                     options)
-                  : decl.init,
-                false).expression,
-              stmt.declaration.kind);
-          })
-            .concat(decls.map(decl => exportCallStmt(options.moduleExportFunc, decl.id.name, decl.id)));
+                  : id(boundId.name);
+                newNodes.push(assignExpr(options.captureObj, id(boundId.name), value, false));
+                exportStmts.push(exportCallStmt(options.moduleExportFunc, boundId.name, id(boundId.name)));
+              }
+            }
+          }
+          nodes = newNodes.concat(exportStmts);
         }
       } else {
         nodes = stmt.specifiers.map(specifier =>

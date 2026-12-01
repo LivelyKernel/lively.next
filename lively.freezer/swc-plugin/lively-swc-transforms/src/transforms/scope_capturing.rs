@@ -205,6 +205,87 @@ impl Visit for OriginalRefNameCollector {
         self.exit_scope();
     }
 
+    fn visit_fn_expr(&mut self, fn_expr: &FnExpr) {
+        if let Some(ident) = &fn_expr.ident {
+            self.enter_scope();
+            self.declare(ident.sym.as_ref());
+        }
+        fn_expr.visit_children_with(self);
+        if fn_expr.ident.is_some() {
+            self.exit_scope();
+        }
+    }
+
+    fn visit_class_expr(&mut self, class_expr: &ClassExpr) {
+        if let Some(ident) = &class_expr.ident {
+            self.enter_scope();
+            self.declare(ident.sym.as_ref());
+        }
+        class_expr.visit_children_with(self);
+        if class_expr.ident.is_some() {
+            self.exit_scope();
+        }
+    }
+
+    fn visit_constructor(&mut self, cons: &Constructor) {
+        self.enter_scope();
+        for param in &cons.params {
+            match param {
+                ParamOrTsParamProp::Param(p) => self.declare_pat(&p.pat),
+                ParamOrTsParamProp::TsParamProp(tp) => match &tp.param {
+                    TsParamPropParam::Ident(id) => self.declare(id.id.sym.as_ref()),
+                    TsParamPropParam::Assign(assign) => self.declare_pat(&assign.left),
+                },
+            }
+        }
+        if let Some(body) = &cons.body {
+            self.predeclare_stmts(&body.stmts);
+            body.visit_with(self);
+        }
+        self.exit_scope();
+    }
+
+    fn visit_for_stmt(&mut self, stmt: &ForStmt) {
+        self.enter_scope();
+        if let Some(VarDeclOrExpr::VarDecl(var_decl)) = &stmt.init {
+            for decl in &var_decl.decls {
+                self.declare_pat(&decl.name);
+            }
+        }
+        stmt.visit_children_with(self);
+        self.exit_scope();
+    }
+
+    fn visit_for_in_stmt(&mut self, stmt: &ForInStmt) {
+        self.enter_scope();
+        match &stmt.left {
+            ForHead::VarDecl(var_decl) => {
+                for decl in &var_decl.decls {
+                    self.declare_pat(&decl.name);
+                }
+            }
+            ForHead::Pat(pat) => self.declare_pat(pat),
+            _ => {}
+        }
+        stmt.visit_children_with(self);
+        self.exit_scope();
+    }
+
+    fn visit_for_of_stmt(&mut self, stmt: &ForOfStmt) {
+        self.enter_scope();
+        match &stmt.left {
+            ForHead::VarDecl(var_decl) => {
+                for decl in &var_decl.decls {
+                    self.declare_pat(&decl.name);
+                }
+            }
+            ForHead::Pat(pat) => self.declare_pat(pat),
+            _ => {}
+        }
+        stmt.visit_children_with(self);
+        self.exit_scope();
+    }
+
     fn visit_catch_clause(&mut self, clause: &CatchClause) {
         self.enter_scope();
         if let Some(param) = &clause.param {
@@ -755,28 +836,13 @@ impl ScopeCapturingTransform {
                                     member
                                 };
 
-                                if self.should_capture(&assign.key.to_id()) {
-                                    let captured = self.create_captured_member(&key_name);
-
-                                    stmts.push(Stmt::Expr(ExprStmt {
-                                        span: DUMMY_SP,
-                                        expr: Box::new(create_assign_expr(
-                                            expr_to_assign_target(captured),
-                                            value,
-                                        )),
-                                    }));
-                                } else {
-                                    let kind = match declaration_kind {
-                                        "let" => VarDeclKind::Let,
-                                        "const" => VarDeclKind::Const,
-                                        _ => VarDeclKind::Var,
-                                    };
-                                    stmts.push(Stmt::Decl(create_var_decl_with_ident(
-                                        kind,
-                                        assign.key.id.clone(),
-                                        Some(value),
-                                    )));
-                                }
+                                let prop_stmts = self.transform_pattern_to_stmts(
+                                    &Pat::Ident(assign.key.clone()),
+                                    Some(Box::new(value)),
+                                    declaration_kind,
+                                    meta.clone(),
+                                );
+                                stmts.extend(prop_stmts);
                             }
                             ObjectPatProp::Rest(rest) => {
                                 // Handle rest properties: {...rest}
@@ -952,164 +1018,167 @@ impl ScopeCapturingTransform {
         stmts
     }
 
-    fn transform_assignment_pattern_to_stmts(
-        &self,
-        pat: &Pat,
-        init: Option<Box<Expr>>,
-    ) -> Vec<Stmt> {
-        let mut stmts = Vec::new();
+    fn assign_target_pat_has_await(pat: &AssignTargetPat) -> bool {
+        struct AwaitFinder {
+            found: bool,
+        }
+        impl Visit for AwaitFinder {
+            fn visit_await_expr(&mut self, _: &AwaitExpr) {
+                self.found = true;
+            }
+            fn visit_function(&mut self, _: &Function) {}
+            fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+            fn visit_class(&mut self, _: &Class) {}
+        }
+        let mut finder = AwaitFinder { found: false };
+        pat.visit_with(&mut finder);
+        finder.found
+    }
 
+    fn rewrite_destructuring_object_pat(
+        &mut self,
+        obj_pat: &mut ObjectPat,
+        captured_targets: &mut Vec<Ident>,
+        seen: &mut HashSet<String>,
+    ) {
+        for prop in &mut obj_pat.props {
+            match prop {
+                ObjectPatProp::KeyValue(kv) => {
+                    if let PropName::Computed(computed) = &mut kv.key {
+                        computed.expr.visit_mut_with(self);
+                    }
+                    self.rewrite_destructuring_pat(&mut kv.value, captured_targets, seen);
+                }
+                ObjectPatProp::Assign(assign_prop) => {
+                    if let Some(default) = &mut assign_prop.value {
+                        default.visit_mut_with(self);
+                    }
+                    let id = assign_prop.key.to_id();
+                    if self.should_capture(&id) {
+                        let name = assign_prop.key.sym.to_string();
+                        if seen.insert(name.clone()) {
+                            captured_targets.push(assign_prop.key.id.clone());
+                        }
+                        let target = Pat::Expr(Box::new(self.create_captured_member(&name)));
+                        let val_pat = if let Some(default) = assign_prop.value.take() {
+                            Pat::Assign(AssignPat {
+                                span: DUMMY_SP,
+                                left: Box::new(target),
+                                right: default,
+                            })
+                        } else {
+                            target
+                        };
+                        *prop = ObjectPatProp::KeyValue(KeyValuePatProp {
+                            key: PropName::Ident(assign_prop.key.id.clone().into()),
+                            value: Box::new(val_pat),
+                        });
+                    }
+                }
+                ObjectPatProp::Rest(rest) => {
+                    self.rewrite_destructuring_pat(&mut rest.arg, captured_targets, seen);
+                }
+            }
+        }
+    }
+
+    fn rewrite_destructuring_array_pat(
+        &mut self,
+        arr_pat: &mut ArrayPat,
+        captured_targets: &mut Vec<Ident>,
+        seen: &mut HashSet<String>,
+    ) {
+        for elem in arr_pat.elems.iter_mut().flatten() {
+            self.rewrite_destructuring_pat(elem, captured_targets, seen);
+        }
+    }
+
+    fn rewrite_destructuring_pat(
+        &mut self,
+        pat: &mut Pat,
+        captured_targets: &mut Vec<Ident>,
+        seen: &mut HashSet<String>,
+    ) {
         match pat {
-            Pat::Ident(BindingIdent { id, .. }) => {
-                let init_expr = init.unwrap_or_else(|| Box::new(create_ident_expr("undefined")));
-                let (target, value) = if self.should_capture(&id.to_id()) {
-                    (
-                        self.create_captured_member(id.sym.as_ref()),
-                        self.wrap_live_declaration(id.sym.as_ref(), "assignment", *init_expr, None),
-                    )
-                } else {
-                    (Expr::Ident(id.clone()), *init_expr)
-                };
-                let mut assignment = create_assign_expr(expr_to_assign_target(target), value);
-                if self.exported_vars.contains(&id.to_id()) && self.should_capture(&id.to_id()) {
-                    assignment = create_assign_expr(
-                        expr_to_assign_target(Expr::Ident(id.clone())),
-                        assignment,
-                    );
-                }
-                stmts.push(Stmt::Expr(ExprStmt {
-                    span: DUMMY_SP,
-                    expr: Box::new(assignment),
-                }));
-            }
-            Pat::Array(ArrayPat { elems, .. }) => {
-                if let Some(init_expr) = init {
-                    let temp_name = format!("_tmp_{}", rand_id());
-                    let temp_ident = create_ident_expr(&temp_name);
-
-                    stmts.push(Stmt::Decl(create_var_decl(
-                        VarDeclKind::Var,
-                        &temp_name,
-                        Some(*init_expr),
-                    )));
-
-                    for (i, elem) in elems.iter().enumerate() {
-                        if let Some(elem_pat) = elem {
-                            let value = if let Pat::Rest(rest_pat) = elem_pat {
-                                let slice_call = create_call_expr(
-                                    create_member_expr(temp_ident.clone(), "slice"),
-                                    vec![to_expr_or_spread(Expr::Lit(Lit::Num(Number {
-                                        span: DUMMY_SP,
-                                        value: i as f64,
-                                        raw: None,
-                                    })))],
-                                );
-                                self.transform_assignment_pattern_to_stmts(
-                                    &rest_pat.arg,
-                                    Some(Box::new(slice_call)),
-                                )
-                            } else {
-                                let indexed = create_computed_member_expr(
-                                    temp_ident.clone(),
-                                    Expr::Lit(Lit::Num(Number {
-                                        span: DUMMY_SP,
-                                        value: i as f64,
-                                        raw: None,
-                                    })),
-                                );
-                                self.transform_assignment_pattern_to_stmts(
-                                    elem_pat,
-                                    Some(Box::new(indexed)),
-                                )
-                            };
-                            stmts.extend(value);
-                        }
+            Pat::Ident(binding_ident) => {
+                let id = binding_ident.id.to_id();
+                if self.should_capture(&id) {
+                    let name = binding_ident.id.sym.to_string();
+                    if seen.insert(name.clone()) {
+                        captured_targets.push(binding_ident.id.clone());
                     }
+                    *pat = Pat::Expr(Box::new(self.create_captured_member(&name)));
                 }
             }
-            Pat::Object(ObjectPat { props, .. }) => {
-                if let Some(init_expr) = init {
-                    let temp_name = format!("_tmp_{}", rand_id());
-                    let temp_ident = create_ident_expr(&temp_name);
-
-                    stmts.push(Stmt::Decl(create_var_decl(
-                        VarDeclKind::Var,
-                        &temp_name,
-                        Some(*init_expr),
-                    )));
-
-                    for prop in props {
-                        match prop {
-                            ObjectPatProp::KeyValue(kv) => {
-                                let key_name: String = match &kv.key {
-                                    PropName::Ident(id) => (&*id.sym).to_owned(),
-                                    PropName::Str(s) => s.value.to_string(),
-                                    _ => continue,
-                                };
-                                let member = create_member_expr(temp_ident.clone(), &key_name);
-                                stmts.extend(self.transform_assignment_pattern_to_stmts(
-                                    &kv.value,
-                                    Some(Box::new(member)),
-                                ));
-                            }
-                            ObjectPatProp::Assign(assign) => {
-                                let key_name = assign.key.sym.to_string();
-                                let member = create_member_expr(temp_ident.clone(), &key_name);
-                                let value = if let Some(ref default) = assign.value {
-                                    Expr::Cond(CondExpr {
-                                        span: DUMMY_SP,
-                                        test: Box::new(Expr::Bin(BinExpr {
-                                            span: DUMMY_SP,
-                                            op: BinaryOp::EqEqEq,
-                                            left: Box::new(member.clone()),
-                                            right: Box::new(create_ident_expr("undefined")),
-                                        })),
-                                        cons: default.clone(),
-                                        alt: Box::new(member),
-                                    })
-                                } else {
-                                    member
-                                };
-                                stmts.extend(self.transform_assignment_pattern_to_stmts(
-                                    &Pat::Ident(assign.key.clone()),
-                                    Some(Box::new(value)),
-                                ));
-                            }
-                            ObjectPatProp::Rest(rest) => {
-                                stmts.extend(self.transform_assignment_pattern_to_stmts(
-                                    &rest.arg,
-                                    Some(Box::new(temp_ident.clone())),
-                                ));
-                            }
-                        }
-                    }
-                }
+            Pat::Object(obj_pat) => {
+                self.rewrite_destructuring_object_pat(obj_pat, captured_targets, seen);
             }
-            Pat::Rest(RestPat { arg, .. }) => {
-                stmts.extend(self.transform_assignment_pattern_to_stmts(arg, init));
+            Pat::Array(arr_pat) => {
+                self.rewrite_destructuring_array_pat(arr_pat, captured_targets, seen);
             }
-            Pat::Assign(AssignPat { left, right, .. }) => {
-                if let Some(init_expr) = init {
-                    let value = Expr::Cond(CondExpr {
-                        span: DUMMY_SP,
-                        test: Box::new(Expr::Bin(BinExpr {
-                            span: DUMMY_SP,
-                            op: BinaryOp::EqEqEq,
-                            left: init_expr.clone(),
-                            right: Box::new(create_ident_expr("undefined")),
-                        })),
-                        cons: right.clone(),
-                        alt: init_expr,
-                    });
-                    stmts.extend(
-                        self.transform_assignment_pattern_to_stmts(left, Some(Box::new(value))),
-                    );
-                }
+            Pat::Rest(rest) => {
+                self.rewrite_destructuring_pat(&mut rest.arg, captured_targets, seen);
+            }
+            Pat::Assign(assign_pat) => {
+                assign_pat.right.visit_mut_with(self);
+                self.rewrite_destructuring_pat(&mut assign_pat.left, captured_targets, seen);
+            }
+            Pat::Expr(target_expr) => {
+                target_expr.visit_mut_with(self);
             }
             _ => {}
         }
+    }
 
-        stmts
+    fn rewrite_destructuring_assign_target_pat(
+        &mut self,
+        assign_pat: &mut AssignTargetPat,
+        captured_targets: &mut Vec<Ident>,
+        seen: &mut HashSet<String>,
+    ) {
+        match assign_pat {
+            AssignTargetPat::Object(obj_pat) => {
+                self.rewrite_destructuring_object_pat(obj_pat, captured_targets, seen);
+            }
+            AssignTargetPat::Array(arr_pat) => {
+                self.rewrite_destructuring_array_pat(arr_pat, captured_targets, seen);
+            }
+            AssignTargetPat::Invalid(_) => {}
+        }
+    }
+
+    fn build_destructuring_notifications(&self, captured_targets: &[Ident]) -> Vec<Expr> {
+        let wrap_live = self.should_wrap_live_declarations();
+        let mut exprs = Vec::new();
+        for ident in captured_targets {
+            let name = ident.sym.as_ref();
+            let is_exported = self.exported_vars.contains(&ident.to_id());
+            if wrap_live {
+                let wrapped = self.wrap_declaration(
+                    name,
+                    "assignment",
+                    self.create_captured_member(name),
+                    None,
+                );
+                let mut assign = create_assign_expr(
+                    expr_to_assign_target(self.create_captured_member(name)),
+                    wrapped,
+                );
+                if is_exported {
+                    assign = create_assign_expr(
+                        expr_to_assign_target(Expr::Ident(ident.clone())),
+                        assign,
+                    );
+                }
+                exprs.push(assign);
+            } else if is_exported {
+                exprs.push(create_assign_expr(
+                    expr_to_assign_target(Expr::Ident(ident.clone())),
+                    self.create_captured_member(name),
+                ));
+            }
+        }
+        exprs
     }
 
     /// Enter a new scope
@@ -2252,7 +2321,7 @@ impl ScopeCapturingTransform {
         let mut new_body = Vec::with_capacity(module.body.len());
 
         for item in module.body.drain(..) {
-            match &item {
+            match item {
                 ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(export_decl))
                     if export_decl.src.is_none() && !export_decl.specifiers.is_empty() =>
                 {
@@ -2286,8 +2355,9 @@ impl ScopeCapturingTransform {
                         new_body.push(decl);
                         declared.insert(local_name);
                     }
+                    new_body.push(ModuleItem::ModuleDecl(ModuleDecl::ExportNamed(export_decl)));
                 }
-                ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(ref export_default)) => {
+                ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(export_default)) => {
                     if let Expr::Ident(local_ident) = &*export_default.expr {
                         let local_name = local_ident.sym.to_string();
                         if !declared.contains(&local_name) {
@@ -2299,21 +2369,89 @@ impl ScopeCapturingTransform {
                             new_body.push(decl);
                             declared.insert(local_name);
                         }
+                        let default_capture = ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+                            span: DUMMY_SP,
+                            expr: Box::new(create_assign_expr(
+                                expr_to_assign_target(self.create_captured_member("default")),
+                                *export_default.expr.clone(),
+                            )),
+                        }));
+                        new_body.push(default_capture);
+                        new_body.push(ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(
+                            export_default,
+                        )));
+                        continue;
                     }
-                    // Capture __rec.default = <expr> (Babel always does this)
+                    if is_member_expr_with_names(&export_default.expr, &self.capture_obj, "default")
+                    {
+                        new_body.push(ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(
+                            export_default,
+                        )));
+                        continue;
+                    }
+                    // A direct recorder property read (e.g. `__rec.Foo` or `__rec.x`) has no
+                    // side effects, so capturing `__rec.default = __rec.x` and exporting
+                    // `__rec.x` preserves existing capture shape without double evaluation.
+                    let is_direct_recorder_read = matches!(
+                        &*export_default.expr,
+                        Expr::Member(MemberExpr {
+                            obj,
+                            prop: MemberProp::Ident(_),
+                            ..
+                        }) if is_ident_with_name(obj, &self.capture_obj)
+                    );
+                    if is_direct_recorder_read {
+                        let already_captured_default = matches!(
+                            new_body.last(),
+                            Some(ModuleItem::Stmt(Stmt::Expr(ExprStmt { expr, .. })))
+                                if matches!(
+                                    &**expr,
+                                    Expr::Assign(AssignExpr {
+                                        left: AssignTarget::Simple(SimpleAssignTarget::Member(MemberExpr {
+                                            obj,
+                                            prop: MemberProp::Ident(prop),
+                                            ..
+                                        })),
+                                        ..
+                                    }) if is_ident_with_name(obj, &self.capture_obj) && prop.sym == *"default"
+                                )
+                        );
+                        if !already_captured_default {
+                            let default_capture = ModuleItem::Stmt(Stmt::Expr(ExprStmt {
+                                span: DUMMY_SP,
+                                expr: Box::new(create_assign_expr(
+                                    expr_to_assign_target(self.create_captured_member("default")),
+                                    *export_default.expr.clone(),
+                                )),
+                            }));
+                            new_body.push(default_capture);
+                        }
+                        new_body.push(ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(
+                            export_default,
+                        )));
+                        continue;
+                    }
+                    // Evaluate any other default export expression once into `__rec.default`, then
+                    // export `__rec.default` so side effects run once and recorder matches export.
                     let default_capture = ModuleItem::Stmt(Stmt::Expr(ExprStmt {
                         span: DUMMY_SP,
                         expr: Box::new(create_assign_expr(
                             expr_to_assign_target(self.create_captured_member("default")),
-                            *export_default.expr.clone(),
+                            *export_default.expr,
                         )),
                     }));
                     new_body.push(default_capture);
+                    new_body.push(ModuleItem::ModuleDecl(ModuleDecl::ExportDefaultExpr(
+                        ExportDefaultExpr {
+                            span: export_default.span,
+                            expr: Box::new(self.create_captured_member("default")),
+                        },
+                    )));
                 }
-                _ => {}
+                other => {
+                    new_body.push(other);
+                }
             }
-
-            new_body.push(item);
         }
 
         module.body = new_body;
@@ -2503,25 +2641,7 @@ impl VisitMut for ScopeCapturingTransform {
     }
 
     fn visit_mut_expr(&mut self, expr: &mut Expr) {
-        let exported_write = match &*expr {
-            Expr::Assign(assign) => match &assign.left {
-                AssignTarget::Simple(SimpleAssignTarget::Ident(binding)) => {
-                    Some((&binding.id, false))
-                }
-                _ => None,
-            },
-            Expr::Update(update) => match &*update.arg {
-                Expr::Ident(binding) => Some((binding, !update.prefix)),
-                _ => None,
-            },
-            _ => None,
-        }
-        .filter(|(binding, _)| {
-            self.exported_vars.contains(&binding.to_id()) && self.should_capture(&binding.to_id())
-        })
-        .map(|(binding, postfix)| (binding.clone(), postfix));
-
-        // Transform identifier references to captured members
+        // Transform identifier references, assignments, and updates to captured members
         match expr {
             Expr::Assign(assign) => {
                 // Keep generated import-capture assignments intact:
@@ -2543,6 +2663,285 @@ impl VisitMut for ScopeCapturingTransform {
                         }
                     }
                 }
+
+                if let AssignTarget::Simple(SimpleAssignTarget::Ident(binding_ident)) =
+                    &assign.left
+                {
+                    let binding = binding_ident.id.clone();
+                    let id = binding.to_id();
+                    if self.should_capture(&id) {
+                        assign.right.visit_mut_with(self);
+                        let name = binding.sym.to_string();
+                        let op = assign.op;
+                        let span = assign.span;
+                        let right = std::mem::replace(
+                            &mut *assign.right,
+                            Expr::Invalid(Invalid { span: DUMMY_SP }),
+                        );
+                        let is_exported = self.exported_vars.contains(&id);
+                        let wrap_live = self.should_wrap_live_declarations();
+                        match op {
+                            AssignOp::Assign => {
+                                let val = if wrap_live {
+                                    self.wrap_declaration(&name, "assignment", right, None)
+                                } else {
+                                    right
+                                };
+                                let mut res = create_assign_expr(
+                                    expr_to_assign_target(self.create_captured_member(&name)),
+                                    val,
+                                );
+                                if is_exported {
+                                    res = create_assign_expr(
+                                        expr_to_assign_target(Expr::Ident(binding)),
+                                        res,
+                                    );
+                                }
+                                *expr = res;
+                            }
+                            AssignOp::AndAssign | AssignOp::OrAssign | AssignOp::NullishAssign => {
+                                let bin_op = match op {
+                                    AssignOp::AndAssign => BinaryOp::LogicalAnd,
+                                    AssignOp::OrAssign => BinaryOp::LogicalOr,
+                                    AssignOp::NullishAssign => BinaryOp::NullishCoalescing,
+                                    _ => unreachable!(),
+                                };
+                                if wrap_live || is_exported {
+                                    let val = if wrap_live {
+                                        self.wrap_declaration(&name, "assignment", right, None)
+                                    } else {
+                                        right
+                                    };
+                                    let mut write = create_assign_expr(
+                                        expr_to_assign_target(self.create_captured_member(&name)),
+                                        val,
+                                    );
+                                    if is_exported {
+                                        write = create_assign_expr(
+                                            expr_to_assign_target(Expr::Ident(binding)),
+                                            write,
+                                        );
+                                    }
+                                    *expr = Expr::Bin(BinExpr {
+                                        span: DUMMY_SP,
+                                        op: bin_op,
+                                        left: Box::new(self.create_captured_member(&name)),
+                                        right: Box::new(Expr::Paren(ParenExpr {
+                                            span: DUMMY_SP,
+                                            expr: Box::new(write),
+                                        })),
+                                    });
+                                } else {
+                                    *expr = Expr::Assign(AssignExpr {
+                                        span,
+                                        op,
+                                        left: expr_to_assign_target(
+                                            self.create_captured_member(&name),
+                                        ),
+                                        right: Box::new(right),
+                                    });
+                                }
+                            }
+                            _ => {
+                                let compound = Expr::Assign(AssignExpr {
+                                    span,
+                                    op,
+                                    left: expr_to_assign_target(self.create_captured_member(&name)),
+                                    right: Box::new(right),
+                                });
+                                let mut res = if wrap_live {
+                                    create_assign_expr(
+                                        expr_to_assign_target(self.create_captured_member(&name)),
+                                        self.wrap_declaration(&name, "assignment", compound, None),
+                                    )
+                                } else {
+                                    compound
+                                };
+                                if is_exported {
+                                    res = create_assign_expr(
+                                        expr_to_assign_target(Expr::Ident(binding)),
+                                        res,
+                                    );
+                                }
+                                *expr = res;
+                            }
+                        }
+                        return;
+                    }
+                }
+
+                if assign.op == AssignOp::Assign {
+                    if let AssignTarget::Pat(assign_pat) = &mut assign.left {
+                        assign.right.visit_mut_with(self);
+                        let mut captured_targets = Vec::new();
+                        let mut seen = HashSet::new();
+                        self.rewrite_destructuring_assign_target_pat(
+                            assign_pat,
+                            &mut captured_targets,
+                            &mut seen,
+                        );
+                        let notifications =
+                            self.build_destructuring_notifications(&captured_targets);
+                        if !notifications.is_empty() {
+                            let is_async = Self::assign_target_pat_has_await(assign_pat);
+                            let tmp_name = format!("__destr_{}", rand_id());
+                            let left = std::mem::replace(
+                                &mut assign.left,
+                                AssignTarget::Simple(SimpleAssignTarget::Invalid(Invalid {
+                                    span: DUMMY_SP,
+                                })),
+                            );
+                            let right = std::mem::replace(
+                                &mut *assign.right,
+                                Expr::Invalid(Invalid { span: DUMMY_SP }),
+                            );
+                            let assign_stmt = Stmt::Expr(ExprStmt {
+                                span: DUMMY_SP,
+                                expr: Box::new(Expr::Paren(ParenExpr {
+                                    span: DUMMY_SP,
+                                    expr: Box::new(Expr::Assign(AssignExpr {
+                                        span: assign.span,
+                                        op: AssignOp::Assign,
+                                        left,
+                                        right: Box::new(create_ident_expr(&tmp_name)),
+                                    })),
+                                })),
+                            });
+                            let mut stmts = vec![assign_stmt];
+                            for n in notifications {
+                                stmts.push(Stmt::Expr(ExprStmt {
+                                    span: DUMMY_SP,
+                                    expr: Box::new(n),
+                                }));
+                            }
+                            stmts.push(Stmt::Return(ReturnStmt {
+                                span: DUMMY_SP,
+                                arg: Some(Box::new(create_ident_expr(&tmp_name))),
+                            }));
+                            let arrow = Expr::Arrow(ArrowExpr {
+                                span: DUMMY_SP,
+                                ctxt: SyntaxContext::empty(),
+                                params: vec![Pat::Ident(BindingIdent {
+                                    id: Ident::new(
+                                        tmp_name.as_str().into(),
+                                        DUMMY_SP,
+                                        SyntaxContext::empty(),
+                                    ),
+                                    type_ann: None,
+                                })],
+                                body: Box::new(BlockStmtOrExpr::BlockStmt(BlockStmt {
+                                    span: DUMMY_SP,
+                                    ctxt: SyntaxContext::empty(),
+                                    stmts,
+                                })),
+                                is_async,
+                                is_generator: false,
+                                type_params: None,
+                                return_type: None,
+                            });
+                            let call = create_call_expr(arrow, vec![to_expr_or_spread(right)]);
+                            *expr = if is_async {
+                                Expr::Await(AwaitExpr {
+                                    span: DUMMY_SP,
+                                    arg: Box::new(call),
+                                })
+                            } else {
+                                call
+                            };
+                        }
+                        return;
+                    }
+                }
+            }
+            Expr::Update(update) => {
+                if let Expr::Ident(ident) = &*update.arg {
+                    let binding = ident.clone();
+                    let id = binding.to_id();
+                    if self.should_capture(&id) {
+                        let name = binding.sym.to_string();
+                        let is_exported = self.exported_vars.contains(&id);
+                        let wrap_live = self.should_wrap_live_declarations();
+                        let update_expr = Expr::Update(UpdateExpr {
+                            span: update.span,
+                            op: update.op,
+                            prefix: update.prefix,
+                            arg: Box::new(self.create_captured_member(&name)),
+                        });
+                        if update.prefix {
+                            let mut res = if wrap_live {
+                                create_assign_expr(
+                                    expr_to_assign_target(self.create_captured_member(&name)),
+                                    self.wrap_declaration(&name, "assignment", update_expr, None),
+                                )
+                            } else {
+                                update_expr
+                            };
+                            if is_exported {
+                                res = create_assign_expr(
+                                    expr_to_assign_target(Expr::Ident(binding)),
+                                    res,
+                                );
+                            }
+                            *expr = res;
+                        } else if wrap_live || is_exported {
+                            // Export/notify the new value while returning the old numeric value of x++/x--.
+                            let result_name = format!("{}$livelyResult", name);
+                            let mut stmts = vec![Stmt::Decl(create_var_decl(
+                                VarDeclKind::Const,
+                                &result_name,
+                                Some(update_expr),
+                            ))];
+                            if wrap_live {
+                                let wrapped = self.wrap_declaration(
+                                    &name,
+                                    "assignment",
+                                    self.create_captured_member(&name),
+                                    None,
+                                );
+                                let mut write = create_assign_expr(
+                                    expr_to_assign_target(self.create_captured_member(&name)),
+                                    wrapped,
+                                );
+                                if is_exported {
+                                    write = create_assign_expr(
+                                        expr_to_assign_target(Expr::Ident(binding)),
+                                        write,
+                                    );
+                                }
+                                stmts.push(Stmt::Expr(ExprStmt {
+                                    span: DUMMY_SP,
+                                    expr: Box::new(write),
+                                }));
+                            } else if is_exported {
+                                stmts.push(Stmt::Expr(ExprStmt {
+                                    span: DUMMY_SP,
+                                    expr: Box::new(create_assign_expr(
+                                        expr_to_assign_target(Expr::Ident(binding)),
+                                        self.create_captured_member(&name),
+                                    )),
+                                }));
+                            }
+                            stmts.push(Stmt::Return(ReturnStmt {
+                                span: DUMMY_SP,
+                                arg: Some(Box::new(create_ident_expr(&result_name))),
+                            }));
+                            *expr = create_call_expr(
+                                create_arrow_fn(
+                                    vec![],
+                                    BlockStmtOrExpr::BlockStmt(BlockStmt {
+                                        span: DUMMY_SP,
+                                        ctxt: Default::default(),
+                                        stmts,
+                                    }),
+                                ),
+                                vec![],
+                            );
+                        } else {
+                            *expr = update_expr;
+                        }
+                        return;
+                    }
+                }
             }
             Expr::Ident(ident) => {
                 if self.should_capture(&ident.to_id()) {
@@ -2561,76 +2960,56 @@ impl VisitMut for ScopeCapturingTransform {
         }
 
         expr.visit_mut_children_with(self);
-        if let Some((binding, postfix)) = exported_write {
-            let value = if postfix {
-                // Export the new value while returning the old numeric value of x++/x--.
-                let result_name = format!("{}$livelyResult", binding.sym);
-                create_call_expr(
-                    create_arrow_fn(
-                        vec![],
-                        BlockStmtOrExpr::BlockStmt(BlockStmt {
-                            span: DUMMY_SP,
-                            ctxt: Default::default(),
-                            stmts: vec![
-                                Stmt::Decl(create_var_decl(
-                                    VarDeclKind::Const,
-                                    &result_name,
-                                    Some(expr.clone()),
-                                )),
-                                Stmt::Expr(ExprStmt {
-                                    span: DUMMY_SP,
-                                    expr: Box::new(create_assign_expr(
-                                        expr_to_assign_target(Expr::Ident(binding.clone())),
-                                        self.create_captured_member(binding.sym.as_ref()),
-                                    )),
-                                }),
-                                Stmt::Return(ReturnStmt {
-                                    span: DUMMY_SP,
-                                    arg: Some(Box::new(create_ident_expr(&result_name))),
-                                }),
-                            ],
-                        }),
-                    ),
-                    vec![],
-                )
-            } else {
-                create_assign_expr(expr_to_assign_target(Expr::Ident(binding)), expr.clone())
-            };
-            *expr = value;
-        }
     }
 
     fn visit_mut_stmt(&mut self, stmt: &mut Stmt) {
         if let Stmt::Expr(expr_stmt) = stmt {
-            let assign_expr = match &mut *expr_stmt.expr {
-                Expr::Assign(assign) => Some(assign),
-                Expr::Paren(paren) => match &mut *paren.expr {
-                    Expr::Assign(assign) => Some(assign),
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let Some(assign) = assign_expr {
-                if assign.op == AssignOp::Assign {
-                    if let AssignTarget::Pat(assign_pat) = &assign.left {
-                        let pat: Pat = assign_pat.clone().into();
-                        if self.should_capture_pattern(&pat) {
-                            assign.right.visit_mut_with(self);
-                            let right = std::mem::replace(
-                                &mut assign.right,
-                                Box::new(Expr::Invalid(Invalid { span: DUMMY_SP })),
-                            );
-                            let stmts =
-                                self.transform_assignment_pattern_to_stmts(&pat, Some(right));
-                            *stmt = Stmt::Block(BlockStmt {
-                                span: DUMMY_SP,
-                                ctxt: SyntaxContext::empty(),
-                                stmts,
-                            });
-                            return;
-                        }
-                    }
+            let is_pat_assign = match &*expr_stmt.expr {
+                Expr::Assign(assign) => {
+                    assign.op == AssignOp::Assign && matches!(assign.left, AssignTarget::Pat(_))
                 }
+                Expr::Paren(paren) => match &*paren.expr {
+                    Expr::Assign(assign) => {
+                        assign.op == AssignOp::Assign
+                            && matches!(assign.left, AssignTarget::Pat(_))
+                    }
+                    _ => false,
+                },
+                _ => false,
+            };
+            if is_pat_assign {
+                let assign = match &mut *expr_stmt.expr {
+                    Expr::Assign(assign) => assign,
+                    Expr::Paren(paren) => match &mut *paren.expr {
+                        Expr::Assign(assign) => assign,
+                        _ => unreachable!(),
+                    },
+                    _ => unreachable!(),
+                };
+                assign.right.visit_mut_with(self);
+                let mut captured_targets = Vec::new();
+                let mut seen = HashSet::new();
+                if let AssignTarget::Pat(assign_pat) = &mut assign.left {
+                    self.rewrite_destructuring_assign_target_pat(
+                        assign_pat,
+                        &mut captured_targets,
+                        &mut seen,
+                    );
+                }
+                let notifications = self.build_destructuring_notifications(&captured_targets);
+                if !notifications.is_empty() {
+                    let assign_expr = std::mem::replace(
+                        &mut *expr_stmt.expr,
+                        Expr::Invalid(Invalid { span: DUMMY_SP }),
+                    );
+                    let mut exprs = vec![assign_expr];
+                    exprs.extend(notifications);
+                    *expr_stmt.expr = Expr::Seq(SeqExpr {
+                        span: DUMMY_SP,
+                        exprs: exprs.into_iter().map(Box::new).collect(),
+                    });
+                }
+                return;
             }
         }
 
@@ -2638,33 +3017,10 @@ impl VisitMut for ScopeCapturingTransform {
     }
 
     fn visit_mut_assign_expr(&mut self, assign: &mut AssignExpr) {
-        if let AssignTarget::Simple(SimpleAssignTarget::Ident(binding_ident)) = &assign.left {
-            let id = binding_ident.id.to_id();
-            if self.should_capture(&id) {
-                let name = binding_ident.id.sym.to_string();
-                let member = self.create_captured_member(&name);
-                assign.left = expr_to_assign_target(member);
-                if self.should_wrap_live_declarations() {
-                    let right = std::mem::replace(
-                        &mut assign.right,
-                        Box::new(Expr::Invalid(Invalid { span: DUMMY_SP })),
-                    );
-                    assign.right =
-                        Box::new(self.wrap_declaration(&name, "assignment", *right, None));
-                }
-            }
-        }
-
         assign.visit_mut_children_with(self);
     }
 
     fn visit_mut_update_expr(&mut self, update: &mut UpdateExpr) {
-        if let Expr::Ident(ident) = &*update.arg {
-            if self.should_capture(&ident.to_id()) {
-                update.arg = Box::new(self.create_captured_member(ident.sym.as_ref()));
-            }
-        }
-
         update.visit_mut_children_with(self);
     }
 
@@ -2871,6 +3227,17 @@ impl VisitMut for ScopeCapturingTransform {
         class_decl.visit_mut_children_with(self);
     }
 
+    fn visit_mut_class_expr(&mut self, class_expr: &mut ClassExpr) {
+        if let Some(ident) = &class_expr.ident {
+            self.enter_scope(false);
+            self.declare_in_current_scope(ident.sym.as_ref());
+        }
+        class_expr.visit_mut_children_with(self);
+        if class_expr.ident.is_some() {
+            self.exit_scope();
+        }
+    }
+
     fn visit_mut_catch_clause(&mut self, catch: &mut CatchClause) {
         self.enter_scope(false);
         if let Some(param) = &catch.param {
@@ -3054,22 +3421,82 @@ mod tests {
             "let A, B; async function load(mod) { ({ A, B } = await mod.load()); }",
         );
         assert!(
+            output.contains("A: __varRecorder__.A") && output.contains("B: __varRecorder__.B"),
+            "destructuring assignment should assign directly to recorder properties: {}",
+            output
+        );
+        assert!(
             output.contains(
-                "__varRecorder__.A = __varRecorder__[\"defVar_test\"](\"A\", \"assignment\", _tmp_"
+                "__varRecorder__.A = __varRecorder__[\"defVar_test\"](\"A\", \"assignment\", __varRecorder__.A, __varRecorder__)"
             ),
             "destructuring assignment should update A through defVar: {}",
             output
         );
         assert!(
             output.contains(
-                "__varRecorder__.B = __varRecorder__[\"defVar_test\"](\"B\", \"assignment\", _tmp_"
+                "__varRecorder__.B = __varRecorder__[\"defVar_test\"](\"B\", \"assignment\", __varRecorder__.B, __varRecorder__)"
             ),
             "destructuring assignment should update B through defVar: {}",
             output
         );
         assert!(
             !output.contains("({ A, B }"),
-            "captured destructuring assignment should be expanded: {}",
+            "captured destructuring assignment should not keep uncaptured shorthand targets: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_live_module_destructuring_preserves_member_targets_and_defaults() {
+        let output = transform_code_live_module(
+            "let a; export async function f(o, g) { let t = {}; const d = 1; ({ a, b: t.y = d, c: t.z = await g() } = o); return [a, t]; }",
+        );
+        assert!(
+            output.contains("a: __varRecorder__.a"),
+            "captures top-level destructured binding: {}",
+            output
+        );
+        assert!(
+            output.contains("b: t.y = d"),
+            "preserves member target and identifier default: {}",
+            output
+        );
+        assert!(
+            output.contains("c: t.z = await g()"),
+            "preserves await default: {}",
+            output
+        );
+        assert!(
+            output.contains("__varRecorder__[\"defVar_test\"](\"a\", \"assignment\", __varRecorder__.a"),
+            "notifies defVar for captured target: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_live_module_compound_and_update_assignments_notify_computed_value() {
+        let output = transform_code_live_module(
+            "export let count = 0; export function inc(k) { count++; ++count; count += k; count ||= 5; }",
+        );
+        assert!(
+            output.contains("__varRecorder__[\"defVar_test\"](\"count\", \"assignment\", __varRecorder__.count += k, __varRecorder__)"),
+            "compound assignment should pass computed result to defVar: {}",
+            output
+        );
+        assert!(
+            output.contains("__varRecorder__[\"defVar_test\"](\"count\", \"assignment\", ++__varRecorder__.count, __varRecorder__)"),
+            "prefix update should pass updated value to defVar: {}",
+            output
+        );
+        assert!(
+            output.contains("const count$livelyResult = __varRecorder__.count++;")
+                && output.contains("__varRecorder__[\"defVar_test\"](\"count\", \"assignment\", __varRecorder__.count, __varRecorder__)"),
+            "postfix update should notify defVar with updated value and return old value: {}",
+            output
+        );
+        assert!(
+            output.contains("__varRecorder__.count || (count = __varRecorder__.count = __varRecorder__[\"defVar_test\"](\"count\", \"assignment\", 5, __varRecorder__))"),
+            "logical assignment should short-circuit before calling defVar: {}",
             output
         );
     }
@@ -3384,22 +3811,22 @@ mod tests {
 
     #[test]
     fn test_export_default_expression() {
-        // Babel: 'export default foo(1, 2, 3);' → 'export default _rec.foo(1, 2, 3);'
-        // SWC does not capture undeclared globals, so we declare foo first
+        // Evaluate default export expressions once into __varRecorder__.default and export that slot.
         let output = transform_code("var foo = function() {}; export default foo(1, 2, 3);");
-        assert!(
-            output.contains("__varRecorder__.foo(1, 2, 3)"),
-            "captures ref in default expr: {}",
-            output
-        );
-        assert!(
-            output.contains("export default __varRecorder__.foo(1, 2, 3)"),
-            "export default uses captured ref: {}",
+        assert_eq!(
+            output.matches("__varRecorder__.foo(1, 2, 3)").count(),
+            1,
+            "default export expression must be evaluated only once: {}",
             output
         );
         assert!(
             output.contains("__varRecorder__.default = __varRecorder__.foo(1, 2, 3)"),
             "captures __rec.default: {}",
+            output
+        );
+        assert!(
+            output.contains("export default __varRecorder__.default;"),
+            "export default reuses __varRecorder__.default: {}",
             output
         );
     }
@@ -4698,17 +5125,21 @@ mod tests {
 
     #[test]
     fn babel_export_default_expression() {
-        // Babel: 'export default foo(1, 2, 3);' → 'export default _rec.foo(1, 2, 3);'
-        // SWC does not capture undeclared globals; with declared foo it is captured
         let output = transform_code("var foo = x => x; export default foo(1, 2, 3);");
-        assert!(
-            output.contains("__varRecorder__.foo(1, 2, 3)"),
-            "call uses captured foo ref: {}",
+        assert_eq!(
+            output.matches("__varRecorder__.foo(1, 2, 3)").count(),
+            1,
+            "call expression in default export runs once: {}",
             output
         );
         assert!(
-            output.contains("export default __varRecorder__.foo(1, 2, 3)"),
-            "export default uses captured ref: {}",
+            output.contains("__varRecorder__.default = __varRecorder__.foo(1, 2, 3);"),
+            "stores default export expression on recorder: {}",
+            output
+        );
+        assert!(
+            output.contains("export default __varRecorder__.default;"),
+            "exports captured default slot: {}",
             output
         );
     }

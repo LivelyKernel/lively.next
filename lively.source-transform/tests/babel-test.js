@@ -8,7 +8,6 @@ import { rewriteToCaptureTopLevelVariables, rewriteToRegisterModuleToCaptureSett
 import { classToFunctionTransform } from 'lively.classes';
 import { defaultClassToFunctionConverterName } from 'lively.vm';
 import { objectSpreadTransform } from 'lively.source-transform';
-import lint from 'lively.ide/js/linter.js';
 import { livelyPreTranspile, livelyPostTranspile } from '../babel/plugin.js';
 import { classToFunctionTransformBabel } from 'lively.classes/class-to-function-transform.js';
 import { initializeClass } from 'lively.classes/runtime.js';
@@ -799,6 +798,64 @@ describe('declarations', () => {
     'x = 23;',
     '_rec.x = _define("x", "assignment", 23, _rec);'
   );
+
+  it('wraps compound, logical and update assignments with computed values', () => {
+    const src = 'let count = 0; function inc(k) { const a = count++; const b = ++count; const c = (count += k); const d = (count ||= 10); const e = (count &&= 12); return [a, b, c, d, e]; }';
+    const { code } = babel.transform(src, {
+      plugins: [[livelyPreTranspile, {
+        recordGlobals: true, varRecorderName: '_rec', topLevelVarRecorder: t.Identifier('_rec'), ...opts
+      }]]
+    });
+    const _rec = {}, events = [];
+    const _define = (name, kind, value) => { events.push([name, kind, value]); return value; };
+    new Function('_rec', '_define', code)(_rec, _define);
+    expect(_rec.inc(3)).deep.equals([0, 2, 5, 5, 12]);
+    expect(_rec.count).equals(12);
+    expect(events.filter(([n]) => n === 'count')).deep.equals([
+      ['count', 'let', 0],
+      ['count', 'assignment', 1],
+      ['count', 'assignment', 2],
+      ['count', 'assignment', 5],
+      ['count', 'assignment', 12]
+    ]);
+  });
+
+  it('preserves destructuring assignment defaults, member targets and await expressions', async () => {
+    const src = 'let topA; async function run(o, g) { let a, b; const d = 1; ({ a, b = d } = o); const t = {}; ({ a: t.x, b: t.y = d } = o); let c; ({ a: c, b: topA = await g() } = o); return [a, b, t, c, topA]; }';
+    const { code } = babel.transform(src, {
+      plugins: [[livelyPreTranspile, {
+        recordGlobals: true, varRecorderName: '_rec', topLevelVarRecorder: t.Identifier('_rec'), ...opts
+      }]]
+    });
+    const _rec = {}, events = [];
+    const _define = (name, kind, value) => { events.push([name, kind, value]); return value; };
+    new Function('_rec', '_define', code)(_rec, _define);
+    expect(await _rec.run({ a: 5 }, async () => 9)).deep.equals([5, 1, { x: 5, y: 1 }, 5, 9]);
+    expect(_rec.topA).equals(9);
+    expect(events.some(([n, k, v]) => n === 'topA' && k === 'assignment' && v === 9)).equals(true);
+  });
+
+  testVarTfm(
+    'define call works for destructured exports',
+    opts,
+    'export const { a, b: renamedB } = { a: 1, b: 2 };',
+    'export const { a, b: renamedB } = { a: 1, b: 2 };\n_rec.a = _define("a", "assignment", a, _rec);\n_rec.renamedB = _define("renamedB", "assignment", renamedB, _rec);'
+  );
+
+  it('does not pollute local bindings named like a free variable in a nested function', () => {
+    const src = 'const f = function (a) { return a + k; }; function run() { const results = { a: 1, b: 2 }; const seen = []; for (const [k, v] of Object.entries(results)) seen.push(k + "=" + v); const keys = Object.keys(results).filter(k => k.startsWith("a")); const t = (k, g) => k + g; return [seen, keys, t("x", "y")]; }';
+    const { code } = babel.transform(src, {
+      plugins: [[livelyPreTranspile, {
+        recordGlobals: true, varRecorderName: '_rec', topLevelVarRecorder: t.Identifier('_rec'),
+        dontTransform: ['Object'], ...opts
+      }]]
+    });
+    const _rec = { k: 100 };
+    const _define = (name, kind, value) => value;
+    new Function('_rec', '_define', code)(_rec, _define);
+    expect(_rec.run()).deep.equals([['a=1', 'b=2'], ['a'], 'xy']);
+    expect(_rec.f(5)).equals(105);
+  });
 
   testVarTfm('define call works for exports 1', opts, 'export var x = 23;',
     'export var x = 23;\n_rec.x = _define("x", "assignment", x, _rec);');

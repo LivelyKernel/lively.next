@@ -1,7 +1,7 @@
 use swc_common::{sync::Lrc, FileName, SourceMap as SwcSourceMap, SyntaxContext, DUMMY_SP};
 use swc_ecma_ast::*;
 use swc_ecma_parser::{parse_file_as_expr, Syntax};
-use swc_ecma_visit::{VisitMut, VisitMutWith};
+use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 use crate::config::ClassToFunctionConfig;
 use crate::utils::ast_helpers::*;
@@ -121,6 +121,62 @@ impl SuperRewriter {
         }
     }
 
+    fn super_static_key(&self, prop: &SuperProp) -> Option<Expr> {
+        match prop {
+            SuperProp::Ident(ident) => Some(create_string_expr(ident.sym.as_ref())),
+            SuperProp::Computed(computed) => match &*computed.expr {
+                Expr::Lit(Lit::Str(s)) => Some(Expr::Lit(Lit::Str(s.clone()))),
+                Expr::Lit(Lit::Num(n)) => Some(Expr::Lit(Lit::Num(n.clone()))),
+                _ => None,
+            },
+        }
+    }
+
+    fn property_key_call(&self, expr: Expr) -> Expr {
+        create_call_expr(
+            create_member_expr(self.function_node_expr(), "_propertyKey"),
+            vec![to_expr_or_spread(expr)],
+        )
+    }
+
+    fn has_await_expr(expr: &Expr) -> bool {
+        struct AwaitFinder {
+            found: bool,
+        }
+        impl Visit for AwaitFinder {
+            fn visit_await_expr(&mut self, _: &AwaitExpr) {
+                self.found = true;
+            }
+            fn visit_function(&mut self, _: &Function) {}
+            fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+            fn visit_class(&mut self, _: &Class) {}
+        }
+        let mut finder = AwaitFinder { found: false };
+        expr.visit_with(&mut finder);
+        finder.found
+    }
+
+    fn assign_op_to_binary_op(op: AssignOp) -> Option<(BinaryOp, bool)> {
+        match op {
+            AssignOp::AddAssign => Some((BinaryOp::Add, false)),
+            AssignOp::SubAssign => Some((BinaryOp::Sub, false)),
+            AssignOp::MulAssign => Some((BinaryOp::Mul, false)),
+            AssignOp::DivAssign => Some((BinaryOp::Div, false)),
+            AssignOp::ModAssign => Some((BinaryOp::Mod, false)),
+            AssignOp::ExpAssign => Some((BinaryOp::Exp, false)),
+            AssignOp::LShiftAssign => Some((BinaryOp::LShift, false)),
+            AssignOp::RShiftAssign => Some((BinaryOp::RShift, false)),
+            AssignOp::ZeroFillRShiftAssign => Some((BinaryOp::ZeroFillRShift, false)),
+            AssignOp::BitAndAssign => Some((BinaryOp::BitAnd, false)),
+            AssignOp::BitXorAssign => Some((BinaryOp::BitXor, false)),
+            AssignOp::BitOrAssign => Some((BinaryOp::BitOr, false)),
+            AssignOp::AndAssign => Some((BinaryOp::LogicalAnd, true)),
+            AssignOp::OrAssign => Some((BinaryOp::LogicalOr, true)),
+            AssignOp::NullishAssign => Some((BinaryOp::NullishCoalescing, true)),
+            AssignOp::Assign => None,
+        }
+    }
+
     fn private_name_to_ident_name(private_name: &PrivateName) -> IdentName {
         IdentName::new(format!("_{}", private_name.name.as_ref()).into(), DUMMY_SP)
     }
@@ -146,6 +202,163 @@ impl SuperRewriter {
                 to_expr_or_spread(create_this_expr()),
             ],
         )
+    }
+
+    fn replace_super_assign(&self, prop: &SuperProp, op: AssignOp, right: Expr) -> Option<Expr> {
+        let Some((bin_op, is_logical)) = Self::assign_op_to_binary_op(op) else {
+            return self
+                .super_prop_expr(prop)
+                .map(|prop_expr| self.replace_super_set(prop_expr, right));
+        };
+        let build_op = |key_expr: Expr, rhs: Expr| {
+            if is_logical {
+                Expr::Bin(BinExpr {
+                    span: DUMMY_SP,
+                    op: bin_op,
+                    left: Box::new(self.replace_super_get(key_expr.clone())),
+                    right: Box::new(self.replace_super_set(key_expr, rhs)),
+                })
+            } else {
+                let computed = Expr::Bin(BinExpr {
+                    span: DUMMY_SP,
+                    op: bin_op,
+                    left: Box::new(self.replace_super_get(key_expr.clone())),
+                    right: Box::new(rhs),
+                });
+                self.replace_super_set(key_expr, computed)
+            }
+        };
+        if let Some(static_key) = self.super_static_key(prop) {
+            return Some(build_op(static_key, right));
+        }
+        let SuperProp::Computed(computed) = prop else {
+            return None;
+        };
+        let key_var = "__lively_super_key__";
+        let is_async = Self::has_await_expr(&right);
+        let body_expr = build_op(create_ident_expr(key_var), right);
+        let arrow = Expr::Arrow(ArrowExpr {
+            span: DUMMY_SP,
+            ctxt: SyntaxContext::empty(),
+            params: vec![Pat::Ident(BindingIdent {
+                id: Ident::new(key_var.into(), DUMMY_SP, SyntaxContext::empty()),
+                type_ann: None,
+            })],
+            body: Box::new(BlockStmtOrExpr::BlockStmt(BlockStmt {
+                span: DUMMY_SP,
+                ctxt: SyntaxContext::empty(),
+                stmts: vec![Stmt::Return(ReturnStmt {
+                    span: DUMMY_SP,
+                    arg: Some(Box::new(body_expr)),
+                })],
+            })),
+            is_async,
+            is_generator: false,
+            type_params: None,
+            return_type: None,
+        });
+        let call = create_call_expr(
+            arrow,
+            vec![to_expr_or_spread(
+                self.property_key_call(*computed.expr.clone()),
+            )],
+        );
+        Some(if is_async {
+            Expr::Await(AwaitExpr {
+                span: DUMMY_SP,
+                arg: Box::new(call),
+            })
+        } else {
+            call
+        })
+    }
+
+    fn replace_super_update(&self, prop: &SuperProp, op: UpdateOp, prefix: bool) -> Option<Expr> {
+        let val_var = "__lively_super_val__";
+        let res_var = "__lively_super_res__";
+        let build_update_stmts = |key_expr: Expr| -> Vec<Stmt> {
+            if prefix {
+                vec![Stmt::Return(ReturnStmt {
+                    span: DUMMY_SP,
+                    arg: Some(Box::new(self.replace_super_set(
+                        key_expr,
+                        Expr::Update(UpdateExpr {
+                            span: DUMMY_SP,
+                            op,
+                            prefix: true,
+                            arg: Box::new(create_ident_expr(val_var)),
+                        }),
+                    ))),
+                })]
+            } else {
+                vec![
+                    Stmt::Decl(create_var_decl(
+                        VarDeclKind::Var,
+                        res_var,
+                        Some(Expr::Update(UpdateExpr {
+                            span: DUMMY_SP,
+                            op,
+                            prefix: false,
+                            arg: Box::new(create_ident_expr(val_var)),
+                        })),
+                    )),
+                    Stmt::Expr(ExprStmt {
+                        span: DUMMY_SP,
+                        expr: Box::new(
+                            self.replace_super_set(key_expr, create_ident_expr(val_var)),
+                        ),
+                    }),
+                    Stmt::Return(ReturnStmt {
+                        span: DUMMY_SP,
+                        arg: Some(Box::new(create_ident_expr(res_var))),
+                    }),
+                ]
+            }
+        };
+        if let Some(static_key) = self.super_static_key(prop) {
+            let arrow = create_arrow_fn(
+                vec![Pat::Ident(BindingIdent {
+                    id: Ident::new(val_var.into(), DUMMY_SP, SyntaxContext::empty()),
+                    type_ann: None,
+                })],
+                BlockStmtOrExpr::BlockStmt(BlockStmt {
+                    span: DUMMY_SP,
+                    ctxt: SyntaxContext::empty(),
+                    stmts: build_update_stmts(static_key.clone()),
+                }),
+            );
+            return Some(create_call_expr(
+                arrow,
+                vec![to_expr_or_spread(self.replace_super_get(static_key))],
+            ));
+        }
+        let SuperProp::Computed(computed) = prop else {
+            return None;
+        };
+        let key_var = "__lively_super_key__";
+        let mut stmts = vec![Stmt::Decl(create_var_decl(
+            VarDeclKind::Var,
+            val_var,
+            Some(self.replace_super_get(create_ident_expr(key_var))),
+        ))];
+        stmts.extend(build_update_stmts(create_ident_expr(key_var)));
+        let arrow = create_arrow_fn(
+            vec![Pat::Ident(BindingIdent {
+                id: Ident::new(key_var.into(), DUMMY_SP, SyntaxContext::empty()),
+                type_ann: None,
+            })],
+            BlockStmtOrExpr::BlockStmt(BlockStmt {
+                span: DUMMY_SP,
+                ctxt: SyntaxContext::empty(),
+                stmts,
+            }),
+        );
+        Some(create_call_expr(
+            arrow,
+            vec![to_expr_or_spread(
+                self.property_key_call(*computed.expr.clone()),
+            )],
+        ))
     }
 
     fn replace_super_method_call(&self, prop: Expr, args: Vec<ExprOrSpread>) -> Expr {
@@ -204,12 +417,15 @@ impl VisitMut for SuperRewriter {
         match expr {
             Expr::Call(call) if lowers_super => match &mut call.callee {
                 Callee::Super(_) => {
+                    call.args.visit_mut_with(self);
                     let new_expr = self.replace_direct_super_call(call.args.clone());
                     *expr = new_expr;
                     return;
                 }
                 Callee::Expr(callee_expr) => {
                     if let Expr::SuperProp(super_prop) = &mut **callee_expr {
+                        super_prop.prop.visit_mut_with(self);
+                        call.args.visit_mut_with(self);
                         if let Some(prop_expr) = self.super_prop_expr(&super_prop.prop) {
                             let new_expr =
                                 self.replace_super_method_call(prop_expr, call.args.clone());
@@ -221,6 +437,7 @@ impl VisitMut for SuperRewriter {
                 Callee::Import(_) => {}
             },
             Expr::SuperProp(super_prop) if lowers_super => {
+                super_prop.prop.visit_mut_with(self);
                 if let Some(prop_expr) = self.super_prop_expr(&super_prop.prop) {
                     *expr = self.replace_super_get(prop_expr);
                     return;
@@ -228,10 +445,24 @@ impl VisitMut for SuperRewriter {
             }
             Expr::Assign(assign) if lowers_super => {
                 if let AssignTarget::Simple(SimpleAssignTarget::SuperProp(super_prop)) =
-                    &assign.left
+                    &mut assign.left
                 {
-                    if let Some(prop_expr) = self.super_prop_expr(&super_prop.prop) {
-                        let new_expr = self.replace_super_set(prop_expr, *assign.right.clone());
+                    super_prop.prop.visit_mut_with(self);
+                    assign.right.visit_mut_with(self);
+                    if let Some(new_expr) =
+                        self.replace_super_assign(&super_prop.prop, assign.op, *assign.right.clone())
+                    {
+                        *expr = new_expr;
+                        return;
+                    }
+                }
+            }
+            Expr::Update(update) if lowers_super => {
+                if let Expr::SuperProp(super_prop) = &mut *update.arg {
+                    super_prop.prop.visit_mut_with(self);
+                    if let Some(new_expr) =
+                        self.replace_super_update(&super_prop.prop, update.op, update.prefix)
+                    {
                         *expr = new_expr;
                         return;
                     }
@@ -1153,5 +1384,37 @@ mod tests {
         assert!(output.contains("var NodePath = function NodePath"));
         assert!(output.contains("new NodePath(h, p)"));
         assert!(!output.contains("new NodePath1(h, p)"));
+    }
+
+    #[test]
+    fn test_super_compound_logical_and_update_assignments() {
+        let output = transform_code(
+            "class Child extends Base { m(k) { super.x += 3; super.x++; ++super.x; super.y ||= 5; super[k] += 2; super[k]++; super.x += super.y; } }",
+        );
+        assert!(
+            output.contains("initializeES6ClassForLively._set(Object.getPrototypeOf(__lively_class__.prototype), \"x\", initializeES6ClassForLively._get(Object.getPrototypeOf(__lively_class__.prototype), \"x\", this) + 3, this)"),
+            "compound assignment should read super then write computed value: {}",
+            output
+        );
+        assert!(
+            !output.contains("._get(Object.getPrototypeOf(__lively_class__.prototype), \"x\", this)++"),
+            "update expression must not emit invalid _get(...)++: {}",
+            output
+        );
+        assert!(
+            output.contains("initializeES6ClassForLively._get(Object.getPrototypeOf(__lively_class__.prototype), \"y\", this) || initializeES6ClassForLively._set(Object.getPrototypeOf(__lively_class__.prototype), \"y\", 5, this)"),
+            "logical assignment should short-circuit before calling _set: {}",
+            output
+        );
+        assert!(
+            output.contains("initializeES6ClassForLively._propertyKey(k)"),
+            "computed super key should be converted once via _propertyKey: {}",
+            output
+        );
+        assert!(
+            !output.contains("super."),
+            "nested super expressions must also be lowered: {}",
+            output
+        );
     }
 }
