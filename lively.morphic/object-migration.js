@@ -213,7 +213,7 @@ For now only a simple default theme...
     objectConverter: (idAndSnapshot, pool) => {
       for (const ref of pool.objectRefs()) {
         const { realObj } = ref;
-        if (!realObj.isList || typeof realObj.initializeSubmorphs !== 'function') { continue; }
+        if (!realObj?.isList || typeof realObj.initializeSubmorphs !== 'function') { continue; }
         realObj.initializeSubmorphs();
       }
       return idAndSnapshot;
@@ -404,4 +404,22 @@ For now only a simple default theme...
       return idAndSnapshot;
     }
   },
+  {
+    date: '2026-12-01',
+    name: 'migrate DataView snapshots written without native value expressions',
+    snapshotConverter: (idAndSnapshot, pool) => {
+      const { snapshot } = idAndSnapshot;
+      for (const key in snapshot) {
+        const serialized = snapshot[key];
+        const klass = serialized?.['lively.serializer-class-info'];
+        if (klass?.className === 'DataView' && !klass.module && !serialized.__expr__) {
+          delete serialized['lively.serializer-class-info'];
+          serialized.__expr__ = pool?.expressionSerializer
+            ? pool.expressionSerializer.exprStringEncode({ __expr__: 'new DataView(new ArrayBuffer(0))' })
+            : '__lv_expr__:new DataView(new ArrayBuffer(0))';
+        }
+      }
+      return idAndSnapshot;
+    }
+  }
 ];

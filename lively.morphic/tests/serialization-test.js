@@ -100,6 +100,40 @@ describe('morph serialization', function () {
     expect(m.copy().onLoadCalled).equals(true, 'onLoad not called on deserialization');
   });
 
+  it('deserializes DataView snapshots written with or without native value expressions', () => {
+    const bytes = new Uint8Array([10, 20, 30, 40]);
+    const m = morph({ metadata: { view: new DataView(bytes.buffer, 1, 2) } });
+    const roundtripped = deserializeMorph(serializeMorph(m), { reinitializeIds: true });
+    expect(roundtripped.metadata.view).instanceOf(DataView);
+    expect(roundtripped.metadata.view.byteLength).equals(2);
+    expect([
+      roundtripped.metadata.view.getUint8(0),
+      roundtripped.metadata.view.getUint8(1)
+    ]).deep.equals([20, 30]);
+
+    // Simulate a legacy snapshot that stored DataView via lively.serializer-class-info without __expr__.
+    const legacy = serializeMorph(morph({ metadata: { view: {} } }));
+    const metaId = legacy.snapshot[legacy.id].props.metadata.value.id;
+    const viewId = legacy.snapshot[metaId].props.view.value.id;
+    legacy.snapshot[viewId] = {
+      rev: 0,
+      props: {},
+      'lively.serializer-class-info': { className: 'DataView' }
+    };
+    const errors = [];
+    const origError = console.error;
+    console.error = (...args) => errors.push(args.map(String).join(' '));
+    let restored;
+    try {
+      restored = deserializeMorph(legacy, { reinitializeIds: true });
+    } finally {
+      console.error = origError;
+    }
+    expect(errors).deep.equals([]);
+    expect(restored.metadata.view).instanceOf(DataView);
+    expect(restored.metadata.view.byteLength).equals(0);
+  });
+
   describe('object packages', () => {
     let objPackages = [];
 
