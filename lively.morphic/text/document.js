@@ -1976,20 +1976,4 @@ export default class Document {
   }
 
   print () { return this.root.print(false, 0, 0, 'root'); }
-
-  print2 () {
-    // FIXME don't want to load the dependency by default...
-    const url = System.decanonicalize('lively.lang/text-graphics.js');
-    const { printTree } = System.get(url) || {};
-    if (!printTree) {
-      lively.module.module(url).load()
-        .then(() => console.log('lively.lang/text-graphics.js loaded'))
-        .catch(err => console.error(err));
-      return 'Loading lively.lang/text-graphics.js lib, please try again later :P';
-    }
-    return printTree(this.root,
-      (node) => node.toString(),
-      (node) => node.children,
-      { padding: [2, 1, 2, 1] });
-  }
 }

@@ -33,7 +33,6 @@ import { StatusMessageDefault, StatusMessageConfirm, StatusMessageError, StatusM
 import { part } from 'lively.morphic';
 
 import worldCommands from './world-commands.js';
-import { CommentData } from 'lively.collab';
 import { TopBar } from './studio/top-bar.cp.js';
 import { pathForBrowserHistory } from 'lively.morphic/helpers.js';
 import { Project } from 'lively.project';
@@ -99,12 +98,6 @@ export class LivelyWorld extends World {
       draggable: {
         readOnly: true,
         get () { return !touchInputDevice; }
-      },
-      morphCommentMap: {
-        initialize () {
-          this.morphCommentMap = new Map();
-        },
-        doc: 'Stores a mapping from Morphs to an Array with their comments (if they have any).'
       },
       scaleFactor: {
         defaultValue: 1
@@ -855,52 +848,6 @@ export class LivelyWorld extends World {
     }
   }
 
-  // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-  // comments
-  // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-
-  /**
-   * Creates a comment with `commentText` on `morph` at `relativePosition`.
-   * For more information on the comments feature @see `lively.collab`.
-   * @param {Morph} morph
-   * @param {String} commentText
-   * @param {Point} relativePosition
-   * @returns {CommentData} The comment created. CommentData holds some more information, e.g. the timestamp of the comment creation.
-   */
-  addCommentFor (morph, commentText, relativePosition = pt(0, 0)) {
-    const comment = new CommentData(commentText, relativePosition);
-    if (this.morphCommentMap.has(morph)) this.morphCommentMap.set(morph, this.morphCommentMap.get(morph).concat([comment]));
-    else this.morphCommentMap.set(morph, [comment]);
-
-    const commentBrowser = $world.getSubmorphNamed('Comment Browser');
-    if (commentBrowser) commentBrowser.addCommentForMorph(comment, morph);
-    return comment;
-  }
-
-  /**
-   * Removes the specified `commentToRemove` that was made on `morph`.
-   * @param {Morph} morph
-   * @param {CommentData} commentToRemove
-   */
-  removeCommentFor (morph, commentToRemove) {
-    const commentBrowser = $world.getSubmorphNamed('Comment Browser');
-    if (commentBrowser) commentBrowser.removeCommentForMorph(commentToRemove, morph);
-    this.morphCommentMap.set(morph, arr.without(this.morphCommentMap.get(morph), commentToRemove));
-  }
-
-  /**
-   * Shorthand to remove all comments belonging to `morph`.
-   * Used e.g. when a morph is abandoned, thus rendering its comments obsolete.
-   * @param {Morph} morph
-   */
-  emptyCommentsFor (morph) {
-    const commentBrowser = $world.getSubmorphNamed('Comment Browser');
-    if (this.morphCommentMap.has(morph)) {
-      if (commentBrowser) this.morphCommentMap.get(morph).forEach((comment) => commentBrowser.removeCommentForMorph(comment, morph));
-      this.morphCommentMap.set(morph, []);
-    }
-  }
-
   get commands () {
     return worldCommands
       .concat(super.commands);
@@ -1501,22 +1448,6 @@ export class LivelyWorld extends World {
     }]);
     items.push(['Open Inspector', () => self.inspect()]);
 
-    items.push({ isDivider: true });
-    items.push(['Add comment', async () => {
-      const commentText = await $world.prompt('Enter comment');
-      if (commentText) {
-        let relativePosition = pt(0, 0);
-        if (evt && !evt.halo) {
-          const xRelative = self.localize(evt.position).x / self.width;
-          const yRelative = self.localize(evt.position).y / self.height;
-          relativePosition = pt(xRelative, yRelative);
-        }
-        $world.addCommentFor(self, commentText, relativePosition);
-        $world.setStatusMessage('Comment saved', StatusMessageConfirm);
-      } else {
-        $world.setStatusMessage('Comment not saved', StatusMessageError);
-      }
-    }]);
     return items;
   }
 

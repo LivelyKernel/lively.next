@@ -522,7 +522,7 @@ export class SceneGraphTree extends InteractiveTree {
 
   ignoreMorph (m) {
     if (!m.isMorph) return false;
-    return !m.forceSceneGraphInclusion && (m.isContainer || m.isWindow || m.getWindow() || m.isEpiMorph || m.isHand || m.isHaloItem || m.isCommentIndicator ||
+    return !m.forceSceneGraphInclusion && (m.isContainer || m.isWindow || m.getWindow() || m.isEpiMorph || m.isHand || m.isHaloItem ||
       ['lively.halos'].includes(m.constructor[Symbol.for('lively-module-meta')].package.name) ||
       ['Menu'].includes(m.constructor.name));
   }

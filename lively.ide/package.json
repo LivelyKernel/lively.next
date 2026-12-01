@@ -10,7 +10,6 @@
     "lively.2lively": "workspace:*",
     "lively.ast": "workspace:*",
     "lively.bindings": "workspace:*",
-    "lively.changesets": "workspace:*",
     "lively.classes": "workspace:*",
     "lively.components": "workspace:*",
     "lively.graphics": "workspace:*",
@@ -22,7 +21,6 @@
     "lively.resources": "workspace:*",
     "lively.shell": "workspace:*",
     "lively.lang": "workspace:*",
-    "prettier": "1.18.2",
     "semver": "5.7.2",
     "mermaid-it-markdown": "1.0.8",
     "mermaid": "10.9.8",
@@ -46,7 +44,6 @@
     "lively.project": "workspace:*",
     "lively.user": "workspace:*",
     "lively.git": "workspace:*",
-    "lively.collab": "workspace:*",
     "lively.installer": "workspace:*"
   },
   "devDependencies": {

@@ -116,19 +116,17 @@ export default class LivelyDAVPlugin {
     }
     const res = this._curr = promise.deferred();
     let compressedLibrary = new WMStrm('compressedLibrary');
-    const cachedDirs = ['esm_cache', 'lively.morphic', 'lively.lang', 'lively.bindings', 'lively.ast', 'lively.source-transform', 'lively.classes', 'lively.vm', 'lively.resources', 'lively.storage', 'lively.storage', 'lively.notifications', 'lively.modules', 'lively-system-interface', 'lively.installer', 'lively.serializer2', 'lively.graphics', 'lively.keyboard', 'lively.changesets', 'lively.2lively', 'lively.git', 'lively.traits', 'lively.components', 'lively.ide', 'lively.headless', 'lively.freezer', 'lively.collab', 'lively.project', 'lively.user'];
+    const cachedDirs = ['esm_cache', 'lively.morphic', 'lively.lang', 'lively.bindings', 'lively.ast', 'lively.source-transform', 'lively.classes', 'lively.vm', 'lively.resources', 'lively.storage', 'lively.notifications', 'lively.modules', 'lively-system-interface', 'lively.installer', 'lively.serializer2', 'lively.graphics', 'lively.2lively', 'lively.git', 'lively.components', 'lively.ide', 'lively.headless', 'lively.freezer', 'lively.project', 'lively.user'];
 
     const excludedDirs = [
       'lively.morphic/objectdb',
       'lively.morphic/assets',
-      'lively.morphic/web',
       'lively.classes/build',
       'lively.headless/chrome-data-dir',
       'lively.freezer/landing-page',
       'lively.freezer/loading-screen',
       'lively.freezer/.swc',
-      'lively.freezer/swc-plugin/target',
-      'lively.modules/dist'
+      'lively.freezer/swc-plugin/target'
     ];
     tar.pack(fileURLToPath(System.baseURL), {
       ignore (name) {

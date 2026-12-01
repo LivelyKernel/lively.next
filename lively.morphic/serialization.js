@@ -62,11 +62,8 @@ export function deserializeMorph (idAndSnapshot, options = {}) {
 
 /**
  * Creates a deep copy of a morph.
- * If desired, the copy can also carry over comments that have been assigned to the morphs.
- * FIXME: The comments should be removed from the morphs entirely, since they only make
- * sense in the context of the IDE world.
  * @param { Morph } morph - The morph to copy.
- * @param { boolean } [realCopy=false] - Wether or not to carry over the commends assigned to the morph (deprecated).
+ * @param { boolean } [realCopy=false] - Whether to strip halo connections before serializing.
  * @returns { Morph } The deep copy of the morph.
  */
 export function copyMorph (morph, realCopy = false) {
@@ -76,17 +73,11 @@ export function copyMorph (morph, realCopy = false) {
       { migrations, reinitializeIds: true }
     );
   }
-  let cachedConnections = [];
   if (morph.attributeConnections) {
-    cachedConnections = morph.attributeConnections.filter(ac => ac.targetObj.isCommentIndicator);
-    morph.attributeConnections = morph.attributeConnections.filter(ac => !(ac.targetObj.isCommentIndicator || ac.targetObj.isHalo));
+    morph.attributeConnections = morph.attributeConnections.filter(ac => !ac.targetObj.isHalo);
   }
 
   const serializedMorph = serializeMorph(morph);
-
-  if (morph.attributeConnections) {
-    morph.attributeConnections = morph.attributeConnections.concat(cachedConnections);
-  }
 
   return deserializeMorph(serializedMorph, { migrations, reinitializeIds: true });
 }

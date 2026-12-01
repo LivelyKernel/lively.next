@@ -85,15 +85,10 @@ export async function loadWorld (newWorld, oldWorld, options = {}) {
 
   if (onRenderStart) env.onRenderStart = onRenderStart;
 
-  const doc = env.domEnv.document || document;
-  const nativeLoadingIndicator = doc.getElementById('dom-loading-indicator');
-
   try {
     const l2lClient = l2l && await setupLively2Lively(newWorld);
 
     if (l2lClient && shell) await setupLivelyShell({ l2lClient });
-
-    if (verbose && nativeLoadingIndicator) nativeLoadingIndicator.style.display = '';
 
     localconfig && await loadLocalConfig();
 
@@ -118,8 +113,6 @@ export async function loadWorld (newWorld, oldWorld, options = {}) {
       oldWorld.showError(e);
     }
     throw e;
-  } finally {
-    if (nativeLoadingIndicator) nativeLoadingIndicator.style.display = 'none';
   }
 }
 

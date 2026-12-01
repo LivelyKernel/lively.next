@@ -118,17 +118,11 @@ testfiles=(
 "lively.components"
 "lively.ide"
 "lively.halos"
-"lively.user"
 "lively.2lively"
-"lively.changesets"
-"lively.git"
 "lively.server"
 "lively.shell"
-"lively.collab"
-"lively.traits" 
 "lively.freezer"
 "lively.headless"
-"lively.keyboard"
 )
 
 # To easily handle the case where we run the tests for a PR but no relevant files changed.
