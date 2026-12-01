@@ -40,9 +40,9 @@ function exec (cmdString, opts) {
       get stdout () { return stdout; },
       isRunning () { return typeof exit === 'undefined'; },
       kill (sig = 'SIGTERM') {
-        const match = stdout.match(/PID\=([0-9]*)/);
+        const match = stdout.match(/PID=([0-9]+)/);
         if (match) {
-          const pid = Number.parseInt(match[1]);
+          const pid = Number.parseInt(match[1], 10);
           try {
             process.kill(pid, sig);
           } catch (err) {
@@ -51,7 +51,7 @@ function exec (cmdString, opts) {
         } else if (proc && this.isRunning()) {
           proc.kill(sig);
         }
-        return promise.waitFor(() => !this.isRunning());
+        return promise.waitFor(5000, () => !this.isRunning());
       }
     };
     cmd = deferred.promise;
