@@ -13,6 +13,10 @@ import {
 import { module } from 'lively.modules/index.js';
 import { runEval } from 'lively.vm';
 import { asScript } from 'lively.lang/function.js';
+import { serialize, deserialize } from 'lively.serializer2';
+
+let moduleScale = 10;
+function moduleScaleHelper (v) { return v * moduleScale; }
 
 describe('connect', () => {
   it('attribute to attribute connection', function () {
@@ -324,6 +328,56 @@ describe('converter', () => {
     }
     expect(obj1.attributeConnections).to.be.undefined;
     expect(error).to.not.be.undefined;
+  });
+
+  it('converter and updater can access module variables and closures', () => {
+    const src = {};
+    const tgt = {};
+    const offset = 3;
+    const prevScale = moduleScale;
+    try {
+      connect(src, 'x', tgt, 'y', { converter: v => moduleScaleHelper(v) + offset });
+      src.x = 4;
+      expect(tgt.y).equals(43);
+
+      // Sees live module variable updates too.
+      moduleScale = 20;
+      src.x = 4;
+      expect(tgt.y).equals(83);
+
+      // Parameter named `target` or `source` does not trigger varMapping rebuild.
+      connect(src, 'p', tgt, 'q', { converter: (target, prev) => moduleScaleHelper(target) + (prev || 0) });
+      src.p = 2;
+      expect(tgt.q).equals(40);
+
+      // Updater can also access module variables and lexical closures.
+      connect(src, 'u', tgt, 'v', { updater: ($upd, v) => $upd(moduleScaleHelper(v) + offset) });
+      src.u = 5;
+      expect(tgt.v).equals(103);
+    } finally {
+      moduleScale = prevScale;
+    }
+  });
+
+  it('varMapping overrides take precedence and connections survive serializer2 roundtrip', () => {
+    const z = 3;
+    const obj = {};
+    connect(obj, 'x', obj, 'y', { converter: v => z + v, varMapping: { z: 100 } });
+    obj.x = 5;
+    expect(obj.y).equals(105);
+
+    const src = { val: 10 };
+    const tgt = { val: 20 };
+    connect(src, 'a', tgt, 'b', { converter: v => v + 1 });
+    connect(src, 'c', tgt, 'd', { converter: 'v => (source.val + target.val) + v' });
+    connect(src, 'e', tgt, 'f', { updater: ($upd, v) => $upd(v * 2) });
+    const copy = deserialize(JSON.parse(JSON.stringify(serialize({ src, tgt }))));
+    copy.src.a = 4;
+    copy.src.c = 5;
+    copy.src.e = 6;
+    expect(copy.tgt.b).equals(5);
+    expect(copy.tgt.d).equals(35);
+    expect(copy.tgt.f).equals(12);
   });
 });
 

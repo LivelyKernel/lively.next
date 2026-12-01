@@ -1,13 +1,52 @@
 import { string, arr, Closure, obj } from 'lively.lang';
 import ExpressionSerializer from 'lively.serializer2/plugins/expression-serializer.js';
 
+function freeIdentifiersOfFunctionSource (funcSource) {
+  let astMod = typeof lively !== 'undefined' && lively.ast;
+  if (!astMod && typeof System !== 'undefined' && typeof System.get === 'function' && typeof System.decanonicalize === 'function') {
+    try { astMod = System.get(System.decanonicalize('lively.ast')); } catch (_) {}
+  }
+  if (astMod?.parseFunction && astMod?.query?.topLevelDeclsAndRefs) {
+    try {
+      const fnAst = astMod.parseFunction(funcSource);
+      const program = { type: 'Program', body: [{ type: 'ExpressionStatement', expression: fnAst }] };
+      return new Set(astMod.query.topLevelDeclsAndRefs(program).undeclaredNames);
+    } catch (_) {}
+  }
+  const stripped = funcSource
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ')
+    .replace(/(["'`])(?:\\.|(?!\1)[\s\S])*\1/g, ' ');
+  const paramMatch = stripped.match(/^(?:async\s+)?(?:function\b[^\(]*\(([^)]*)\)|\(([^)]*)\)\s*=>|([A-Za-z_$][\w$]*)\s*=>)/);
+  const params = new Set(
+    ((paramMatch && (paramMatch[1] || paramMatch[2] || paramMatch[3])) || '')
+      .split(/[\s,=:\[\]{}.]+/)
+      .filter(Boolean)
+  );
+  const body = paramMatch ? stripped.slice(paramMatch[0].length) : stripped;
+  const refs = new Set();
+  const re = /(?:^|[^.\w$])([A-Za-z_$][\w$]*)/g;
+  let m;
+  while ((m = re.exec(body))) {
+    if (!params.has(m[1])) refs.add(m[1]);
+  }
+  return refs;
+}
+
+function usesVarMapping (funcSource, varMapping) {
+  if (!varMapping) return false;
+  const mappingKeys = Object.keys(varMapping).filter(k => k !== 'this');
+  if (!mappingKeys.length) return false;
+  const freeIds = freeIdentifiersOfFunctionSource(funcSource);
+  return mappingKeys.some(k => freeIds.has(k));
+}
+
 export class AttributeConnection {
   constructor (source, sourceProp, target, targetProp, spec) {
     this.init(source, sourceProp, target, targetProp, spec);
   }
 
   init (source, sourceProp, target, targetProp, spec) {
-    this.doNotSerialize = ['isActive', 'converter', 'updater'];
+    this.doNotSerialize = ['isActive', 'converter', 'updater', '_converterFunc', '_updaterFunc'];
     this.sourceObj = source;
     this.sourceAttrName = sourceProp;
     this.targetObj = target;
@@ -28,12 +67,9 @@ export class AttributeConnection {
     if (typeof spec.garbageCollect === 'boolean') { this.garbageCollect = spec.garbageCollect; }
     if (typeof spec.signalOnAssignment === 'boolean') { this.signalOnAssignment = spec.signalOnAssignment; }
 
-    // when converter function references objects from its environment
-    // we can't serialize it. To fail as early as possible we will
-    // serialize the converter / updater already in the setters
+    if (spec.varMapping) { this.varMapping = Object.assign(spec.varMapping, this.varMapping); }
     if (spec.converter) { this.setConverter(spec.converter); }
     if (spec.updater) { this.setUpdater(spec.updater); }
-    if (spec.varMapping) { this.varMapping = Object.assign(spec.varMapping, this.varMapping); }
 
     if (spec.isEpiConnection) this._isEpiConnection = true;
 
@@ -115,27 +151,42 @@ export class AttributeConnection {
   getSourceValue () { return this.getSourceObj()[this.getSourceAttrName()]; }
   getPrivateSourceValue () { return this.sourceObj[this.privateAttrName(this.sourceAttrName)]; }
 
+  _resolveFunc (source, liveFunc) {
+    const closure = Closure.fromSource(source, this.varMapping);
+    const recreated = closure.recreateFunc();
+    if (typeof liveFunc === 'function' && !usesVarMapping(closure.getFuncSource(), this.varMapping)) {
+      return liveFunc;
+    }
+    return recreated;
+  }
+
   getConverter () {
     if (!this.converterString) return null;
-    if (!this.converter) { this.converter = Closure.fromSource(this.converterString, this.varMapping).recreateFunc(); }
+    if (!this.converter) {
+      this.converter = this._resolveFunc(this.converterString, this._converterFunc);
+    }
     return this.converter;
   }
 
   setConverter (funcOrSource) {
     delete this.converter;
+    if (typeof funcOrSource === 'function') this._converterFunc = funcOrSource;
+    else delete this._converterFunc;
     return this.converterString = funcOrSource ? String(funcOrSource) : null;
   }
 
   getUpdater () {
     if (!this.updaterString) return null;
     if (!this.updater) {
-      this.updater = Closure.fromSource(this.updaterString, this.varMapping).recreateFunc();
+      this.updater = this._resolveFunc(this.updaterString, this._updaterFunc);
     }
     return this.updater;
   }
 
   setUpdater (funcOrSource) {
     delete this.updater;
+    if (typeof funcOrSource === 'function') this._updaterFunc = funcOrSource;
+    else delete this._updaterFunc;
     return this.updaterString = funcOrSource ? String(funcOrSource) : null;
   }
 
@@ -157,8 +208,10 @@ export class AttributeConnection {
     delete this.removeAfterUpdate;
     delete this.forceAttributeConnection;
     delete this.converter;
+    delete this._converterFunc;
     delete this.converterString;
     delete this.updater;
+    delete this._updaterFunc;
     delete this.updaterString;
   }
 
