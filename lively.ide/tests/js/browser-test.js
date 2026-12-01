@@ -1,9 +1,11 @@
 /* global System, describe, it, afterEach */
 import { expect } from 'mocha-es6';
+import { pt } from 'lively.graphics';
 import { resource } from 'lively.resources';
 import { promise } from 'lively.lang';
 import * as modules from 'lively.modules';
 import { localInterface, serverInterfaceFor } from 'lively-system-interface';
+import { createMorphSnapshot, loadMorphFromSnapshot } from 'lively.morphic/serialization.js';
 import { browse } from '../../js/browser/ui.cp.js';
 import { BrowserModel, PackageTreeData } from '../../js/browser/index.js';
 
@@ -233,5 +235,124 @@ describe('system browser modules', () => {
     // The modules of a bundle have no import records.
     if (!ui.directRequirements().length) this.skip();
     expect(ui.requirements().map(m => m.id)).not.include(ui.id);
+  });
+});
+
+describe('system browser serialization', function () {
+  this.timeout(120000);
+  let browser;
+  afterEach(() => browser?.view.getWindow()?.remove());
+
+  it('serializes and restores a world with an open System Browser and multiple tabs', async () => {
+    browser = (await browse({ packageName: 'lively.lang', moduleName: 'index.js' })).viewModel;
+    await browser.selectModuleNamed('array.js', false);
+    browser.ui.sourceEditor.scroll = pt(0, 42);
+    const tabs = browser.ui.tabs;
+    tabs.addTab('Second Tab', {
+      config: { packageName: 'lively.lang', moduleName: 'string.js', scroll: pt(0, 12) },
+      history: { left: [], right: [], navigationInProgress: null }
+    }, false);
+    // Include a history entry without a module to verify null-safe serialization.
+    browser.state.history.left.unshift({
+      package: browser.selectedPackage,
+      module: null,
+      cursor: { row: 0, column: 0 },
+      scroll: pt(0, 7)
+    });
+
+    const snapshot = await createMorphSnapshot($world, { moduleManager: modules });
+    const restoredWorld = await loadMorphFromSnapshot(snapshot, { moduleManager: modules });
+    const restoredBrowserView = restoredWorld.getWindows()
+      .map(w => w.targetMorph)
+      .find(m => m?.isBrowser);
+    expect(restoredBrowserView, 'restored world contains System Browser').to.be.ok;
+
+    const restored = restoredBrowserView.viewModel;
+    if (restored._restorePromise) await restored._restorePromise;
+    expect(restored.ui.tabs.tabs.length).equals(2);
+    expect(restored.ui.tabs.tabs[1].caption).equals('Second Tab');
+    expect(restored.ui.tabs.tabs[1].selected).equals(false);
+    expect(restored.ui.tabs.selectedTab).equals(restored.ui.tabs.tabs[0]);
+    expect(restored.selectedPackage?.name).equals('lively.lang');
+    expect(restored.selectedModule?.nameInPackage).equals('array.js');
+    expect(restored.state.history.left[0].scroll.isPoint).equals(true);
+    expect(restored.state.history.left[0].scroll).equals(pt(0, 7));
+    expect(restored.state.history.left[1].module?.url).includes('lively.lang/index.js');
+  });
+});
+
+describe('system browser test commands', function () {
+  this.timeout(120000);
+  let browser;
+  afterEach(() => {
+    browser?.view.getWindow()?.remove();
+    browser = null;
+    $world.get('test runner window')?.remove();
+  });
+
+  it('runs a single test, a suite, and setup hooks at point', async () => {
+    const pkgName = 'browser-test-at-point-' + Date.now();
+    const directory = resource(System.baseURL).join('.' + pkgName).asDirectory();
+    const pkgUrl = directory.asFile().url;
+    const testSource = [
+      '/* global describe, it, before */',
+      "import { expect } from 'mocha-es6';",
+      "describe('suite a', () => {",
+      '  before(() => { globalThis.__browserSetupRuns = (globalThis.__browserSetupRuns || 0) + 1; });',
+      "  it('first', () => { expect(1 + 1).equals(2); });",
+      "  it('first extra', () => { expect(2 + 2).equals(4); });",
+      '});',
+      "describe('suite b', () => {",
+      "  it('other', () => { expect(true).equals(true); });",
+      '});'
+    ].join('\n');
+    await localInterface.coreInterface.resourceCreateFiles(directory.url, {
+      'package.json': JSON.stringify({ name: pkgName, version: '1.0.0' }),
+      'a-test.js': testSource
+    });
+    delete globalThis.__browserSetupRuns;
+    const wasRunning = System._testsRunning;
+    try {
+      await localInterface.registerPackage(pkgUrl);
+      browser = (await browse({ packageName: pkgName, moduleName: 'a-test.js' })).viewModel;
+      const ed = browser.ui.sourceEditor;
+
+      // Cursor inside `it('first', ...)`
+      ed.cursorPosition = ed.indexToPosition(ed.textString.indexOf("it('first'") + 12);
+      System._testsRunning = false;
+      const singleRecord = await browser.view.execCommand('run tests at point');
+      const byTitle = record => Object.fromEntries(
+        record.tests.filter(t => t.type === 'test').map(t => [t.fullTitle, t.state || 'not-run'])
+      );
+      expect(byTitle(singleRecord)).deep.equals({
+        'suite a first': 'succeeded',
+        'suite a first extra': 'not-run',
+        'suite b other': 'not-run'
+      });
+
+      // Cursor on `describe('suite a', ...)` header (outside `it(...)`)
+      ed.cursorPosition = ed.indexToPosition(ed.textString.indexOf("describe('suite a'") + 10);
+      System._testsRunning = false;
+      const suiteRecord = await browser.view.execCommand('run tests at point');
+      expect(byTitle(suiteRecord)).deep.equals({
+        'suite a first': 'succeeded',
+        'suite a first extra': 'succeeded',
+        'suite b other': 'not-run'
+      });
+
+      // Cursor inside `it('first', ...)` -> run setup code (`before`)
+      globalThis.__browserSetupRuns = 0;
+      ed.cursorPosition = ed.indexToPosition(ed.textString.indexOf("it('first'") + 12);
+      await browser.view.execCommand('run setup code of tests (before and beforeEach)');
+      expect(globalThis.__browserSetupRuns).equals(1);
+    } finally {
+      System._testsRunning = wasRunning;
+      delete globalThis.__browserSetupRuns;
+      browser?.view.getWindow()?.remove();
+      browser = null;
+      $world.get('test runner window')?.remove();
+      await localInterface.removePackage(pkgUrl);
+      await directory.remove();
+    }
   });
 });

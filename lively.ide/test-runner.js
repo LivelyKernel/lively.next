@@ -1,5 +1,5 @@
 /* global System */
-import { arr, obj, chain, fun } from 'lively.lang';
+import { arr, obj, chain, fun, string } from 'lively.lang';
 import { query, parse, walk } from 'lively.ast';
 import { pt, rect, Color } from 'lively.graphics';
 
@@ -365,17 +365,18 @@ export default class TestRunner extends HTMLMorph {
     } catch (e) { this.world().logError(e); }
   }
 
-  async runSuite (suiteName) {
+  async runSuite (suiteName, file, exact = false) {
     const test = this.state.loadedTests.find(ea =>
       ea.tests.some(t => t.fullTitle === suiteName));
-    if (!test) throw new Error('Cannot find test file for test ' + suiteName);
+    const testFile = test ? test.file : file;
+    if (!testFile) throw new Error('Cannot find test file for test ' + suiteName);
 
-    const grep = new RegExp('^' + suiteName.replace(/\*/g, '\\*') + '.*');
-    await this.runTestFile(test.file, grep);
+    const grep = new RegExp('^' + string.regExpEscape(suiteName) + (exact ? '$' : '(?: |$)'));
+    const result = await this.runTestFile(testFile, grep);
 
     // restore unchanged tests
-    const newTest = this.state.loadedTests.find(ea => ea.file === test.file);
-    if (newTest) {
+    const newTest = this.state.loadedTests.find(ea => ea.file === testFile);
+    if (test && newTest) {
       newTest.tests = newTest.tests.map(t =>
         t.fullTitle.match(grep)
           ? t
@@ -384,9 +385,10 @@ export default class TestRunner extends HTMLMorph {
     }
 
     await this.scrollIntoView(suiteName);
+    return newTest || result;
   }
 
-  runTest (testName) { return this.runSuite(testName); }
+  runTest (testName, file) { return this.runSuite(testName, file, true); }
 
   async runTestFile (file, grep, options) {
     if (System._testsRunning) return;
