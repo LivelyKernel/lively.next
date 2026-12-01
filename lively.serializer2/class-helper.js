@@ -90,6 +90,13 @@ export default class ClassHelper {
       return { isClassPlaceHolder: true, className: meta.className };
     }
 
+    if (klass === Map || klass.prototype instanceof Map) {
+      return Reflect.construct(Map, [], klass);
+    }
+    if (klass === Set || klass.prototype instanceof Set) {
+      return Reflect.construct(Set, [], klass);
+    }
+
     // non-lively classes don't understand our instance restorer arg...!'
     let isLivelyClass = klass.hasOwnProperty(Symbol.for('lively-instance-superclass'));
     return isLivelyClass ? new klass(this) : new klass();

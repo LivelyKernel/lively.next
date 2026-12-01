@@ -37,6 +37,28 @@ export class IdentifiedRecord {
   constructor (id, label) { this.id = id; this.label = label; }
 }
 
+export class TaggedMap extends Map {
+  set (key, value) {
+    this.writes = (this.writes || 0) + 1;
+    return super.set(key, value);
+  }
+
+  describe () { return `${this.label}:${this.size}`; }
+}
+
+export class DeepTaggedMap extends TaggedMap {}
+
+export class TaggedSet extends Set {
+  add (value) {
+    this.adds = (this.adds || 0) + 1;
+    return super.add(value);
+  }
+
+  describe () { return `${this.label}:${this.size}`; }
+}
+
+export class DeepTaggedSet extends TaggedSet {}
+
 describe('object registration', () => {
   beforeEach(() => objPool = new ObjectPool());
 
@@ -186,6 +208,104 @@ describe('marshalling', () => {
       expect(entries[0]).equals('a');
       expect(entries[1]).equals(objCopy);
       expect(entries[2]).equals(objCopy.obj2);
+    });
+
+    it('Map and Set subclasses preserve entries, own properties, prototype, and cycles', () => {
+      const payload = { value: 42 };
+      const map = new TaggedMap([['k1', payload]]);
+      map.label = 'primary';
+      map.writes = 0;
+      map.set('self', map);
+      map.extra = { nested: map };
+      const deepMap = new DeepTaggedMap([['d', 1]]);
+      deepMap.label = 'deep';
+      const set = new TaggedSet(['v1', payload]);
+      set.label = 'tags';
+      set.adds = 0;
+      set.add(set);
+      set.meta = { owner: set };
+      const deepSet = new DeepTaggedSet(['x']);
+      deepSet.label = 'deep-set';
+
+      const copy = deserialize(JSON.parse(JSON.stringify(serialize({
+        map, sameMap: map, deepMap, set, sameSet: set, deepSet, payload
+      }))));
+
+      expect(copy.map).instanceof(TaggedMap);
+      expect(copy.map).instanceof(Map);
+      expect(copy.sameMap).equals(copy.map);
+      expect(copy.map.label).equals('primary');
+      expect(copy.map.writes).equals(1);
+      expect(copy.map.get('k1')).equals(copy.payload);
+      expect(copy.map.get('self')).equals(copy.map);
+      expect(copy.map.extra.nested).equals(copy.map);
+      expect(copy.map.describe()).equals('primary:2');
+      copy.map.set('after', 99);
+      expect(copy.map.get('after')).equals(99);
+      expect(copy.map.writes).equals(2);
+
+      expect(copy.deepMap).instanceof(DeepTaggedMap);
+      expect(copy.deepMap).instanceof(TaggedMap);
+      expect(copy.deepMap.label).equals('deep');
+      expect(copy.deepMap.get('d')).equals(1);
+
+      expect(copy.set).instanceof(TaggedSet);
+      expect(copy.set).instanceof(Set);
+      expect(copy.sameSet).equals(copy.set);
+      expect(copy.set.label).equals('tags');
+      expect(copy.set.adds).equals(1);
+      expect(copy.set.has('v1')).equals(true);
+      expect(copy.set.has(copy.payload)).equals(true);
+      expect(copy.set.has(copy.set)).equals(true);
+      expect(copy.set.meta.owner).equals(copy.set);
+      expect(copy.set.describe()).equals('tags:3');
+      copy.set.add('after');
+      expect(copy.set.has('after')).equals(true);
+      expect(copy.set.adds).equals(2);
+
+      expect(copy.deepSet).instanceof(DeepTaggedSet);
+      expect(copy.deepSet).instanceof(TaggedSet);
+      expect(copy.deepSet.label).equals('deep-set');
+      expect(copy.deepSet.has('x')).equals(true);
+
+      // Root Map/Set subclass serialization works directly too.
+      const originalRootMap = new TaggedMap([['r', 7]]);
+      originalRootMap.label = 'root';
+      const rootMap = deserialize(JSON.parse(JSON.stringify(serialize(originalRootMap))));
+      expect(rootMap).instanceof(TaggedMap);
+      expect(rootMap.label).equals('root');
+      expect(rootMap.get('r')).equals(7);
+      const originalRootSet = new TaggedSet(['r']);
+      originalRootSet.label = 'root-set';
+      const rootSet = deserialize(JSON.parse(JSON.stringify(serialize(originalRootSet))));
+      expect(rootSet).instanceof(TaggedSet);
+      expect(rootSet.label).equals('root-set');
+      expect(rootSet.has('r')).equals(true);
+    });
+
+    it('native ES Map and Set subclasses restore without invoking subclass constructors', () => {
+      const NativeMapSub = new Function('return class NativeMapSub extends Map { constructor(req) { super(); this.tag = req.tag; } }')();
+      const NativeSetSub = new Function('return class NativeSetSub extends Set { constructor(req) { super(); this.tag = req.tag; } }')();
+      System.global.NativeMapSub = NativeMapSub;
+      System.global.NativeSetSub = NativeSetSub;
+      try {
+        const m = new NativeMapSub({ tag: 'nm' });
+        m.set('a', 1);
+        const s = new NativeSetSub({ tag: 'ns' });
+        s.add('b');
+        const copy = deserialize(JSON.parse(JSON.stringify(serialize({ m, s }))));
+        expect(copy.m).instanceof(NativeMapSub);
+        expect(copy.m).instanceof(Map);
+        expect(copy.m.tag).equals('nm');
+        expect(copy.m.get('a')).equals(1);
+        expect(copy.s).instanceof(NativeSetSub);
+        expect(copy.s).instanceof(Set);
+        expect(copy.s.tag).equals('ns');
+        expect(copy.s.has('b')).equals(true);
+      } finally {
+        delete System.global.NativeMapSub;
+        delete System.global.NativeSetSub;
+      }
     });
 
     it('Date, RegExp, primitive wrappers, ArrayBuffer, DataView and typed arrays by value, each instance once', () => {

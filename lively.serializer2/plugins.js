@@ -63,7 +63,7 @@ class CustomSerializePlugin {
       const ref = serializeClosure.call(realObj, pool, serializedObjMap, path);
       return isProperty ? ref : serializedObjMap[ref.id];
     }
-    let serialized = realObj.__serialize__(pool, serializedObjMap, path);
+    let serialized = realObj.__serialize__(pool, serializedObjMap, path, isProperty);
     if (serialized && serialized.hasOwnProperty('__expr__')) {
       const expr = pool.expressionSerializer.exprStringEncode(serialized);
       serialized = isProperty ? expr : { __expr__: expr };
