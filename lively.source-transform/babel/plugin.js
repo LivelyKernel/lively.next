@@ -201,7 +201,16 @@ function wrapInStartEndCall (path, options, parsed) {
 }
 
 function analyzeParsed (path, options, footer, header) {
-  const undeclaredNames = Object.keys(path.scope.globals);
+  const undeclaredSet = new Set(Object.keys(path.scope.globals));
+  path.scope.traverse(path.scope.block, {
+    'ForInStatement|ForOfStatement' (loopPath) {
+      if (loopPath.node.left.type === 'VariableDeclaration') return;
+      for (const target of extractAssignedIdentifiers(loopPath.get('left'), p => !p.scope.getBinding(p.node.name))) {
+        undeclaredSet.add(target.node.name);
+      }
+    }
+  });
+  const undeclaredNames = Array.from(undeclaredSet);
   const varDecls = getVarDecls(path.scope);
   const catches = [];
 
@@ -263,12 +272,18 @@ function getRefs (scope, options) {
   const globalRefs = [];
   scope.traverse(scope.block, {
     AssignmentExpression (path) {
-      for (const target of extractAssignedIdentifiers(path.get('left'), p => scope.globals[p.node.name] && !p.scope.hasBinding(p.node.name))) {
+      for (const target of extractAssignedIdentifiers(path.get('left'), p => scope.globals[p.node.name] && !p.scope.getBinding(p.node.name))) {
+        globalRefs.push(target.node);
+      }
+    },
+    'ForInStatement|ForOfStatement' (path) {
+      if (path.node.left.type === 'VariableDeclaration') return;
+      for (const target of extractAssignedIdentifiers(path.get('left'), p => !p.scope.getBinding(p.node.name))) {
         globalRefs.push(target.node);
       }
     },
     ReferencedIdentifier (path) {
-      if (scope.globals[path.node.name] && !path.scope.hasBinding(path.node.name)) {
+      if (scope.globals[path.node.name] && !path.scope.getBinding(path.node.name)) {
         globalRefs.push(path.node);
       }
     }
@@ -279,7 +294,8 @@ function getRefs (scope, options) {
       .filter(path => !path.parentPath.type.match(exportRe) && !path.type.match(exportRe))
       .concat(
         binding.constantViolations
-          .filter(path => path.type === 'AssignmentExpression')
+          .filter(path => path.type === 'AssignmentExpression' ||
+            ((path.type === 'ForInStatement' || path.type === 'ForOfStatement') && path.node.left.type !== 'VariableDeclaration'))
           .flatMap(path => extractAssignedIdentifiers(
             path.get('left'),
             p => p.node.name === binding.identifier.name && p.scope.getBinding(p.node.name) === binding
@@ -450,6 +466,7 @@ function replaceVarDeclsAndRefs (path, options) {
   const currentModuleAccessor = options.classToFunction?.currentModuleAccessor;
   let globalDeclarationFound = false;
   const destructuringTargets = new WeakMap();
+  const forHeadTargets = new WeakMap();
 
   path.traverse({
     MetaProperty (path) {
@@ -608,6 +625,42 @@ function replaceVarDeclsAndRefs (path, options) {
           ]));
         }
         path.skip();
+      }
+    },
+    'ForInStatement|ForOfStatement': {
+      enter (path) {
+        const { node } = path;
+        if (node.left.type === 'VariableDeclaration' || !options.declarationWrapper) return;
+        const seen = new Set();
+        const targets = [];
+        for (const ident of query.helpers.declIds([node.left])) {
+          if (refsToReplace.has(ident) && !seen.has(ident.name)) {
+            seen.add(ident.name);
+            targets.push(ident);
+          }
+        }
+        if (targets.length) forHeadTargets.set(node, targets);
+      },
+      exit (path) {
+        const targets = forHeadTargets.get(path.node);
+        if (!targets) return;
+        forHeadTargets.delete(path.node);
+        const notifications = targets.map(target => t.ExpressionStatement(t.AssignmentExpression(
+          '=',
+          t.MemberExpression(t.cloneNode(options.captureObj), t.Identifier(target.name)),
+          declarationWrapperCall(
+            options.declarationWrapper,
+            target,
+            t.StringLiteral(target.name),
+            t.StringLiteral('assignment'),
+            t.MemberExpression(t.cloneNode(options.captureObj), t.Identifier(target.name)),
+            options.captureObj,
+            options))));
+        if (path.node.body.type === 'BlockStatement') {
+          path.node.body.body.unshift(...notifications);
+        } else {
+          path.node.body = t.BlockStatement([...notifications, path.node.body]);
+        }
       }
     },
     UpdateExpression (path) {

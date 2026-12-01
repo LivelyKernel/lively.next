@@ -857,6 +857,67 @@ describe('declarations', () => {
     expect(_rec.f(5)).equals(105);
   });
 
+  it('captures free variables in default parameters even when shadowed by body declarations', () => {
+    const src =
+      'const p = (a = k) => { let k = 100; return [a, k]; };' +
+      ' function q(a = k) { var k = 200; return [a, k]; }' +
+      ' const s = (a = k, b = a) => { let k = 300; return [a, b, k]; };' +
+      ' const c = ({ [k]: x = k } = obj) => { let k = 400; return [x, k]; };';
+    const { code } = babel.transform(src, {
+      plugins: [[livelyPreTranspile, {
+        recordGlobals: true, varRecorderName: '_rec', topLevelVarRecorder: t.Identifier('_rec'), ...opts
+      }]]
+    });
+    const _rec = { k: 'key7', obj: { key7: undefined } };
+    const _define = (name, kind, value) => value;
+    new Function('_rec', '_define', '"use strict";\n' + code)(_rec, _define);
+    expect(_rec.p()).deep.equals(['key7', 100]);
+    expect(_rec.q()).deep.equals(['key7', 200]);
+    expect(_rec.s()).deep.equals(['key7', 'key7', 300]);
+    expect(_rec.c()).deep.equals(['key7', 400]);
+  });
+
+  it('rewrites and notifies non-declaring for-of and for-in heads in strict mode', () => {
+    const src =
+      'let a = 0, b = 0;' +
+      ' function run(items, obj) {' +
+      '   const seen = [];' +
+      '   for (a of [1, 2]) seen.push(a);' +
+      '   for ({ a, b = 9 } of items) seen.push([a, b]);' +
+      '   for ([a, b] of [[4, 5]]) seen.push([a, b]);' +
+      '   for (a in obj) seen.push(a);' +
+      '   return seen;' +
+      ' }';
+    const { code } = babel.transform(src, {
+      plugins: [[livelyPreTranspile, {
+        recordGlobals: false, varRecorderName: '_rec', topLevelVarRecorder: t.Identifier('_rec'), ...opts
+      }]]
+    });
+    const _rec = {};
+    const events = [];
+    const _define = (name, kind, value) => { events.push([name, kind, value]); return value; };
+    new Function('_rec', '_define', '"use strict";\n' + code)(_rec, _define);
+    expect(_rec.run([{ a: 3 }], { x: 1 })).deep.equals([1, 2, [3, 9], [4, 5], 'x']);
+    expect([_rec.a, _rec.b]).deep.equals(['x', 5]);
+    expect(events.filter(([n, k]) => n === 'a' && k === 'assignment').map(([, , v]) => v)).deep.equals([1, 2, 3, 4, 'x']);
+  });
+
+  it('captures computed and numeric keys in top-level destructured declarations', () => {
+    const src =
+      'let calls = 0; const getKey = () => { calls++; return "foo"; }; const def = 42;' +
+      ' const obj = { foo: undefined, 0: "zero", extra: 9 };' +
+      ' const { [getKey()]: val = def, 0: z, ...rest } = obj;';
+    const { code } = babel.transform(src, {
+      plugins: [[livelyPreTranspile, {
+        recordGlobals: false, varRecorderName: '_rec', topLevelVarRecorder: t.Identifier('_rec'), ...opts
+      }]]
+    });
+    const _rec = {};
+    const _define = (name, kind, value) => value;
+    new Function('_rec', '_define', '"use strict";\n' + code)(_rec, _define);
+    expect([_rec.calls, _rec.val, _rec.z, _rec.rest]).deep.equals([1, 42, 'zero', { extra: 9 }]);
+  });
+
   testVarTfm('define call works for exports 1', opts, 'export var x = 23;',
     'export var x = 23;\n_rec.x = _define("x", "assignment", x, _rec);');
 

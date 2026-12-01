@@ -94,7 +94,7 @@ describe('class transform', () => {
       ' static runStatic() { var a = (super.s += 6); var b = super.s++; return [a, b, this._s]; } }' +
       ' [new Child().run(), Child.runStatic()];',
       [[13, 13, 15, 15, 28, 28, 29, 0, 5, 5, 8, 8, 2], [10, 10, 11]]],
-    ['lowers compound assignments to super when the right side also reads super or uses await',
+    ['lowers compound assignments to super when the right side also reads super',
       'class Base { constructor() { this._x = 2; this._y = 5; } get x() { return this._x; } set x(v) { this._x = v; }' +
       ' get y() { return this._y; } } class Child extends Base { run() { super.x += super.y; return this._x; } }' +
       ' new Child().run();', 7]
@@ -104,6 +104,74 @@ describe('class transform', () => {
       expect(eval(stringify(classToFunctionTransform(source, opts)))).deep.equals(expected);
     });
   }
+
+  it('lowers computed super compound, logical and update assignments with await in async methods', async () => {
+    const source = `
+      class Base {
+        constructor() { this._x = 10; this._y = 0; this._z = null; }
+        get x() { return this._x; } set x(v) { this._x = v; }
+        get y() { return this._y; } set y(v) { this._y = v; }
+        get z() { return this._z; } set z(v) { this._z = v; }
+      }
+      class Child extends Base {
+        async run() {
+          let keyCalls = 0;
+          const getKey = async name => { keyCalls++; return name; };
+          const getVal = async v => v;
+          const r1 = (super[await getKey('x')] += await getVal(5));
+          const r2 = (super[await getKey('y')] ||= await getVal(7));
+          const r3 = (super[await getKey('y')] ||= await getVal(99));
+          const r4 = (super[await getKey('z')] ??= await getVal(11));
+          const r5 = (super[await getKey('x')]++);
+          const r6 = (++super[await getKey('x')]);
+          return { r1, r2, r3, r4, r5, r6, keyCalls, x: this._x, y: this._y, z: this._z };
+        }
+      }
+      new Child().run();
+    `;
+    const _rec = {};
+    const result = await eval(stringify(classToFunctionTransform(source, opts)));
+    expect(result).deep.equals({
+      r1: 15, r2: 7, r3: 7, r4: 11, r5: 15, r6: 17, keyCalls: 6, x: 17, y: 7, z: 11
+    });
+  });
+
+  it('lowers computed super compound, logical and update assignments with yield in generator methods', () => {
+    const source = `
+      class Base {
+        constructor() { this._x = 10; this._y = 0; this._z = null; }
+        get x() { return this._x; } set x(v) { this._x = v; }
+        get y() { return this._y; } set y(v) { this._y = v; }
+        get z() { return this._z; } set z(v) { this._z = v; }
+      }
+      class Child extends Base {
+        *gen() {
+          let keyCalls = 0;
+          const key = name => { keyCalls++; return name; };
+          const r1 = (super[key('x')] += yield 'add');
+          const r2 = (super[key('y')] ||= yield 'or');
+          const r3 = (super[key('y')] ||= yield 'short-circuited');
+          const r4 = (super[key('z')] ??= yield 'nullish');
+          const r5 = (super[yield 'post']++);
+          const r6 = (++super[yield 'pre']);
+          return { r1, r2, r3, r4, r5, r6, keyCalls, x: this._x, y: this._y, z: this._z };
+        }
+      }
+      new Child().gen();
+    `;
+    const _rec = {};
+    const g = eval(stringify(classToFunctionTransform(source, opts)));
+    expect(g.next().value).equals('add');
+    expect(g.next(5).value).equals('or');
+    expect(g.next(7).value).equals('nullish');
+    expect(g.next(11).value).equals('post');
+    expect(g.next('x').value).equals('pre');
+    const done = g.next('x');
+    expect(done.done).equals(true);
+    expect(done.value).deep.equals({
+      r1: 15, r2: 7, r3: 7, r4: 11, r5: 15, r6: 17, keyCalls: 4, x: 17, y: 7, z: 11
+    });
+  });
   it('keeps the class of its methods when the outer class name is reassigned', () => {
     const source = 'class Example { create() { return new Example(); } } var original = new Example(); Example = null; original.create() instanceof original.constructor;';
     const transformed = stringify(classToFunctionTransform(source, opts));
@@ -289,5 +357,26 @@ describe('class method lowering', () => {
       'super.y = super[k] + super.z(this.#x) 69-106', 'super.y = super[k] + super.z(this.#x) 69-106', 'super[k] 79-87',
       'super[k] 79-87', 'super.z(this.#x) 90-106', 'super.z(this.#x) 90-106', 'super 90-95'], 'the calls of m');
     expect(opts.functionNode, 'the class system node of the options').deep.equals({ type: 'Identifier', name: 'initializeClass' });
+  });
+
+  it('lowers computed super compound assignments with yield and preserves positions', () => {
+    const genSource = 'class Child extends Base { *gen(k) { super[k()] += yield "v"; return super[k()]++; } }';
+    const [method] = parse(genSource, { locations: true }).body[0].body.body;
+    const lowered = lowerClassMethod(method, opts);
+    const nodes = [];
+    withMozillaAstDo(lowered.body, null, (next, node) => { nodes.push(node); next(); });
+    expect(nodes.filter(node => !Number.isFinite(node.start) || !node.loc)).deep.equals([]);
+    class Base {
+      constructor () { this._x = 10; }
+      get x () { return this._x; }
+      set x (v) { this._x = v; }
+    }
+    class Child extends Base {}
+    const fn = new Function('initializeClass', '__lively_class__', `return (${stringify(lowered)});`)(initializeClass, Child);
+    const inst = new Child();
+    const g = fn.call(inst, () => 'x');
+    expect(g.next().value).equals('v');
+    const done = g.next(4);
+    expect([done.done, done.value, inst._x]).deep.equals([true, 14, 15]);
   });
 });

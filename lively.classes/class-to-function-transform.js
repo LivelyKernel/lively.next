@@ -15,7 +15,7 @@ const acornNodes = {
     return { type: 'UnaryExpression', operator, argument };
   },
   updateExpr: (operator, argument, prefix) => ({ type: 'UpdateExpression', operator, argument, prefix }),
-  awaitExpr: (argument) => ({ type: 'AwaitExpression', argument }),
+  sqncExpr: (expressions) => nodes.sqncExpr(...expressions),
   arrayExpr: (elements) => {
     return {
       elements, type: 'ArrayExpression'
@@ -280,17 +280,37 @@ function superStaticKey ({ property, computed }, options) {
   return null;
 }
 
-/** Whether `node` contains an AwaitExpression in the same function scope. */
-function hasAwaitExpression (node) {
-  if (!node || typeof node !== 'object') return false;
-  if (Array.isArray(node)) return node.some(hasAwaitExpression);
-  if (node.type === 'AwaitExpression') return true;
-  if (isFunctionNode(node) || node.type === 'ClassExpression' || node.type === 'ClassDeclaration') return false;
-  for (const key of Object.keys(node)) {
-    if (key === 'loc' || key === 'range' || key === 'extra') continue;
-    if (hasAwaitExpression(node[key])) return true;
+function isDirectiveStmt (stmt) {
+  return stmt?.type === 'ExpressionStatement' &&
+    stmt.expression?.type === 'Literal' &&
+    typeof stmt.expression.value === 'string';
+}
+
+function hoistTempsIntoFunction (fnNode, tempNames, options, withPositions) {
+  if (!tempNames.length) return;
+  const n = options.nodes;
+  const decls = tempNames.map(name => n.varDecl(n.id(name), null));
+  if (fnNode.type === 'ArrowFunctionExpression' && fnNode.body.type !== 'BlockStatement') {
+    const origBody = fnNode.body;
+    const retStmt = n.returnStmt(origBody);
+    fnNode.body = n.block([...decls, retStmt]);
+    fnNode.expression = false;
+    if (withPositions && Number.isFinite(origBody.start)) {
+      const pos = origBody.loc
+        ? { start: origBody.start, end: origBody.end, loc: origBody.loc }
+        : { start: origBody.start, end: origBody.end };
+      withPosition(fnNode.body, pos);
+    }
+    return;
   }
-  return false;
+  const stmts = fnNode.body.body;
+  let insertIdx = 0;
+  while (insertIdx < stmts.length && isDirectiveStmt(stmts[insertIdx])) insertIdx++;
+  if (withPositions && Number.isFinite(fnNode.body.start)) {
+    const pos = bracePosition(fnNode.body, false);
+    for (const decl of decls) withPosition(decl, pos);
+  }
+  stmts.splice(insertIdx, 0, ...decls);
 }
 
 function replaceSuperSetter (node, state, path, options) {
@@ -316,15 +336,24 @@ function replaceSuperSetter (node, state, path, options) {
       ? n.logicalExpr(op, getCall(key()), setCall(key(), node.right))
       : setCall(key(), n.binaryExpr(op, getCall(key()), node.right));
   }
-  const keyVar = '__lively_super_key__';
+  const propertyKeyCall = n.funcCall(n.member(options.functionNode, n.id('_propertyKey')), [node.left.property]);
+  const keyVar = state.allocateTemp?.('lively_super_key');
+  if (keyVar) {
+    const expr = isLogical
+      ? n.logicalExpr(op, getCall(n.id(keyVar)), setCall(n.id(keyVar), node.right))
+      : setCall(n.id(keyVar), n.binaryExpr(op, getCall(n.id(keyVar)), node.right));
+    return n.sqncExpr([
+      n.assign('=', n.id(keyVar), propertyKeyCall),
+      expr
+    ]);
+  }
+  const fallbackKey = '__lively_super_key__';
   const expr = isLogical
-    ? n.logicalExpr(op, getCall(n.id(keyVar)), setCall(n.id(keyVar), node.right))
-    : setCall(n.id(keyVar), n.binaryExpr(op, getCall(n.id(keyVar)), node.right));
-  const isAsync = hasAwaitExpression(node.right);
-  const call = n.funcCall(
-    n.arrowFuncExpr([n.id(keyVar)], n.block([n.returnStmt(expr)]), isAsync),
-    [n.funcCall(n.member(options.functionNode, n.id('_propertyKey')), [node.left.property])]);
-  return isAsync ? n.awaitExpr(call) : call;
+    ? n.logicalExpr(op, getCall(n.id(fallbackKey)), setCall(n.id(fallbackKey), node.right))
+    : setCall(n.id(fallbackKey), n.binaryExpr(op, getCall(n.id(fallbackKey)), node.right));
+  return n.funcCall(
+    n.arrowFuncExpr([n.id(fallbackKey)], n.block([n.returnStmt(expr)])),
+    [propertyKeyCall]);
 }
 
 function replaceSuperUpdate (node, state, path, options) {
@@ -339,28 +368,73 @@ function replaceSuperUpdate (node, state, path, options) {
   const setCall = (keyNode, valueNode) => n.funcCall(
     n.member(options.functionNode, n.id('_set')),
     [holder(), keyNode, valueNode, n.id('this')]);
-  const valVar = '__lively_super_val__';
-  const resVar = '__lively_super_res__';
-  const updateBody = keyNode => node.prefix
-    ? [n.returnStmt(setCall(keyNode, n.updateExpr(node.operator, n.id(valVar), true)))]
-    : [
-        n.varDecl(n.id(resVar), n.updateExpr(node.operator, n.id(valVar), false)),
-        n.exprStmt(setCall(keyNode, n.id(valVar))),
-        n.returnStmt(n.id(resVar))
-      ];
   const staticKey = superStaticKey(node.argument, options);
   if (staticKey) {
+    const valVar = state.allocateTemp?.('lively_super_val');
+    if (valVar) {
+      if (node.prefix) {
+        return n.sqncExpr([
+          n.assign('=', n.id(valVar), getCall(staticKey)),
+          setCall(superStaticKey(node.argument, options), n.updateExpr(node.operator, n.id(valVar), true))
+        ]);
+      }
+      const resVar = state.allocateTemp('lively_super_res');
+      return n.sqncExpr([
+        n.assign('=', n.id(valVar), getCall(staticKey)),
+        n.assign('=', n.id(resVar), n.updateExpr(node.operator, n.id(valVar), false)),
+        setCall(superStaticKey(node.argument, options), n.id(valVar)),
+        n.id(resVar)
+      ]);
+    }
+    const fallbackVal = '__lively_super_val__';
+    const fallbackRes = '__lively_super_res__';
+    const body = node.prefix
+      ? [n.returnStmt(setCall(staticKey, n.updateExpr(node.operator, n.id(fallbackVal), true)))]
+      : [
+          n.varDecl(n.id(fallbackRes), n.updateExpr(node.operator, n.id(fallbackVal), false)),
+          n.exprStmt(setCall(staticKey, n.id(fallbackVal))),
+          n.returnStmt(n.id(fallbackRes))
+        ];
     return n.funcCall(
-      n.arrowFuncExpr([n.id(valVar)], n.block(updateBody(staticKey))),
+      n.arrowFuncExpr([n.id(fallbackVal)], n.block(body)),
       [getCall(superStaticKey(node.argument, options))]);
   }
-  const keyVar = '__lively_super_key__';
+  const propertyKeyCall = n.funcCall(n.member(options.functionNode, n.id('_propertyKey')), [node.argument.property]);
+  const keyVar = state.allocateTemp?.('lively_super_key');
+  if (keyVar) {
+    const valVar = state.allocateTemp('lively_super_val');
+    if (node.prefix) {
+      return n.sqncExpr([
+        n.assign('=', n.id(keyVar), propertyKeyCall),
+        n.assign('=', n.id(valVar), getCall(n.id(keyVar))),
+        setCall(n.id(keyVar), n.updateExpr(node.operator, n.id(valVar), true))
+      ]);
+    }
+    const resVar = state.allocateTemp('lively_super_res');
+    return n.sqncExpr([
+      n.assign('=', n.id(keyVar), propertyKeyCall),
+      n.assign('=', n.id(valVar), getCall(n.id(keyVar))),
+      n.assign('=', n.id(resVar), n.updateExpr(node.operator, n.id(valVar), false)),
+      setCall(n.id(keyVar), n.id(valVar)),
+      n.id(resVar)
+    ]);
+  }
+  const fallbackKey = '__lively_super_key__';
+  const fallbackVal = '__lively_super_val__';
+  const fallbackRes = '__lively_super_res__';
+  const body = node.prefix
+    ? [n.returnStmt(setCall(n.id(fallbackKey), n.updateExpr(node.operator, n.id(fallbackVal), true)))]
+    : [
+        n.varDecl(n.id(fallbackRes), n.updateExpr(node.operator, n.id(fallbackVal), false)),
+        n.exprStmt(setCall(n.id(fallbackKey), n.id(fallbackVal))),
+        n.returnStmt(n.id(fallbackRes))
+      ];
   return n.funcCall(
-    n.arrowFuncExpr([n.id(keyVar)], n.block([
-      n.varDecl(n.id(valVar), getCall(n.id(keyVar))),
-      ...updateBody(n.id(keyVar))
+    n.arrowFuncExpr([n.id(fallbackKey)], n.block([
+      n.varDecl(n.id(fallbackVal), getCall(n.id(fallbackKey))),
+      ...body
     ])),
-    [n.funcCall(n.member(options.functionNode, n.id('_propertyKey')), [node.argument.property])]);
+    [propertyKeyCall]);
 }
 
 function checkForDirectSuperCall (body) {
@@ -638,7 +712,47 @@ class ClassReplaceVisitor extends Visitor {
   static run (parsed, options) {
     let v = new this();
     let classHolder = options.classHolder || nodes.objectLiteral([]);
-    return v.accept(parsed, { options, classHolder }, []);
+    return v.accept(parsed, { options, classHolder, tempCounter: { count: 0 } }, []);
+  }
+
+  visitFunctionNode (node, state, path) {
+    if (node.id) {
+      node.id = this.accept(node.id, state, path.concat(['id']));
+    }
+    const newParams = [];
+    for (let i = 0; i < node.params.length; i++) {
+      const ea = node.params[i];
+      const accepted = ea ? this.accept(ea, state, path.concat(['params', i])) : ea;
+      if (Array.isArray(accepted)) newParams.push(...accepted);
+      else newParams.push(accepted);
+    }
+    node.params = newParams;
+    const bodyTemps = [];
+    const bodyState = {
+      ...state,
+      allocateTemp: prefix => {
+        const name = `__${prefix}_${state.tempCounter.count++}__`;
+        bodyTemps.push(name);
+        return name;
+      }
+    };
+    node.body = this.accept(node.body, bodyState, path.concat(['body']));
+    if (bodyTemps.length) {
+      hoistTempsIntoFunction(node, bodyTemps, state.options, this instanceof MethodReplaceVisitor);
+    }
+    return node;
+  }
+
+  visitFunctionExpression (node, state, path) {
+    return this.visitFunctionNode(node, state, path);
+  }
+
+  visitFunctionDeclaration (node, state, path) {
+    return this.visitFunctionNode(node, state, path);
+  }
+
+  visitArrowFunctionExpression (node, state, path) {
+    return this.visitFunctionNode(node, state, path);
   }
 
   // FIXME: this is an extremely obscure way of implementing a custom visitor
@@ -820,14 +934,24 @@ export function classToFunctionTransformBabel (path, state, options) {
         node.right._skipClassHolder = true;
       }
       if (node.left.type === 'MemberExpression' && node.left.object.type === 'Super') {
-        path.replaceWith(replaceSuperSetter(node, state, getPropPath(path), options));
+        const allocateTemp = prefix => {
+          const tmp = path.scope.generateUidIdentifier(prefix);
+          path.scope.push({ id: tmp });
+          return tmp.name;
+        };
+        path.replaceWith(replaceSuperSetter(node, { ...state, allocateTemp }, getPropPath(path), options));
       }
     },
 
     UpdateExpression (path, state) {
       const { node } = path;
       if (node.argument.type === 'MemberExpression' && node.argument.object.type === 'Super') {
-        path.replaceWith(replaceSuperUpdate(node, state, getPropPath(path), options));
+        const allocateTemp = prefix => {
+          const tmp = path.scope.generateUidIdentifier(prefix);
+          path.scope.push({ id: tmp });
+          return tmp.name;
+        };
+        path.replaceWith(replaceSuperUpdate(node, { ...state, allocateTemp }, getPropPath(path), options));
       }
     },
 

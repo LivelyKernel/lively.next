@@ -102,6 +102,80 @@ pub struct ScopeCapturingTransform {
     /// Other bindings in the current declaration list stay local in initializers.
     /// Self-references use the recorder so module state survives re-execution.
     current_var_decl_stack: Vec<HashSet<String>>,
+
+    /// Stack of temporary variable names to hoist as `var` into each enclosing scope owner
+    /// (module top-level at index 0, or innermost function/static-block body).
+    hoisted_temp_stack: Vec<Vec<String>>,
+    hoisted_temp_counter: usize,
+}
+
+fn is_directive_stmt(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::Expr(ExprStmt { expr, .. }) if matches!(&**expr, Expr::Lit(Lit::Str(_)))
+    )
+}
+
+fn build_hoisted_var_decl(names: &[String]) -> Stmt {
+    Stmt::Decl(Decl::Var(Box::new(VarDecl {
+        span: DUMMY_SP,
+        ctxt: SyntaxContext::empty(),
+        kind: VarDeclKind::Var,
+        declare: false,
+        decls: names
+            .iter()
+            .map(|name| VarDeclarator {
+                span: DUMMY_SP,
+                name: Pat::Ident(BindingIdent {
+                    id: Ident::new(name.as_str().into(), DUMMY_SP, SyntaxContext::empty()),
+                    type_ann: None,
+                }),
+                init: None,
+                definite: false,
+            })
+            .collect(),
+    })))
+}
+
+fn prepend_hoisted_vars_to_stmts(stmts: &mut Vec<Stmt>, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let insert_idx = stmts
+        .iter()
+        .take_while(|stmt| is_directive_stmt(stmt))
+        .count();
+    stmts.insert(insert_idx, build_hoisted_var_decl(names));
+}
+
+fn prepend_notifications_to_loop_body(body: &mut Stmt, notifications: Vec<Expr>) {
+    if notifications.is_empty() {
+        return;
+    }
+    let mut notif_stmts: Vec<Stmt> = notifications
+        .into_iter()
+        .map(|expr| {
+            Stmt::Expr(ExprStmt {
+                span: DUMMY_SP,
+                expr: Box::new(expr),
+            })
+        })
+        .collect();
+    match body {
+        Stmt::Block(block) => {
+            notif_stmts.append(&mut block.stmts);
+            block.stmts = notif_stmts;
+        }
+        other => {
+            let prev = std::mem::replace(other, Stmt::Empty(EmptyStmt { span: DUMMY_SP }));
+            notif_stmts.push(prev);
+            *other = Stmt::Block(BlockStmt {
+                span: DUMMY_SP,
+                ctxt: SyntaxContext::empty(),
+                stmts: notif_stmts,
+            });
+        }
+    }
 }
 
 struct ScopeFrame {
@@ -133,10 +207,16 @@ impl Visit for OriginalRefNameCollector {
     }
 
     fn visit_assign_expr(&mut self, assign: &AssignExpr) {
-        if let AssignTarget::Simple(SimpleAssignTarget::Ident(binding_ident)) = &assign.left {
-            self.add_ref(binding_ident.id.sym.as_ref());
-        } else {
-            assign.left.visit_with(self);
+        match &assign.left {
+            AssignTarget::Simple(SimpleAssignTarget::Ident(binding_ident)) => {
+                self.add_ref(binding_ident.id.sym.as_ref());
+            }
+            AssignTarget::Pat(assign_pat) => {
+                self.visit_assign_target_pat_node(assign_pat);
+            }
+            AssignTarget::Simple(_) => {
+                assign.left.visit_with(self);
+            }
         }
 
         assign.right.visit_with(self);
@@ -155,8 +235,8 @@ impl Visit for OriginalRefNameCollector {
                 getter.key.visit_with(self);
                 if let Some(body) = &getter.body {
                     self.enter_scope();
-                    self.predeclare_stmts(&body.stmts);
-                    body.visit_with(self);
+                    self.predeclare_function_body(&body.stmts);
+                    body.visit_children_with(self);
                     self.exit_scope();
                 }
             }
@@ -167,9 +247,12 @@ impl Visit for OriginalRefNameCollector {
                     self.declare_pat(param);
                 }
                 self.declare_pat(&setter.param);
+                setter.param.visit_with(self);
                 if let Some(body) = &setter.body {
-                    self.predeclare_stmts(&body.stmts);
-                    body.visit_with(self);
+                    self.enter_scope();
+                    self.predeclare_function_body(&body.stmts);
+                    body.visit_children_with(self);
+                    self.exit_scope();
                 }
                 self.exit_scope();
             }
@@ -182,9 +265,17 @@ impl Visit for OriginalRefNameCollector {
         for param in &func.params {
             self.declare_pat(&param.pat);
         }
+        for param in &func.params {
+            param.visit_with(self);
+        }
+        for dec in &func.decorators {
+            dec.visit_with(self);
+        }
         if let Some(body) = &func.body {
-            self.predeclare_stmts(&body.stmts);
-            body.visit_with(self);
+            self.enter_scope();
+            self.predeclare_function_body(&body.stmts);
+            body.visit_children_with(self);
+            self.exit_scope();
         }
         self.exit_scope();
     }
@@ -194,7 +285,20 @@ impl Visit for OriginalRefNameCollector {
         for param in &arrow.params {
             self.declare_pat(param);
         }
-        arrow.body.visit_with(self);
+        for param in &arrow.params {
+            param.visit_with(self);
+        }
+        match &*arrow.body {
+            BlockStmtOrExpr::BlockStmt(block) => {
+                self.enter_scope();
+                self.predeclare_function_body(&block.stmts);
+                block.visit_children_with(self);
+                self.exit_scope();
+            }
+            BlockStmtOrExpr::Expr(expr) => {
+                expr.visit_with(self);
+            }
+        }
         self.exit_scope();
     }
 
@@ -228,6 +332,7 @@ impl Visit for OriginalRefNameCollector {
     }
 
     fn visit_constructor(&mut self, cons: &Constructor) {
+        cons.key.visit_with(self);
         self.enter_scope();
         for param in &cons.params {
             match param {
@@ -238,9 +343,14 @@ impl Visit for OriginalRefNameCollector {
                 },
             }
         }
+        for param in &cons.params {
+            param.visit_with(self);
+        }
         if let Some(body) = &cons.body {
-            self.predeclare_stmts(&body.stmts);
-            body.visit_with(self);
+            self.enter_scope();
+            self.predeclare_function_body(&body.stmts);
+            body.visit_children_with(self);
+            self.exit_scope();
         }
         self.exit_scope();
     }
@@ -257,33 +367,45 @@ impl Visit for OriginalRefNameCollector {
     }
 
     fn visit_for_in_stmt(&mut self, stmt: &ForInStmt) {
-        self.enter_scope();
         match &stmt.left {
             ForHead::VarDecl(var_decl) => {
+                self.enter_scope();
                 for decl in &var_decl.decls {
                     self.declare_pat(&decl.name);
                 }
+                stmt.visit_children_with(self);
+                self.exit_scope();
             }
-            ForHead::Pat(pat) => self.declare_pat(pat),
-            _ => {}
+            ForHead::Pat(pat) => {
+                self.visit_assign_target_pat(pat);
+                stmt.right.visit_with(self);
+                stmt.body.visit_with(self);
+            }
+            _ => {
+                stmt.visit_children_with(self);
+            }
         }
-        stmt.visit_children_with(self);
-        self.exit_scope();
     }
 
     fn visit_for_of_stmt(&mut self, stmt: &ForOfStmt) {
-        self.enter_scope();
         match &stmt.left {
             ForHead::VarDecl(var_decl) => {
+                self.enter_scope();
                 for decl in &var_decl.decls {
                     self.declare_pat(&decl.name);
                 }
+                stmt.visit_children_with(self);
+                self.exit_scope();
             }
-            ForHead::Pat(pat) => self.declare_pat(pat),
-            _ => {}
+            ForHead::Pat(pat) => {
+                self.visit_assign_target_pat(pat);
+                stmt.right.visit_with(self);
+                stmt.body.visit_with(self);
+            }
+            _ => {
+                stmt.visit_children_with(self);
+            }
         }
-        stmt.visit_children_with(self);
-        self.exit_scope();
     }
 
     fn visit_catch_clause(&mut self, clause: &CatchClause) {
@@ -324,6 +446,107 @@ impl OriginalRefNameCollector {
     fn declare_pat(&mut self, pat: &Pat) {
         for (sym, _) in extract_idents_from_pat(pat) {
             self.declare(sym.as_ref());
+        }
+    }
+
+    fn visit_assign_target_pat_node(&mut self, assign_pat: &AssignTargetPat) {
+        match assign_pat {
+            AssignTargetPat::Object(obj_pat) => {
+                for prop in &obj_pat.props {
+                    match prop {
+                        ObjectPatProp::KeyValue(kv) => {
+                            kv.key.visit_with(self);
+                            self.visit_assign_target_pat(&kv.value);
+                        }
+                        ObjectPatProp::Assign(assign_prop) => {
+                            self.add_ref(assign_prop.key.id.sym.as_ref());
+                            if let Some(default) = &assign_prop.value {
+                                default.visit_with(self);
+                            }
+                        }
+                        ObjectPatProp::Rest(rest) => {
+                            self.visit_assign_target_pat(&rest.arg);
+                        }
+                    }
+                }
+            }
+            AssignTargetPat::Array(arr_pat) => {
+                for elem in arr_pat.elems.iter().flatten() {
+                    self.visit_assign_target_pat(elem);
+                }
+            }
+            AssignTargetPat::Invalid(_) => {}
+        }
+    }
+
+    fn visit_assign_target_pat(&mut self, pat: &Pat) {
+        match pat {
+            Pat::Ident(binding_ident) => {
+                self.add_ref(binding_ident.id.sym.as_ref());
+            }
+            Pat::Object(obj_pat) => {
+                for prop in &obj_pat.props {
+                    match prop {
+                        ObjectPatProp::KeyValue(kv) => {
+                            kv.key.visit_with(self);
+                            self.visit_assign_target_pat(&kv.value);
+                        }
+                        ObjectPatProp::Assign(assign_prop) => {
+                            self.add_ref(assign_prop.key.id.sym.as_ref());
+                            if let Some(default) = &assign_prop.value {
+                                default.visit_with(self);
+                            }
+                        }
+                        ObjectPatProp::Rest(rest) => {
+                            self.visit_assign_target_pat(&rest.arg);
+                        }
+                    }
+                }
+            }
+            Pat::Array(arr_pat) => {
+                for elem in arr_pat.elems.iter().flatten() {
+                    self.visit_assign_target_pat(elem);
+                }
+            }
+            Pat::Rest(rest) => {
+                self.visit_assign_target_pat(&rest.arg);
+            }
+            Pat::Assign(assign_pat) => {
+                self.visit_assign_target_pat(&assign_pat.left);
+                assign_pat.right.visit_with(self);
+            }
+            Pat::Expr(expr) => {
+                expr.visit_with(self);
+            }
+            Pat::Invalid(_) => {}
+        }
+    }
+
+    fn predeclare_function_body(&mut self, stmts: &[Stmt]) {
+        self.predeclare_stmts(stmts);
+        struct HoistedVarCollector {
+            names: Vec<String>,
+        }
+        impl Visit for HoistedVarCollector {
+            fn visit_var_decl(&mut self, var: &VarDecl) {
+                if matches!(var.kind, VarDeclKind::Var) {
+                    for decl in &var.decls {
+                        for (sym, _) in extract_idents_from_pat(&decl.name) {
+                            self.names.push(sym.to_string());
+                        }
+                    }
+                }
+            }
+            fn visit_function(&mut self, _: &Function) {}
+            fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
+            fn visit_class(&mut self, _: &Class) {}
+        }
+        let mut collector = HoistedVarCollector { names: Vec::new() };
+        for stmt in stmts {
+            stmt.visit_with(&mut collector);
+        }
+        for name in collector.names {
+            self.declare(&name);
         }
     }
 
@@ -436,7 +659,18 @@ impl ScopeCapturingTransform {
                 is_function_scope: true,
             }],
             current_var_decl_stack: Vec::new(),
+            hoisted_temp_stack: Vec::new(),
+            hoisted_temp_counter: 0,
         }
+    }
+
+    fn allocate_hoisted_temp(&mut self, prefix: &str) -> String {
+        let name = format!("{}_{}", prefix, self.hoisted_temp_counter);
+        self.hoisted_temp_counter += 1;
+        if let Some(frame) = self.hoisted_temp_stack.last_mut() {
+            frame.push(name.clone());
+        }
+        name
     }
 
     /// Check if an identifier should be captured
@@ -781,30 +1015,117 @@ impl ScopeCapturingTransform {
                         Some(*init_expr),
                     )));
 
-                    let known_keys: Vec<String> = props
-                        .iter()
-                        .filter_map(|prop| match prop {
-                            ObjectPatProp::KeyValue(kv) => match &kv.key {
-                                PropName::Ident(id) => Some(id.sym.to_string()),
-                                PropName::Str(s) => Some(s.value.to_string()),
-                                _ => None,
-                            },
-                            ObjectPatProp::Assign(assign) => Some(assign.key.sym.to_string()),
-                            ObjectPatProp::Rest(_) => None,
-                        })
-                        .collect();
+                    let mut excluded_key_checks: Vec<Expr> = Vec::new();
+                    let key_ident_name = "__key";
 
                     // Then assign each property
                     for prop in props {
                         match prop {
                             ObjectPatProp::KeyValue(kv) => {
-                                let key_name: String = match &kv.key {
-                                    PropName::Ident(id) => (&*id.sym).to_owned(),
-                                    PropName::Str(s) => s.value.to_string(),
-                                    _ => continue,
+                                let (member, excluded_check) = match &kv.key {
+                                    PropName::Ident(id) => {
+                                        let key_name = id.sym.to_string();
+                                        let check = Expr::Bin(BinExpr {
+                                            span: DUMMY_SP,
+                                            op: BinaryOp::EqEqEq,
+                                            left: Box::new(create_ident_expr(key_ident_name)),
+                                            right: Box::new(create_string_expr(&key_name)),
+                                        });
+                                        (create_member_expr(temp_ident.clone(), &key_name), check)
+                                    }
+                                    PropName::Str(s) => {
+                                        let check = Expr::Bin(BinExpr {
+                                            span: DUMMY_SP,
+                                            op: BinaryOp::EqEqEq,
+                                            left: Box::new(create_ident_expr(key_ident_name)),
+                                            right: Box::new(Expr::Lit(Lit::Str(s.clone()))),
+                                        });
+                                        (
+                                            create_computed_member_expr(
+                                                temp_ident.clone(),
+                                                Expr::Lit(Lit::Str(s.clone())),
+                                            ),
+                                            check,
+                                        )
+                                    }
+                                    PropName::Num(n) => {
+                                        let check = Expr::Bin(BinExpr {
+                                            span: DUMMY_SP,
+                                            op: BinaryOp::EqEqEq,
+                                            left: Box::new(create_ident_expr(key_ident_name)),
+                                            right: Box::new(create_string_expr(
+                                                &n.value.to_string(),
+                                            )),
+                                        });
+                                        (
+                                            create_computed_member_expr(
+                                                temp_ident.clone(),
+                                                Expr::Lit(Lit::Num(n.clone())),
+                                            ),
+                                            check,
+                                        )
+                                    }
+                                    PropName::BigInt(bi) => {
+                                        let check = Expr::Bin(BinExpr {
+                                            span: DUMMY_SP,
+                                            op: BinaryOp::EqEqEq,
+                                            left: Box::new(create_ident_expr(key_ident_name)),
+                                            right: Box::new(create_string_expr(
+                                                &bi.value.to_string(),
+                                            )),
+                                        });
+                                        (
+                                            create_computed_member_expr(
+                                                temp_ident.clone(),
+                                                Expr::Lit(Lit::BigInt(bi.clone())),
+                                            ),
+                                            check,
+                                        )
+                                    }
+                                    PropName::Computed(computed) => {
+                                        let key_tmp_name = format!("_key_{}", rand_id());
+                                        let key_tmp_ident = create_ident_expr(&key_tmp_name);
+                                        stmts.push(Stmt::Decl(create_var_decl(
+                                            VarDeclKind::Var,
+                                            &key_tmp_name,
+                                            Some(*computed.expr.clone()),
+                                        )));
+                                        let not_symbol = Expr::Bin(BinExpr {
+                                            span: DUMMY_SP,
+                                            op: BinaryOp::NotEqEq,
+                                            left: Box::new(Expr::Unary(UnaryExpr {
+                                                span: DUMMY_SP,
+                                                op: UnaryOp::TypeOf,
+                                                arg: Box::new(key_tmp_ident.clone()),
+                                            })),
+                                            right: Box::new(create_string_expr("symbol")),
+                                        });
+                                        let eq_str = Expr::Bin(BinExpr {
+                                            span: DUMMY_SP,
+                                            op: BinaryOp::EqEqEq,
+                                            left: Box::new(create_ident_expr(key_ident_name)),
+                                            right: Box::new(create_call_expr(
+                                                create_ident_expr("String"),
+                                                vec![to_expr_or_spread(key_tmp_ident.clone())],
+                                            )),
+                                        });
+                                        let check = Expr::Bin(BinExpr {
+                                            span: DUMMY_SP,
+                                            op: BinaryOp::LogicalAnd,
+                                            left: Box::new(not_symbol),
+                                            right: Box::new(eq_str),
+                                        });
+                                        (
+                                            create_computed_member_expr(
+                                                temp_ident.clone(),
+                                                key_tmp_ident,
+                                            ),
+                                            check,
+                                        )
+                                    }
                                 };
+                                excluded_key_checks.push(excluded_check);
 
-                                let member = create_member_expr(temp_ident.clone(), &key_name);
                                 let prop_stmts = self.transform_pattern_to_stmts(
                                     &kv.value,
                                     Some(Box::new(member)),
@@ -815,6 +1136,12 @@ impl ScopeCapturingTransform {
                             }
                             ObjectPatProp::Assign(assign) => {
                                 let key_name = assign.key.sym.to_string();
+                                excluded_key_checks.push(Expr::Bin(BinExpr {
+                                    span: DUMMY_SP,
+                                    op: BinaryOp::EqEqEq,
+                                    left: Box::new(create_ident_expr(key_ident_name)),
+                                    right: Box::new(create_string_expr(&key_name)),
+                                }));
                                 let member = create_member_expr(temp_ident.clone(), &key_name);
 
                                 let value = if let Some(ref default) = assign.value {
@@ -868,21 +1195,16 @@ impl ScopeCapturingTransform {
                                     }
 
                                     let key_ident = Ident::new(
-                                        "__key".into(),
+                                        key_ident_name.into(),
                                         DUMMY_SP,
                                         SyntaxContext::empty(),
                                     );
-                                    let mut for_body_stmts: Vec<Stmt> = known_keys
+                                    let mut for_body_stmts: Vec<Stmt> = excluded_key_checks
                                         .iter()
-                                        .map(|key| {
+                                        .map(|check| {
                                             Stmt::If(IfStmt {
                                                 span: DUMMY_SP,
-                                                test: Box::new(Expr::Bin(BinExpr {
-                                                    span: DUMMY_SP,
-                                                    op: BinaryOp::EqEqEq,
-                                                    left: Box::new(Expr::Ident(key_ident.clone())),
-                                                    right: Box::new(create_string_expr(key)),
-                                                })),
+                                                test: Box::new(check.clone()),
                                                 cons: Box::new(Stmt::Continue(ContinueStmt {
                                                     span: DUMMY_SP,
                                                     label: None,
@@ -1016,23 +1338,6 @@ impl ScopeCapturingTransform {
         }
 
         stmts
-    }
-
-    fn assign_target_pat_has_await(pat: &AssignTargetPat) -> bool {
-        struct AwaitFinder {
-            found: bool,
-        }
-        impl Visit for AwaitFinder {
-            fn visit_await_expr(&mut self, _: &AwaitExpr) {
-                self.found = true;
-            }
-            fn visit_function(&mut self, _: &Function) {}
-            fn visit_arrow_expr(&mut self, _: &ArrowExpr) {}
-            fn visit_class(&mut self, _: &Class) {}
-        }
-        let mut finder = AwaitFinder { found: false };
-        pat.visit_with(&mut finder);
-        finder.found
     }
 
     fn rewrite_destructuring_object_pat(
@@ -1322,20 +1627,12 @@ impl ScopeCapturingTransform {
 
             fn visit_for_in_stmt(&mut self, stmt: &ForInStmt) {
                 if self.fn_depth == 0 {
-                    match &stmt.left {
-                        ForHead::VarDecl(var_decl) => {
-                            for decl in &var_decl.decls {
-                                for (sym, _) in extract_idents_from_pat(&decl.name) {
-                                    self.names.insert(sym.to_string());
-                                }
-                            }
-                        }
-                        ForHead::Pat(pat) => {
-                            for (sym, _) in extract_idents_from_pat(pat) {
+                    if let ForHead::VarDecl(var_decl) = &stmt.left {
+                        for decl in &var_decl.decls {
+                            for (sym, _) in extract_idents_from_pat(&decl.name) {
                                 self.names.insert(sym.to_string());
                             }
                         }
-                        _ => {}
                     }
                 }
                 stmt.visit_children_with(self);
@@ -1343,20 +1640,12 @@ impl ScopeCapturingTransform {
 
             fn visit_for_of_stmt(&mut self, stmt: &ForOfStmt) {
                 if self.fn_depth == 0 {
-                    match &stmt.left {
-                        ForHead::VarDecl(var_decl) => {
-                            for decl in &var_decl.decls {
-                                for (sym, _) in extract_idents_from_pat(&decl.name) {
-                                    self.names.insert(sym.to_string());
-                                }
-                            }
-                        }
-                        ForHead::Pat(pat) => {
-                            for (sym, _) in extract_idents_from_pat(pat) {
+                    if let ForHead::VarDecl(var_decl) = &stmt.left {
+                        for decl in &var_decl.decls {
+                            for (sym, _) in extract_idents_from_pat(&decl.name) {
                                 self.names.insert(sym.to_string());
                             }
                         }
-                        _ => {}
                     }
                 }
                 stmt.visit_children_with(self);
@@ -2554,6 +2843,9 @@ impl VisitMut for ScopeCapturingTransform {
         // Second pass: transform the module
         self.depth = 0;
         self.hoisted_function_captures.clear();
+        self.hoisted_temp_stack.clear();
+        self.hoisted_temp_counter = 0;
+        self.hoisted_temp_stack.push(Vec::new());
         for item in &module.body {
             self.collect_hoisted_function_capture(item);
         }
@@ -2565,6 +2857,17 @@ impl VisitMut for ScopeCapturingTransform {
                 transformed.visit_mut_children_with(self);
             }
             new_body.extend(transformed_items);
+        }
+        let module_temps = self.hoisted_temp_stack.pop().unwrap_or_default();
+        if !module_temps.is_empty() {
+            let insert_idx = new_body
+                .iter()
+                .take_while(|item| {
+                    matches!(item, ModuleItem::ModuleDecl(ModuleDecl::Import(_)))
+                        || matches!(item, ModuleItem::Stmt(stmt) if is_directive_stmt(stmt))
+                })
+                .count();
+            new_body.insert(insert_idx, ModuleItem::Stmt(build_hoisted_var_decl(&module_temps)));
         }
         module.body = new_body;
         self.insert_declarations_for_exports(module);
@@ -2783,8 +3086,7 @@ impl VisitMut for ScopeCapturingTransform {
                         let notifications =
                             self.build_destructuring_notifications(&captured_targets);
                         if !notifications.is_empty() {
-                            let is_async = Self::assign_target_pat_has_await(assign_pat);
-                            let tmp_name = format!("__destr_{}", rand_id());
+                            let tmp_name = self.allocate_hoisted_temp("__destr");
                             let left = std::mem::replace(
                                 &mut assign.left,
                                 AssignTarget::Simple(SimpleAssignTarget::Invalid(Invalid {
@@ -2795,59 +3097,28 @@ impl VisitMut for ScopeCapturingTransform {
                                 &mut *assign.right,
                                 Expr::Invalid(Invalid { span: DUMMY_SP }),
                             );
-                            let assign_stmt = Stmt::Expr(ExprStmt {
-                                span: DUMMY_SP,
-                                expr: Box::new(Expr::Paren(ParenExpr {
-                                    span: DUMMY_SP,
-                                    expr: Box::new(Expr::Assign(AssignExpr {
-                                        span: assign.span,
-                                        op: AssignOp::Assign,
-                                        left,
-                                        right: Box::new(create_ident_expr(&tmp_name)),
-                                    })),
-                                })),
-                            });
-                            let mut stmts = vec![assign_stmt];
+                            let mut exprs = Vec::with_capacity(notifications.len() + 3);
+                            exprs.push(Box::new(create_assign_expr(
+                                expr_to_assign_target(create_ident_expr(&tmp_name)),
+                                right,
+                            )));
+                            exprs.push(Box::new(Expr::Assign(AssignExpr {
+                                span: assign.span,
+                                op: AssignOp::Assign,
+                                left,
+                                right: Box::new(create_ident_expr(&tmp_name)),
+                            })));
                             for n in notifications {
-                                stmts.push(Stmt::Expr(ExprStmt {
-                                    span: DUMMY_SP,
-                                    expr: Box::new(n),
-                                }));
+                                exprs.push(Box::new(n));
                             }
-                            stmts.push(Stmt::Return(ReturnStmt {
+                            exprs.push(Box::new(create_ident_expr(&tmp_name)));
+                            *expr = Expr::Paren(ParenExpr {
                                 span: DUMMY_SP,
-                                arg: Some(Box::new(create_ident_expr(&tmp_name))),
-                            }));
-                            let arrow = Expr::Arrow(ArrowExpr {
-                                span: DUMMY_SP,
-                                ctxt: SyntaxContext::empty(),
-                                params: vec![Pat::Ident(BindingIdent {
-                                    id: Ident::new(
-                                        tmp_name.as_str().into(),
-                                        DUMMY_SP,
-                                        SyntaxContext::empty(),
-                                    ),
-                                    type_ann: None,
-                                })],
-                                body: Box::new(BlockStmtOrExpr::BlockStmt(BlockStmt {
+                                expr: Box::new(Expr::Seq(SeqExpr {
                                     span: DUMMY_SP,
-                                    ctxt: SyntaxContext::empty(),
-                                    stmts,
+                                    exprs,
                                 })),
-                                is_async,
-                                is_generator: false,
-                                type_params: None,
-                                return_type: None,
                             });
-                            let call = create_call_expr(arrow, vec![to_expr_or_spread(right)]);
-                            *expr = if is_async {
-                                Expr::Await(AwaitExpr {
-                                    span: DUMMY_SP,
-                                    arg: Box::new(call),
-                                })
-                            } else {
-                                call
-                            };
                         }
                         return;
                     }
@@ -3038,11 +3309,14 @@ impl VisitMut for ScopeCapturingTransform {
                 getter.key.visit_mut_with(self);
                 self.fn_depth += 1;
                 self.enter_scope(true);
-                if let Some(body) = &getter.body {
-                    self.prescan_var_decls_in_block(&body.stmts);
-                }
+                self.hoisted_temp_stack.push(Vec::new());
                 if let Some(body) = &mut getter.body {
-                    body.visit_mut_with(self);
+                    self.prescan_var_decls_in_block(&body.stmts);
+                    body.stmts.visit_mut_with(self);
+                    let temps = self.hoisted_temp_stack.pop().unwrap_or_default();
+                    prepend_hoisted_vars_to_stmts(&mut body.stmts, &temps);
+                } else {
+                    self.hoisted_temp_stack.pop();
                 }
                 self.exit_scope();
                 self.fn_depth -= 1;
@@ -3056,11 +3330,15 @@ impl VisitMut for ScopeCapturingTransform {
                     self.declare_pattern_in_current_scope(this_param);
                 }
                 self.declare_pattern_in_current_scope(&setter.param);
-                if let Some(body) = &setter.body {
-                    self.prescan_var_decls_in_block(&body.stmts);
-                }
+                setter.param.visit_mut_with(self);
                 if let Some(body) = &mut setter.body {
-                    body.visit_mut_with(self);
+                    self.enter_scope(true);
+                    self.hoisted_temp_stack.push(Vec::new());
+                    self.prescan_var_decls_in_block(&body.stmts);
+                    body.stmts.visit_mut_with(self);
+                    let temps = self.hoisted_temp_stack.pop().unwrap_or_default();
+                    prepend_hoisted_vars_to_stmts(&mut body.stmts, &temps);
+                    self.exit_scope();
                 }
                 self.exit_scope();
                 self.fn_depth -= 1;
@@ -3074,6 +3352,8 @@ impl VisitMut for ScopeCapturingTransform {
 
     // Scope tracking for constructors (separate AST node from Function)
     fn visit_mut_constructor(&mut self, cons: &mut Constructor) {
+        cons.key.visit_mut_with(self);
+        self.fn_depth += 1;
         self.enter_scope(true);
         for param in &cons.params {
             match param {
@@ -3088,8 +3368,20 @@ impl VisitMut for ScopeCapturingTransform {
                 },
             }
         }
-        cons.visit_mut_children_with(self);
+        for param in &mut cons.params {
+            param.visit_mut_with(self);
+        }
+        if let Some(body) = &mut cons.body {
+            self.enter_scope(true);
+            self.hoisted_temp_stack.push(Vec::new());
+            self.prescan_var_decls_in_block(&body.stmts);
+            body.stmts.visit_mut_with(self);
+            let temps = self.hoisted_temp_stack.pop().unwrap_or_default();
+            prepend_hoisted_vars_to_stmts(&mut body.stmts, &temps);
+            self.exit_scope();
+        }
         self.exit_scope();
+        self.fn_depth -= 1;
     }
 
     // Scope tracking for nested functions/blocks
@@ -3099,14 +3391,24 @@ impl VisitMut for ScopeCapturingTransform {
         for param in &func.params {
             self.declare_pattern_in_current_scope(&param.pat);
         }
-        // Pre-scan: hoist all `var` declarations in the function body
-        // to the function scope BEFORE transforming. This ensures
-        // `should_capture` sees var-hoisted names even when the var
-        // declaration appears later in the source (JS var hoisting).
-        if let Some(body) = &func.body {
-            self.prescan_var_decls_in_block(&body.stmts);
+        for param in &mut func.params {
+            param.visit_mut_with(self);
         }
-        func.visit_mut_children_with(self);
+        for dec in &mut func.decorators {
+            dec.visit_mut_with(self);
+        }
+        if let Some(body) = &mut func.body {
+            // Parameter defaults evaluate in the parameter scope before body declarations.
+            // Keep body `var`/`function` pre-scanning in an inner scope so body bindings
+            // do not shadow parameter defaults.
+            self.enter_scope(true);
+            self.hoisted_temp_stack.push(Vec::new());
+            self.prescan_var_decls_in_block(&body.stmts);
+            body.stmts.visit_mut_with(self);
+            let temps = self.hoisted_temp_stack.pop().unwrap_or_default();
+            prepend_hoisted_vars_to_stmts(&mut body.stmts, &temps);
+            self.exit_scope();
+        }
         self.exit_scope();
         self.fn_depth -= 1;
     }
@@ -3117,9 +3419,53 @@ impl VisitMut for ScopeCapturingTransform {
         for param in &arrow.params {
             self.declare_pattern_in_current_scope(param);
         }
-        arrow.visit_mut_children_with(self);
+        for param in &mut arrow.params {
+            param.visit_mut_with(self);
+        }
+        self.hoisted_temp_stack.push(Vec::new());
+        match &mut *arrow.body {
+            BlockStmtOrExpr::BlockStmt(block) => {
+                self.enter_scope(true);
+                self.prescan_var_decls_in_block(&block.stmts);
+                block.stmts.visit_mut_with(self);
+                self.exit_scope();
+                let temps = self.hoisted_temp_stack.pop().unwrap_or_default();
+                prepend_hoisted_vars_to_stmts(&mut block.stmts, &temps);
+            }
+            BlockStmtOrExpr::Expr(expr) => {
+                expr.visit_mut_with(self);
+                let temps = self.hoisted_temp_stack.pop().unwrap_or_default();
+                if !temps.is_empty() {
+                    let ret_expr = std::mem::replace(
+                        &mut **expr,
+                        Expr::Invalid(Invalid { span: DUMMY_SP }),
+                    );
+                    *arrow.body = BlockStmtOrExpr::BlockStmt(BlockStmt {
+                        span: DUMMY_SP,
+                        ctxt: SyntaxContext::empty(),
+                        stmts: vec![
+                            build_hoisted_var_decl(&temps),
+                            Stmt::Return(ReturnStmt {
+                                span: DUMMY_SP,
+                                arg: Some(Box::new(ret_expr)),
+                            }),
+                        ],
+                    });
+                }
+            }
+        }
         self.exit_scope();
         self.fn_depth -= 1;
+    }
+
+    fn visit_mut_static_block(&mut self, static_block: &mut StaticBlock) {
+        self.enter_scope(true);
+        self.hoisted_temp_stack.push(Vec::new());
+        self.prescan_var_decls_in_block(&static_block.body.stmts);
+        static_block.body.stmts.visit_mut_with(self);
+        let temps = self.hoisted_temp_stack.pop().unwrap_or_default();
+        prepend_hoisted_vars_to_stmts(&mut static_block.body.stmts, &temps);
+        self.exit_scope();
     }
 
     fn visit_mut_for_stmt(&mut self, stmt: &mut ForStmt) {
@@ -3134,33 +3480,57 @@ impl VisitMut for ScopeCapturingTransform {
     }
 
     fn visit_mut_for_in_stmt(&mut self, stmt: &mut ForInStmt) {
-        self.enter_scope(false);
-        match &stmt.left {
+        match &mut stmt.left {
             ForHead::VarDecl(var_decl) => {
+                self.enter_scope(false);
                 for decl in &var_decl.decls {
                     self.declare_pattern_in_current_scope(&decl.name);
                 }
+                stmt.visit_mut_children_with(self);
+                self.exit_scope();
             }
-            ForHead::Pat(pat) => self.declare_pattern_in_current_scope(pat),
-            _ => {}
+            ForHead::Pat(pat) => {
+                let mut captured_targets = Vec::new();
+                let mut seen = HashSet::new();
+                self.rewrite_destructuring_pat(pat, &mut captured_targets, &mut seen);
+                stmt.right.visit_mut_with(self);
+                stmt.body.visit_mut_with(self);
+                let notifications = self.build_destructuring_notifications(&captured_targets);
+                prepend_notifications_to_loop_body(&mut stmt.body, notifications);
+            }
+            _ => {
+                self.enter_scope(false);
+                stmt.visit_mut_children_with(self);
+                self.exit_scope();
+            }
         }
-        stmt.visit_mut_children_with(self);
-        self.exit_scope();
     }
 
     fn visit_mut_for_of_stmt(&mut self, stmt: &mut ForOfStmt) {
-        self.enter_scope(false);
-        match &stmt.left {
+        match &mut stmt.left {
             ForHead::VarDecl(var_decl) => {
+                self.enter_scope(false);
                 for decl in &var_decl.decls {
                     self.declare_pattern_in_current_scope(&decl.name);
                 }
+                stmt.visit_mut_children_with(self);
+                self.exit_scope();
             }
-            ForHead::Pat(pat) => self.declare_pattern_in_current_scope(pat),
-            _ => {}
+            ForHead::Pat(pat) => {
+                let mut captured_targets = Vec::new();
+                let mut seen = HashSet::new();
+                self.rewrite_destructuring_pat(pat, &mut captured_targets, &mut seen);
+                stmt.right.visit_mut_with(self);
+                stmt.body.visit_mut_with(self);
+                let notifications = self.build_destructuring_notifications(&captured_targets);
+                prepend_notifications_to_loop_body(&mut stmt.body, notifications);
+            }
+            _ => {
+                self.enter_scope(false);
+                stmt.visit_mut_children_with(self);
+                self.exit_scope();
+            }
         }
-        stmt.visit_mut_children_with(self);
-        self.exit_scope();
     }
 
     fn visit_mut_block_stmt(&mut self, block: &mut BlockStmt) {
@@ -6219,6 +6589,122 @@ mod tests {
         assert!(
             !output.contains("__define__\"](\"Bar\", \"var\""),
             "should NOT wrap class IIFE with __define__: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_default_param_free_var_shadowed_in_body_is_captured() {
+        let output = transform_code(
+            "export const arrow = (a = k) => { let k = 100; return [a, k]; };\n\
+             export function fnVar(a = k) { var k = () => 100; return [a, k()]; }\n\
+             export const comp = ({ [k]: x = k } = obj) => { let k = 100; return [x, k]; };\n\
+             export const accessor = { set prop({ [k]: x = k } = obj) { let k = 100; this.v = [x, k]; } };",
+        );
+        assert!(
+            output.contains("(a = __varRecorder__.k)"),
+            "default parameter must read free variable from recorder before body shadowing: {}",
+            output
+        );
+        assert!(
+            output.contains("[__varRecorder__.k]: x = __varRecorder__.k"),
+            "computed destructuring key and default in parameters must read from recorder: {}",
+            output
+        );
+        assert!(
+            output.contains("let k = 100"),
+            "body lexical binding must remain local: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_non_declaring_for_in_and_for_of_heads_rewrite_captured_targets() {
+        let output = transform_code_live_module(
+            "export let a = 0;\n\
+             let obj = { x: 1 };\n\
+             export function run(items) {\n\
+               for (a of [1, 2]) {}\n\
+               for (a in obj) {}\n\
+               for ({ a } of items) {}\n\
+             }",
+        );
+        assert!(
+            output.contains("for (__varRecorder__.a of"),
+            "non-declaring for-of identifier target should be rewritten to recorder: {}",
+            output
+        );
+        assert!(
+            output.contains("for (__varRecorder__.a in __varRecorder__.obj)")
+                || output.contains("for(__varRecorder__.a in __varRecorder__.obj)"),
+            "non-declaring for-in identifier target should be rewritten to recorder: {}",
+            output
+        );
+        assert!(
+            output.contains("for ({ a: __varRecorder__.a } of items)"),
+            "non-declaring for-of destructuring target should be rewritten to recorder: {}",
+            output
+        );
+        assert!(
+            output.contains("defVar_test\"](\"a\", \"assignment\", __varRecorder__.a"),
+            "captured non-declaring loop targets should notify declaration wrapper: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_expression_position_destructuring_in_generator_uses_hoisted_temp() {
+        let output = transform_code_live_module(
+            "export let a, b;\n\
+             export function* gen(obj) {\n\
+               const r = ({ a, b = yield 'need' } = obj);\n\
+               return r;\n\
+             }",
+        );
+        assert!(
+            !output.contains("=>"),
+            "expression-position destructuring in a generator must not wrap yield in an arrow IIFE: {}",
+            output
+        );
+        assert!(
+            output.contains("var __destr_"),
+            "destructuring RHS temporary should be hoisted into the generator body: {}",
+            output
+        );
+        assert!(
+            output.contains("yield 'need'"),
+            "yield expression must stay directly inside the generator body: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_destructured_object_computed_numeric_and_bigint_keys_preserved() {
+        let output = transform_code_live_module(
+            "const key = 'foo';\n\
+             const def = 42;\n\
+             const obj = { foo: undefined, 0: 'zero', 1n: 'big', 'a-b': 'hyph', extra: 1 };\n\
+             const { [key]: val = def, 0: zero, 1n: big, 'a-b': hyph, ...rest } = obj;\n\
+             export { val, zero, big, hyph, rest };",
+        );
+        assert!(
+            output.contains("_key_") && output.contains("__varRecorder__.val ="),
+            "computed property key must not be dropped during object pattern lowering: {}",
+            output
+        );
+        assert!(
+            output.contains("[0]") && output.contains("__varRecorder__.zero ="),
+            "numeric property key must be lowered via computed member access: {}",
+            output
+        );
+        assert!(
+            output.contains("[1n]") && output.contains("__varRecorder__.big ="),
+            "bigint property key must be lowered via computed member access: {}",
+            output
+        );
+        assert!(
+            output.contains("['a-b']") || output.contains("[\"a-b\"]"),
+            "string property key must be lowered via computed member access: {}",
             output
         );
     }
