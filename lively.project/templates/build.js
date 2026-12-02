@@ -21,12 +21,10 @@ const build = await rollup({
       verbose,
       asBrowserModule: true,
       excludedModules: [
-	    'lively.collab',
         'mocha-es6','mocha', // references old lgtg that breaks the build
         'rollup', // has a dist file that cant be parsed by rollup
         // other stuff that is only needed by rollup
         '@babel/preset-env',
-        '@babel/plugin-syntax-import-meta',
         '@rollup/plugin-json', 
         '@rollup/plugin-commonjs',
         'rollup-plugin-polyfill-node',

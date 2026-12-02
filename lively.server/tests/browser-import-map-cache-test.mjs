@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { generateImportMapForPackage, installDeps } from '../plugins/lib-lookup.js';
-import { setFetch } from '@jspm/generator';
+import zlib from 'node:zlib';
+import { generateImportMapForPackage, installDeps, nodeHttpFetch } from '../plugins/lib-lookup.js';
+import { fetch as jspmFetch, setFetch } from '@jspm/generator';
 
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lively-browser-cache-'));
 try {
@@ -76,3 +78,82 @@ const generator = {
 await installDeps(generator, [['eslint', '7.32.0'], ['@buxlabs/amd-to-es6', '0.16.3']], {}, {}, undefined, async () => []);
 assert.deepEqual(installs, ['eslint@7.32.0']);
 console.log('Explicit browser dependency pins override existing peer mappings.');
+
+const payload = 'export const value = ' + JSON.stringify('x'.repeat(32 * 1024)) + ';\n';
+const httpServer = http.createServer((req, res) => {
+  if (req.url === '/redirect') {
+    res.writeHead(302, { location: '/br' });
+    res.end();
+    return;
+  }
+  if (req.url === '/br') {
+    res.writeHead(200, { 'content-type': 'application/javascript', 'content-encoding': 'br', 'cache-control': 'public, max-age=3600' });
+    res.end(zlib.brotliCompressSync(Buffer.from(payload)));
+    return;
+  }
+  if (req.url === '/gzip') {
+    res.writeHead(200, { 'content-type': 'application/javascript', 'content-encoding': 'gzip' });
+    res.end(zlib.gzipSync(Buffer.from(payload)));
+    return;
+  }
+  if (req.url === '/deflate') {
+    res.writeHead(200, { 'content-type': 'application/javascript', 'content-encoding': 'deflate' });
+    res.end(zlib.deflateSync(Buffer.from(payload)));
+    return;
+  }
+  if (req.url === '/head') {
+    res.writeHead(200, { 'content-type': 'application/javascript', 'content-length': '1234' });
+    res.end();
+    return;
+  }
+  if (req.url === '/truncated') {
+    res.writeHead(200, { 'content-length': '1000' });
+    res.write('partial');
+    res.socket.destroy();
+    return;
+  }
+  if (req.url === '/stall') {
+    res.writeHead(200, { 'content-length': '1000' });
+    res.write('wait');
+    return;
+  }
+  res.writeHead(404);
+  res.end('not found');
+});
+await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+const baseUrl = `http://127.0.0.1:${httpServer.address().port}`;
+try {
+  const redirected = await nodeHttpFetch(`${baseUrl}/redirect`);
+  assert.equal(redirected.status, 200);
+  assert.equal(redirected.url, `${baseUrl}/br`);
+  assert.equal(redirected.headers.get('cache-control'), 'public, max-age=3600');
+  assert.equal(Buffer.from(await redirected.arrayBuffer()).toString('utf8'), payload);
+
+  const [gz, def, head] = await Promise.all([
+    nodeHttpFetch(`${baseUrl}/gzip`),
+    nodeHttpFetch(`${baseUrl}/deflate`),
+    nodeHttpFetch(`${baseUrl}/head`, { method: 'HEAD' })
+  ]);
+  assert.equal(await gz.text(), payload);
+  assert.equal(await def.text(), payload);
+  assert.equal(head.status, 200);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+
+  const burst = await Promise.all(Array.from({ length: 24 }, () => nodeHttpFetch(`${baseUrl}/br`).then(r => r.arrayBuffer())));
+  assert.ok(burst.every(buf => buf.byteLength === Buffer.byteLength(payload)));
+
+  setFetch(nodeHttpFetch);
+  try {
+    const viaJspm = await jspmFetch(`${baseUrl}/redirect`, { cache: 'no-store' });
+    assert.equal(viaJspm.status, 200);
+    assert.equal(viaJspm.url, `${baseUrl}/br`);
+    assert.equal(await viaJspm.text(), payload);
+  } finally { setFetch(globalThis.fetch); }
+
+  await assert.rejects(nodeHttpFetch(`${baseUrl}/truncated`), /closed prematurely|socket hang up|ECONNRESET/i);
+  await assert.rejects(nodeHttpFetch(`${baseUrl}/stall`, { timeout: 150 }), /timed out/i);
+  console.log('nodeHttpFetch handles redirects, compression, HEAD, concurrent bursts, premature close, and timeouts.');
+} finally {
+  httpServer.closeAllConnections?.();
+  await new Promise(resolve => httpServer.close(resolve));
+}

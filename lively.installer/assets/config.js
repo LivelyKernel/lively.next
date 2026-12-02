@@ -1,7 +1,4 @@
 var config = {
-  remoteCommitDB: "https://sofa.lively-next.org/objectdb-morphicdb-commits",
-  remoteVersionDB: "https://sofa.lively-next.org/objectdb-morphicdb-version-graph",
-  remoteSnapshotLocation: "https://lively-next.org/lively.morphic/objectdb/morphicdb/snapshots/",
   pythonServer: {
     port: 9942,
     hostname: "127.0.0.1",
@@ -25,8 +22,7 @@ var config = {
       "lively.server/plugins/file-upload.js",
       "lively.server/plugins/objectdb.js",
       "lively.server/plugins/subserver.js",
-      "lively.server/plugins/test-runner.js",
-      "lively.headless/subserver.js"
+      "lively.server/plugins/test-runner.js"
     ]
   }
 }

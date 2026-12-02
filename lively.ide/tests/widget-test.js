@@ -2,7 +2,6 @@
 import { World, part, MorphicEnv } from 'lively.morphic';
 import { pt } from 'lively.graphics';
 import { expect } from 'mocha-es6';
-import { NumberWidget } from '../value-widgets.js';
 import { createDOMEnvironment } from 'lively.morphic/rendering/dom-helper.js';
 import { DefaultNumberWidget } from '../value-widgets.cp.js';
 

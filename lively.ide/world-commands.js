@@ -237,33 +237,6 @@ const commands = [
   },
 
   {
-    name: 'print morph(s)',
-    exec: async (world) => {
-      let finishedSelection = false;
-      const selectedMorphs = [];
-      while (!finishedSelection) {
-        const [morph] = await world.execCommand('select morph', { justReturn: true });
-        selectedMorphs.push(morph);
-        finishedSelection = !await world.confirm('Select additional morphs?', {
-          rejectLabel: 'NO'
-        });
-      }
-      const li = LoadingIndicator.open('printing morph...');
-      const { default: L2LClient } = await System.import('lively.2lively/client.js');
-      const l2l = L2LClient.default();
-      const peers = await l2l.listPeers(true);
-      const printer = peers.find(ea => ea.type === 'pdf printer');
-      const opts = { ackTimeout: 30000 };
-      const msg = await l2l.sendToAndWait(printer.id, '[PDF printer] print',
-        await Promise.all(selectedMorphs.map(m => createMorphSnapshot(m, { addPreview: false, testLoad: false }))), opts);
-      const err = msg.error || msg.data.error;
-      if (err) { world.showError(err); throw err; }
-      world.serveFileAsDownload(msg.data, { fileName: selectedMorphs[0].name + (selectedMorphs.length > 1 ? '.etc' : '') + '.pdf', type: 'application/pdf' });
-      li.remove();
-    }
-  },
-
-  {
     name: 'escape',
     exec: (world, _1, _2, evt) => {
       const eventState = world.env.eventDispatcher.eventState;

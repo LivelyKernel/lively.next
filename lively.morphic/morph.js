@@ -1750,7 +1750,6 @@ export class Morph {
    */
   abandon (remove = true) {
     signal(this, 'onAbandon');
-    if ($world.isIDEWorld) $world.emptyCommentsFor(this);
     if (remove) this.remove();
     this.submorphs.forEach(submorph => submorph.abandon(false)); // do not remove submorphs
   }
@@ -2630,24 +2629,6 @@ export class Morph {
 
   removeEqualScripts (script) {
     this.stopScripts(this._tickingScripts.filter(ea => ea.equals(script)));
-  }
-
-  // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-  // comments
-  // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-
-  /**
-   * Retrieves comments made on this morph from the world and returns them. Returns an empty array when no comments exist.
-   * @see `lively.collab` for more information on comments.
-   * Comments are only available when the world is a `LivelyWorld` provided by `lively.ide`.
-   * When comments are not available, this method returns an empty array.
-   * @returns {[CommentData]} An array of the comments on this morph or an empty array
-   */
-  get comments () {
-    if (!$world.isIDEWorld) return [];
-    const commentMap = $world.morphCommentMap;
-    if (!commentMap.has(this)) return [];
-    else return commentMap.get(this);
   }
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-

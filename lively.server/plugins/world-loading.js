@@ -1,27 +1,10 @@
 /* global System,Buffer */
 import { resource } from 'lively.resources';
-import { ObjectDB } from 'lively.storage';
 import { parse as parseUrl } from 'url';
 import { readBody } from '../util.js';
 
-const minute = 1000 * 60;
-
-/*
-
-import LivelyServer from "../server.js";
-let s = LivelyServer.servers.values().next().value;
-let p = s.findPlugin("world-loading");
-p.resetHTMLCache();
-
-p.handleRequest
-
-*/
-
 export default class WorldLoadingPlugin {
-  constructor (config) {
-    this.authServerURL = config.authServerURL;
-    this.resetHTMLCache();
-  }
+  constructor (config) {}
 
   setOptions ({ route } = {}) {}
 
@@ -34,33 +17,6 @@ export default class WorldLoadingPlugin {
   setup (livelyServer) {}
 
   async close () {}
-
-  resetHTMLCache () { this.cachedHTML = {}; }
-
-  readFile (path) {
-    const htmlResource = resource(System.baseURL).join('lively.morphic/web/' + path);
-    return htmlResource.read();
-  }
-
-  addMeta (html, worldName, parsedUrl) {
-    const encodedName = encodeURIComponent(worldName);
-    const tags = [
-      // TODO: Fix this up, we can probably at least provide better defaults/customizability!
-      { property: 'og:title', content: `lively.next - ${worldName}` },
-      { property: 'og:description', content: 'lively.next is a personal programming kit. It emphasizes liveness, directness and interactivity.' },
-      { property: 'og:image', content: `https://lively-next.org/object-preview-by-name/world/${encodedName}` },
-      { property: 'og:url', content: `https://lively-next.org/worlds/${encodedName}` }
-      // {name: "twitter:card", content: "summary_large_image"},
-    ]; const tagMarkup = [];
-
-    for (const spec of tags) {
-      let markup = '<meta';
-      for (const prop in spec) markup += ` ${prop}="${spec[prop]}"`;
-      markup += '>';
-      tagMarkup.push(markup);
-    }
-    return html.replace('<!--META-->', tagMarkup.join('\n'));
-  }
 
   async handleRequest (req, res, next) {
     let [url, query] = req.url.split('?');

@@ -104,9 +104,10 @@ export function fixSourceForBugsInGoogleClosure (id, source) {
   return source;
 }
 
-export async function evalOnServer (code) {
+/** Evaluates `code` in the first Node.js eval backend and returns its result. */
+export async function evalOnServer (code, options = {}) {
   if (isNode) {
-    return runEval(code);
+    return runEval(code, options);
   }
   const { default: EvalBackendChooser } = await System.import('lively.ide/js/eval-backend-ui.js');
   const { RemoteCoreInterface } = await System.import('lively-system-interface/interfaces/interface.js');
@@ -114,7 +115,7 @@ export async function evalOnServer (code) {
   const remoteInterface = (await EvalBackendChooser.default.allEvalBackends())
     .map(backend => backend.coreInterface)
     .find(coreInterface => coreInterface instanceof RemoteCoreInterface);
-  return await remoteInterface.runEvalAndStringify(code, { classTransform: classes.classToFunctionTransform });
+  return await remoteInterface.runEvalAndStringify(code, { classTransform: classes.classToFunctionTransform, ...options });
 }
 
 export async function compileOnServer (code, resolver) {

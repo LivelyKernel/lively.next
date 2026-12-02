@@ -10,15 +10,9 @@
   "license": "MIT",
   "main": "index.js",
   "lively": {
-    "main": "index.js",
-    "packageMap": {
-      "lively.resources": "./node_modules/lively.resources",
-      "lively.storage": "./node_modules/lively.storage"
-    }
+    "main": "index.js"
   },
   "dependencies": {
-    "lively.resources": "workspace:*",
-    "lively.storage": "workspace:*",
     "libsodium-wrappers": "0.7.15",
     "lively.user": "workspace:*"
   }

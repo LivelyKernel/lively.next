@@ -55,15 +55,24 @@ async function addPackageAtIfMissing (registry, packageDir, preferredLocation) {
   return registry.addPackageAt(packageDir, preferredLocation);
 }
 
+/** Installs project dependencies on the server and registers its package. */
 async function addProjectPackageOnServerIfMissing (fullName, update = false) {
-  await evalOnServer(`(async () => {
+  const registeredName = await evalOnServer(`(async () => {
     const registry = System.get("@lively-env").packageRegistry;
     const projectURL = System.baseURL + "local_projects/" + ${JSON.stringify(fullName)};
     const { installProjectDependencies } = await System.nativeImport(new URL('lively.project/package-install.mjs', System.baseURL).href);
     await installProjectDependencies(System._nodeRequire('node:url').fileURLToPath(projectURL), { update: ${JSON.stringify(update)} });
-    if (!registry.findPackageWithURL(projectURL)) await registry.addPackageAt(projectURL);
-    return true;
-  })()`);
+    const pkg = registry.findPackageWithURL(projectURL) || await registry.addPackageAt(projectURL);
+    return pkg ? pkg.name : null;
+  })()`, {
+    promiseTimeout: 10 * 60 * 1000
+  });
+  const resolvedName = typeof registeredName === 'object' && registeredName && 'value' in registeredName
+    ? registeredName.value
+    : registeredName;
+  if (typeof resolvedName !== 'string') {
+    throw new Error(`The server did not confirm that it registered the package of project ${fullName}`);
+  }
 }
 
 export class Project {

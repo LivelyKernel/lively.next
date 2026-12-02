@@ -82,36 +82,7 @@ export function loadViaScript (url) {
 }
 
 export async function ensureFetch () {
-  /*
-    Usage like
-
-    if (typeof fetch === "undefined" && typeof lively !== "undefined" && lively.resources) {
-      console.log("Installing fetch polyfill...")
-      lively.resources.ensureFetch().then(function() {
-        console.log("fetch polyfill installed")
-      }).catch(function(err) {
-        console.error("Error installing fetch:");
-        console.error(err);
-      });
-    }
-  */
-
-  if ('fetch' in System.global && 'Headers' in System.global) return Promise.resolve();
-  let thisModuleId = System.decanonicalize('lively.resources');
-  const env = System.get('@system-env');
-  const isNode = !!env.node && !env.browser && !env.nw;
-  let fetchInterface;
-  if (isNode) {
-    try {
-      fetchInterface = System._nodeRequire('fetch-ponyfill');
-    } catch (err) {
-      let moduleId = (await System.normalize('fetch-ponyfill', thisModuleId)).replace('file://', '');
-      ({ default: fetchInterface } = await System.import(moduleId));
-    }
-  } else {
-    fetchInterface = await System.import('fetch-ponyfill', thisModuleId);
-  }
-  Object.assign(System.global, fetchInterface());
+  return Promise.resolve();
 }
 
 export { registerExtension, unregisterExtension, parseQuery, extensions, createFiles, resource };

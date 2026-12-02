@@ -36,10 +36,6 @@ function babelTypes (types) {
 
 const t = babelTypes(cjsDefault(_t, 'Identifier'));
 
-export function getAncestryPath (path) {
-  return path.getAncestry().map(m => m.inList ? [m.key, m.listKey] : m.key).flat().slice(0, -1).reverse();
-}
-
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 // code generation helpers
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -252,20 +248,6 @@ export function shouldDeclBeCaptured (decl, options) {
   return options.excludeDecls.indexOf(decl.id.name) === -1 &&
     options.excludeDecls.indexOf(decl.id) === -1 &&
     (!options.includeDecls || options.includeDecls.indexOf(decl.id.name) > -1);
-}
-
-export function shouldRefBeCaptured (ref, options) {
-  const { topLevel } = options;
-  if (topLevel.scope.importSpecifiers.includes(ref)) return false;
-  for (let i = 0; i < topLevel.scope.exportDecls.length; i++) {
-    const ea = topLevel.scope.exportDecls[i];
-    if (ea.declarations && ea.declarations.includes(ref)) return false;
-    if (ea.declaration === ref) return false;
-  }
-  if (options.excludeRefs.includes(ref.object?.name)) return false;
-  if (options.excludeRefs.includes(ref.name)) return false;
-  if (options.includeRefs && !options.includeRefs.includes(ref.name)) return false;
-  return true;
 }
 
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-

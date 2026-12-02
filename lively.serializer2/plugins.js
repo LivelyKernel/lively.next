@@ -1,4 +1,4 @@
-import { obj, properties } from 'lively.lang';
+import { obj } from 'lively.lang';
 
 /*
 
@@ -80,19 +80,6 @@ class ClassPlugin {
 
   deserializeObject (pool, ref, snapshot, path) {
     return pool.classHelper.restoreIfClassInstance(ref, snapshot);
-  }
-}
-
-class SerializationIndicationPlugin {
-  serializeObject (realObj, isProperty, pool, serializedObjMap, path) {
-    if (realObj && realObj.isMorph) { realObj.__isBeingSerialized__ = true; }
-    return null; // do not intercept serialization
-  }
-}
-
-class SerializationFinishPlugin {
-  additionallySerialize (pool, ref, snapshot, addFn) {
-    if (ref.realObj && ref.realObj.isMorph) { ref.realObj.__isBeingSerialized__ = false; }
   }
 }
 
@@ -214,78 +201,20 @@ class LivelyClassPropertiesPlugin {
   }
 }
 
-// export class LeakDetectorPlugin {
-//
-//   afterSerialization(pool, snapshot, realObj) {
-//     let i = SnapshotInspector.forPoolAndSnapshot(snapshot, pool),
-//         weakRefs = new Set([...(i.classes.AttributeConnection || {objects: []}).objects,
-//                             ...(i.classes["{source, target}"] || {objects: []}).objects,
-//                             ...(i.classes["{_rev, source, target}"] || {objects: []}).objects].map(c => c[0])),
-//         G = i.referenceGraph(), invG = graph.invert(G),
-//         memoryLeaks = arr.compact(
-//                       arr.flatten(Object.entries(invG)
-//                          .filter(([id, c]) =>
-//                              c.length < 3
-//                              && snapshot.id != id
-//                              && !weakRefs.has(id)
-//                              && c.every(r => weakRefs.has(r)))
-//                          .map(([id]) => {
-//                            let subgraph = graph.subgraphReachableBy(G, id), obj = pool.resolveToObj(id);
-//                            if (Object.keys(subgraph).length > 1)
-//                               return arr.compact(invG[id].map(ref => {
-//                                 let conn = pool.resolveToObj(ref);
-//                                 if (conn.constructor.name === 'AttributeConnection') return conn
-//                               })).map(conn => ({conn, obj}))
-//                           })));
-//      if (memoryLeaks.length > 0) this.memoryLeaks = memoryLeaks;
-//     return snapshot;
-//   }
-// }
-
-class SerializableCheckPlugin {
-  additionallySerialize (pool, ref, snapshot, addFn) {
-    const { realObj } = ref;
-    if (!realObj) return;
-
-    if (!this._serializable(realObj)) {
-      console.warn(`Cannot serialize anonymous function ${realObj}`);
-      return;
-    }
-
-    properties.allOwnPropertiesOrFunctions(realObj, (self, property) => {
-      if (!this._serializable(realObj[property])) {
-        console.warn(`Attribute cannot be serialized: ${property} of ${realObj}. Might be an anonymous function?`);
-      }
-    });
-  }
-
-  _serializable (object) {
-    // isWrapped gets functions which are only part of a AttributeConnection and are serialized anyway
-    // hasLivelyClosure is an attribute on functions which got recreated from a closure and we assume if you are using closures you will ensure saving them
-    return typeof object !== 'function' || !!object.isWrapped || !!object.hasLivelyClosure;
-  }
-}
-
 export var plugins = {
   livelyClassPropertiesPlugin: new LivelyClassPropertiesPlugin(),
   dontSerializePropsPlugin: new DontSerializePropsPlugin(),
   onlySerializePropsPlugin: new OnlySerializePropsPlugin(),
   additionallySerializePlugin: new AdditionallySerializePlugin(),
   classPlugin: new ClassPlugin(),
-  customSerializePlugin: new CustomSerializePlugin(),
-  indicationPlugin: new SerializationIndicationPlugin(),
-  serializableCheckPlugin: new SerializableCheckPlugin(),
-  finishPlugin: new SerializationFinishPlugin()
+  customSerializePlugin: new CustomSerializePlugin()
 };
 
 export var allPlugins = [
-  plugins.indicationPlugin,
   plugins.customSerializePlugin,
   plugins.classPlugin,
   plugins.additionallySerializePlugin,
   plugins.onlySerializePropsPlugin,
   plugins.dontSerializePropsPlugin,
-  plugins.livelyClassPropertiesPlugin,
-  // plugins.serializableCheckPlugin,
-  plugins.finishPlugin
+  plugins.livelyClassPropertiesPlugin
 ];
