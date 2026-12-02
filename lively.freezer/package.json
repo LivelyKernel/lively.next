@@ -44,7 +44,7 @@
     "lively.shell": "workspace:*",
     "lively.storage": "workspace:*",
     "lively.vm": "workspace:*",
-    "terser": "5.51.2",
+    "terser": "5.51.3",
     "lively.app": "workspace:*"
   },
   "scripts": {
