@@ -457,9 +457,19 @@ class NameHolder extends Morph {
     if (!this.isEditable) {
       this.tooltip = 'Cannot change this items name, since it was derived from another component.';
     } else this.tooltip = "Click to edit the item's name";
-    if (this.nameHolder.textString === this.target.name) return;
-    this.nameHolder.textString = this.target.name;
+    const inWorld = !!this.world();
+    if (this.nameHolder.textString === this.target.name && (!inWorld || this._fittedInWorld)) return;
+    if (this.nameHolder.textString !== this.target.name) {
+      this.nameHolder.textString = this.target.name;
+    }
     this.nameHolder.fit();
+    if (inWorld) {
+      this._fittedInWorld = true;
+      if (this.layout?.name() === 'Tiling') this.layout._alreadyComputed = false;
+      if (this.owner?.layout?.name() === 'Tiling') this.owner.layout._alreadyComputed = false;
+      this.makeDirty();
+      this.owner?.makeDirty();
+    }
   }
 
   activate () {

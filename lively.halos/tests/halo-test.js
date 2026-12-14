@@ -112,6 +112,15 @@ describeInBrowser('halos', function () {
     expect(halo.nameHalo().nameHolders[0].submorphs[0].textString).equals(submorph1.name);
   });
 
+  it('name halo pill fits the target name width once mounted', async () => {
+    submorph1.name = 'longer target morph name';
+    let halo = await world.showHaloFor(submorph1);
+    await halo.whenRendered();
+    const holder = halo.nameHalo().nameHolders[0];
+    expect(holder.nameHolder.textString).equals(submorph1.name);
+    expect(holder.width).to.be.at.least(holder.nameHolder.width);
+  });
+
   it('drag drags', async () => {
     let halo = await world.showHaloFor(submorph1);
     halo.dragHalo().init();

@@ -47,7 +47,9 @@ export class MorphPanelModel extends ViewModel {
     if (!node) return;
     const target = node.container.target;
     if (target.isText && target.tmpEdit) return; // do not break interactive edit mode by forcing halo
-    this.world().halos().forEach(h => h.remove());
+    const existingHalos = this.world().halos();
+    if (existingHalos.length === 1 && existingHalos[0].target === target) return;
+    existingHalos.forEach(h => h.remove());
     this.world().showHaloFor(target);
   }
 
