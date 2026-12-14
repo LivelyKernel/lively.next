@@ -1033,5 +1033,17 @@ describe('layout', () => {
       b.extent = pt(25, 25);
       expect(b.layout.noLayoutActionNeeded).is.false;
     });
+
+    it('invalidates descendant tiling layouts when a hidden morph becomes visible', () => {
+      const container = morph({
+        visible: false,
+        extent: pt(120, 40),
+        layout: new TilingLayout({ align: 'center', axisAlign: 'center', renderViaCSS: true }),
+        submorphs: [{ name: 'label', extent: pt(40, 20) }]
+      });
+      container.layout._alreadyComputed = true;
+      container.visible = true;
+      expect(container.layout._alreadyComputed).is.false;
+    });
   });
 });

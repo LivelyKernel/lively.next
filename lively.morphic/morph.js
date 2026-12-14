@@ -509,8 +509,18 @@ export class Morph {
         isStyleProp: true,
         defaultValue: true,
         set (bool) {
+          const wasHidden = this.getProperty('visible') === false;
           if (!bool) this.makeDirty(); /* updates stopped afterwards */
           this.setProperty('visible', bool);
+          if (bool && wasHidden) {
+            this.withAllSubmorphsDo(m => {
+              if (m.layout) {
+                if (m.layout.name() === 'Tiling') m.layout._alreadyComputed = false;
+                m.makeDirty();
+                m.submorphs.forEach(s => s.makeDirty());
+              }
+            });
+          }
         }
       },
 

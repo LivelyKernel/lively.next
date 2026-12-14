@@ -872,7 +872,10 @@ export class StylePolicy {
         // for convenience sake
         if (localSpec === spec) {
           if (!localSpec.name && parentSpec.name) localSpec.name = parentSpec.name;
-          if (isTextSpec) handleTextProps(localSpec);
+          if (isTextSpec) {
+            handleTextProps(parentSpec);
+            handleTextProps(localSpec);
+          }
           return;
         }
 
@@ -895,6 +898,7 @@ export class StylePolicy {
         }
         localSpec = obj.dissoc(localSpec, ['submorphs']);
         Object.assign(parentSpec, isTextSpec ? handleTextProps(localSpec) : localSpec); // just apply the current local spec
+        if (isTextSpec) handleTextProps(parentSpec);
       };
 
       mergeInHierarchy(baseSpec, spec, mergeSpecs, true, handleRemove, handleAdd);
@@ -1006,9 +1010,9 @@ export class StylePolicy {
       }
 
       if (submorphs.length > 0) {
-        let transformedSubmorphs = submorphs.filter(spec => spec && !spec.__before__);
+        let transformedSubmorphs = submorphs.filter(spec => spec && spec.COMMAND !== 'remove' && !spec.__before__);
         for (let spec of submorphs) {
-          if (spec?.__before__ !== undefined) {
+          if (spec && spec.COMMAND !== 'remove' && spec.__before__ !== undefined) {
             {
               const idx = transformedSubmorphs.findIndex(m => m.name === spec.__before__);
               arr.pushAt(transformedSubmorphs, spec, idx);
@@ -1039,16 +1043,18 @@ export class StylePolicy {
     const extractedBuildSpecs = new WeakMap();
     const buildSpec = tree.mapTree(this.spec, (node, submorphs) => {
       node = extractedBuildSpecs.get(node);
+      if (!node) return null;
+      const validSubmorphs = arr.compact(submorphs);
       if (node.layout) {
-        node.layout.estimateContainerExtent(node, submorphs); // should be done after submorph specs are synthesized
+        node.layout.estimateContainerExtent(node, validSubmorphs); // should be done after submorph specs are synthesized
       }
-      if (submorphs.length > 0) node.submorphs = submorphs;
+      if (validSubmorphs.length > 0) node.submorphs = validSubmorphs;
       return node;
     }, node => {
       let submorphs = node.props?.submorphs || node.submorphs || [];
       const synthesized = extractBuildSpecs(node, submorphs);
       extractedBuildSpecs.set(node, synthesized);
-      if (node.isPolicy) return []; // no need to traverse further
+      if (!synthesized || node.isPolicy) return []; // no need to traverse further
       return synthesized.submorphs;
     });
     const self = this;
@@ -1207,7 +1213,8 @@ export class StylePolicy {
     let qualifyingMaster = this.determineMaster(this.statePartitionedInline ? previousTarget : ownerOfScope);
 
     if (!qualifyingMaster) {
-      return { ...subSpec };
+      const res = { ...subSpec };
+      return arr.intersect(TEXT_TYPES, withSuperclasses(res.type)).length > 0 ? handleTextProps(res) : res;
     }
 
     if (qualifyingMaster.isComponentDescriptor) { // top level component definition referenced
@@ -1244,7 +1251,7 @@ export class StylePolicy {
       parentSpec,
       nextLevelSpec);
 
-    const isTextSpec = arr.intersect(TEXT_TYPES, withSuperclasses(subSpec.type)).length > 0;
+    const isTextSpec = arr.intersect(TEXT_TYPES, withSuperclasses(subSpec.type || synthesized.type)).length > 0;
 
     if (isTextSpec) {
       subSpec = handleTextProps({ ...subSpec });

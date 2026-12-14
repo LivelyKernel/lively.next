@@ -935,6 +935,50 @@ describe('components', () => {
     expect(m.textString).to.eql('hello world');
   });
 
+  it('properly overrides inherited textString with textAndAttributes in derived submorphs', () => {
+    const BasePopup = ComponentDescriptor.for(() => component({
+      name: 'base popup',
+      submorphs: [{
+        type: 'text',
+        name: 'title',
+        textString: 'Window title'
+      }]
+    }), {
+      exportedName: 'BasePopup',
+      moduleId
+    });
+    const DerivedPopup = ComponentDescriptor.for(() => component(BasePopup, {
+      name: 'derived popup',
+      submorphs: [{
+        name: 'title',
+        textAndAttributes: ['Manage Fonts', null]
+      }]
+    }), {
+      exportedName: 'DerivedPopup',
+      moduleId
+    });
+    const popup = part(DerivedPopup);
+    expect(popup.get('title').textString).to.eql('Manage Fonts');
+  });
+
+  it('properly applies without() when instantiating a part', () => {
+    const Container = ComponentDescriptor.for(() => component({
+      name: 'container',
+      submorphs: [
+        { name: 'keep me', fill: Color.blue },
+        { name: 'remove me', fill: Color.red }
+      ]
+    }), {
+      exportedName: 'Container',
+      moduleId
+    });
+    const m = part(Container, {
+      submorphs: [without('remove me')]
+    });
+    expect(m.get('keep me')).not.to.be.null;
+    expect(m.get('remove me')).to.be.null;
+  });
+
   it('properly assigns custom generated names in case of a conflict', () => {
     const C = ComponentDescriptor.for(() => component(c6, {
       submorphs: [
