@@ -242,14 +242,7 @@ export class CommentGroupModel extends ViewModel {
   applyExpanded () {
     Icon.setIcon(this.ui.collapseIndicator, this.isExpanded ? 'caret-down' : 'caret-right');
     this.updateCommentContainerSubmorphs();
-    if (!this.isExpanded) {
-      // it should not be necessary to set extent manually, but layout doesn't change it automatically
-      this.ui.commentContainer.visible = false;
-      this.view.height = 48;
-    } else {
-      this.ui.commentContainer.visible = true;
-      this.view.height = 80;
-    }
+    this.ui.commentContainer.visible = this.isExpanded;
   }
 
   /**
@@ -295,7 +288,7 @@ const CommentGroup = component({
     hugContentsVertically: true,
     resizePolicies: [
       ['header', { height: 'fixed', width: 'fill' }],
-      ['comment container', { height: 'fill', width: 'fill' }]
+      ['comment container', { height: 'fixed', width: 'fill' }]
     ]
   }),
   fill: Color.rgb(251, 252, 252),
@@ -310,7 +303,7 @@ const CommentGroup = component({
       layout: new TilingLayout({
         orderByIndex: true,
         justifySubmorphs: 'spaced',
-        resizingPolicies: [
+        resizePolicies: [
           ['container spacer', { height: 'fill', width: 'fill' }]
         ]
       }),
@@ -459,7 +452,7 @@ const CommentView = component({
         },
         {
           name: 'button container',
-          halosEnbled: false,
+          halosEnabled: false,
           layout: new TilingLayout({
             spacing: 8,
             padding: 8,

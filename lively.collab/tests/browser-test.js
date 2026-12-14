@@ -131,6 +131,28 @@ describe('comment browser', function () {
     expect(commentMorphLabel).to.be.not.ok;
   });
 
+  it('does not leave an orphaned count badge when top bar lacks comment browser button', function () {
+    const topbar = $world.get('lively top bar');
+    if (topbar && !topbar.get('comment browser button')) {
+      browser.viewModel.updateCommentCountBadge(3);
+      expect($world.get('comment count badge')).to.be.null;
+    }
+  });
+
+  it('stacks expanded comment groups without overlapping sibling groups', async function () {
+    const morph2 = new Morph().openInWorld();
+    morph2.name = 'second test morph';
+    try {
+      $world.addCommentFor(morph2, 'Second comment text that should stack cleanly below the first group.');
+      await browser.whenRendered();
+      const groups = browser.viewModel.ui.container.submorphs.filter(m => m.isCommentGroup);
+      expect(groups.length).to.be.at.least(2);
+      expect(groups[0].bounds().intersects(groups[1].bounds())).to.be.false;
+    } finally {
+      morph2.abandon();
+    }
+  });
+
   afterEach(async function () {
     morph.abandon();
     await browser.getWindow().close();

@@ -191,6 +191,11 @@ export class CommentBrowserModel extends ViewModel {
     let badge = $world.get('comment count badge');
     const topbar = $world.get('lively top bar');
     if (!topbar) return;
+    const commentBrowserButton = topbar.get('comment browser button');
+    if (!commentBrowserButton) {
+      if (badge) badge.abandon();
+      return;
+    }
     if (badge) {
       if (count <= 0) {
         badge.abandon();
@@ -198,7 +203,7 @@ export class CommentBrowserModel extends ViewModel {
       }
     } else if (count > 0) {
       badge = part(CommentCountBadge);
-      badge.addToMorph($world.get('lively top bar').get('comment browser button'));
+      badge.addToMorph(commentBrowserButton);
     }
     if (badge) {
       badge.text = count;

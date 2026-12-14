@@ -1,5 +1,5 @@
 import { part, component } from 'lively.morphic/components/core.js';
-import { Color } from 'lively.graphics';
+import { Color, rect } from 'lively.graphics';
 import { ModeSelector } from 'lively.components/widgets/mode-selector.cp.js';
 import { TilingLayout } from 'lively.morphic';
 import { CommentBrowserModel } from '../comment-browser.js';
@@ -30,10 +30,13 @@ const CommentBrowser = component({
     }),
     {
       name: 'container',
+      clipMode: 'auto',
       layout: new TilingLayout({
         axis: 'column',
         axisAlign: 'center',
-        orderByIndex: true
+        orderByIndex: true,
+        padding: rect(4, 4, 4, 4),
+        spacing: 6
       })
     }
   ]
