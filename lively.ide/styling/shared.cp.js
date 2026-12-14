@@ -95,7 +95,7 @@ const PopupWindow = component({
         name: 'title',
         padding: rect(10, 0, -10, 0),
         fontWeight: 'bold',
-        textString: 'Window title'
+        textAndAttributes: ['Window title', null]
       },
       part(CloseButton, { name: 'close button' })
     ]

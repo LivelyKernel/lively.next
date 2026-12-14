@@ -89,32 +89,24 @@ export default class Terminal extends Morph {
 
             part(DarkButton, {
               name: 'changeCwdButton',
-              borderRadius: 3,
-              isLayoutable: false,
+              borderRadius: 0,
               padding: Rectangle.inset(4, 2),
+              tooltip: 'Change working directory',
               submorphs: [
                 { name: 'label', fontSize: 12, textAndAttributes: ['cwd...', null] }
               ]
             })
           ];
 
-          let { input, changeCwdButton, output } = this.ui;
-          const self = this;
+          let { input, changeCwdButton } = this.ui;
 
           connect(input, 'inputAccepted', this, 'execCommand',
             { updater: ($upd, command) => $upd('[shell terminal] run command or send input', { command }) });
-
-          connect(output, 'extent', changeCwdButton, 'topRight', {
-            converter: '(ext) => ext.withY(0).addXY(-5, 5)'
-          });
-          connect(changeCwdButton, 'extent', changeCwdButton, 'topRight', {
-            converter: () => self.extent.withY(0).addXY(-5, 5),
-            varMapping: { self }
-          });
           connect(changeCwdButton, 'fire', this, 'execCommand', { converter: () => '[shell] change working directory' });
 
           this.layout = new GridLayout({
-            grid: [['output'], ['input']],
+            grid: [['output', 'output'], ['input', 'changeCwdButton']],
+            columns: [1, { fixed: 72 }],
             rows: [1, { fixed: 25 }],
             groups: {
               output: {
@@ -122,6 +114,10 @@ export default class Terminal extends Morph {
                 resize: true
               },
               input: {
+                align: 'topLeft',
+                resize: true
+              },
+              changeCwdButton: {
                 align: 'topLeft',
                 resize: true
               }

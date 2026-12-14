@@ -198,7 +198,8 @@ export class AutoLayoutControlModel extends PropertySectionModel {
     epiConnect(p, 'update', this, 'update');
     once(p, 'close', this, 'closePopup');
     p.openInWorld();
-    p.topRight = this.ui.miniLayoutPreview.globalBounds().bottomRight().addXY(0, 2);
+    p.env.forceUpdate(p);
+    p.topRight = this.view.globalBounds().topLeft();
     p.topLeft = this.world().visibleBounds().translateForInclusion(p.globalBounds()).topLeft();
     p.start();
     p.update();

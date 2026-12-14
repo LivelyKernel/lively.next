@@ -66,6 +66,7 @@ class FontManagerModel extends PopupModel {
         }
       }));
     }
+    this.ui.fontListContainer.visible = projectFonts.length > 0;
     li?.remove();
   }
 
@@ -310,19 +311,20 @@ class FontConfigurationModel extends PopupModel {
 const FontListEntry = component({
   name: 'font list entry',
   defaultViewModel: FontListEntryModel,
-  extent: pt(212.2, 36.7),
+  extent: pt(212.2, 30),
   layout: new TilingLayout({
     axisAlign: 'center',
     hugContentsVertically: true,
     orderByIndex: true,
     resizePolicies: [['list header', {
-      height: 'fill',
+      height: 'fixed',
       width: 'fill'
     }]]
   }),
   fill: Color.transparent,
   submorphs: [{
     name: 'list header',
+    height: 30,
     layout: new TilingLayout({
       axisAlign: 'center',
       orderByIndex: true,
@@ -493,11 +495,12 @@ const FontManager = component({
         axis: 'column',
         axisAlign: 'center',
         hugContentsVertically: true,
-        orderByIndex: true
+        orderByIndex: true,
+        spacing: 6
       }),
-      clipMode: 'auto',
-      extent: pt(372, 396.5),
-      position: pt(-120, 18)
+      clipMode: 'hidden',
+      extent: pt(212.2, 10),
+      visible: false
     }]
 });
 
@@ -761,9 +764,6 @@ const FontManagerPopup = component(DarkPopupWindow, {
       submorphs: [{
         name: 'status prompt',
         visible: false
-      }, {
-        name: 'font list container',
-        height: 1
       }]
     }))
   ]

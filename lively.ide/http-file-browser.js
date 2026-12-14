@@ -395,6 +395,7 @@ export default class HTTPFileBrowser extends Morph {
         initialize () {
           const btnStyle = {
             borderRadius: 5,
+            clipMode: 'hidden',
             padding: Rectangle.inset(0),
             fontSize: 12,
             grabbable: false,
@@ -467,8 +468,10 @@ export default class HTTPFileBrowser extends Morph {
             {
               name: 'button container',
               fill: Color.transparent,
+              height: 24,
               layout: new TilingLayout({
-                resizePolicies: bottomButtons.map(m => [m.name, { height: 'fixed', width: 'fill' }])
+                axisAlign: 'center',
+                resizePolicies: bottomButtons.map(m => [m.name, { height: 'fill', width: 'fill' }])
               }),
               submorphs: bottomButtons
             }
@@ -605,19 +608,19 @@ export default class HTTPFileBrowser extends Morph {
       filterButton,
       reloadButton];
     const bottomButtons = [openFileButton,
-      addFileButton,
       addDirectoryButton,
+      addFileButton,
       renameFileButton,
       deleteFileButton];
     const nButtons = 5;
     const locationInputHeight = 20;
     const selectedFileNameHeight = 20;
-    const buttonHeight = 20;
+    const buttonHeight = 24;
 
     locationInput.position = pt(0, 0);
-    locationInput.extent = pt(this.width - 3 * buttonHeight, locationInputHeight);
+    locationInput.extent = pt(this.width - 3 * locationInputHeight, locationInputHeight);
 
-    topButtons.forEach(btn => btn.extent = pt(buttonHeight, buttonHeight));
+    topButtons.forEach(btn => btn.extent = pt(locationInputHeight, locationInputHeight));
     topButtons[0].topLeft = locationInput.topRight;
     for (let i = 1; i < topButtons.length; i++) { topButtons[i].topLeft = topButtons[i - 1].topRight; }
 
@@ -626,9 +629,11 @@ export default class HTTPFileBrowser extends Morph {
     selectedFileName.topLeft = fileTree.bottomLeft;
     selectedFileName.extent = pt(this.width, selectedFileNameHeight);
 
-    bottomButtons.forEach(btn => btn.extent = pt(this.width / nButtons, buttonHeight));
-    bottomButtons[0].topLeft = selectedFileName.bottomLeft;
-    for (let i = 1; i < bottomButtons.length; i++) { bottomButtons[i].topLeft = bottomButtons[i - 1].topRight; }
+    const buttonContainer = this.getSubmorphNamed('button container');
+    if (buttonContainer) {
+      buttonContainer.height = buttonHeight;
+      bottomButtons.forEach(btn => btn.extent = pt(this.width / nButtons, buttonHeight));
+    }
   }
 
   truncateNameIfNeeded (displayedName) {

@@ -1086,7 +1086,17 @@ export class LivelyWorld extends World {
 
       // $world.logError('hello')
 
-      const msgPos = this.visibleBounds().bottomRight().addXY(-20, -20);
+      let bottomOffset = 20;
+      const zoomIndicatorWrapper = this.get('world zoom indicator');
+      if (zoomIndicatorWrapper?.visible) {
+        const zoomPill = zoomIndicatorWrapper.get('zoom indicator') || zoomIndicatorWrapper;
+        const zoomBounds = zoomPill.globalBounds();
+        const worldBounds = this.visibleBounds();
+        if (zoomBounds.height > 0 && zoomBounds.right() > worldBounds.right() - statusMessage.width - 40) {
+          bottomOffset = Math.max(bottomOffset, worldBounds.bottom() - zoomBounds.top() + 10);
+        }
+      }
+      const msgPos = this.visibleBounds().bottomRight().addXY(-20, -bottomOffset);
       statusMessage.align(statusMessage.bounds().bottomRight(), msgPos);
       statusMessage.topRight = msgPos.addPt(pt(0, 40));
       statusMessage.animate({ bottomRight: msgPos, duration: 500 });
