@@ -305,6 +305,8 @@ class ProjectCreationPromptModel extends AbstractPromptModel {
     remoteUrl.deactivate();
     description.deactivate();
     createRemoteCheckbox.disable();
+    userSelector.items = [{ string: 'Repository Owner', value: { name: '', isOrg: false }, isListItem: true }];
+    userSelector.selection = userSelector.items[0].value;
     userSelector.disable();
 
     this.ui.userFlapContainer.animate({ duration: 500, borderColor: Color.red })
@@ -817,7 +819,7 @@ const RepoSettings = component(
                 justifySubmorphs: 'spaced',
                 orderByIndex: true,
                 padding: rect(5, 0, 5, 0),
-                resizePolicies: [['label', [{ height: 'fixed', width: 'fill' }]]]
+                resizePolicies: [['label', { height: 'fixed', width: 'fill' }]]
               }),
             viewModel: {
               listMaster: SystemList,
@@ -1027,7 +1029,7 @@ export const ProjectCreationPrompt = component(LightPrompt, {
                 justifySubmorphs: 'spaced',
                 orderByIndex: true,
                 padding: rect(5, 0, 5, 0),
-                resizePolicies: [['label', [{ height: 'fixed', width: 'fill' }]]]
+                resizePolicies: [['label', { height: 'fixed', width: 'fill' }]]
               }),
             viewModel: {
               listMaster: SystemList,
