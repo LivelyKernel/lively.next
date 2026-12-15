@@ -1,10 +1,18 @@
+/* global System, process, lively */
 import { normalizeEsmCachePath } from './esm-cache-path.js';
-// global process
 import Resource from './resource.js';
-import { resource } from './helpers.js';
+import Reference from './reference.js';
+import { AbstractStore, rootMountStore } from './store.js';
+import {
+  AutoMkdirStore,
+  CachingStore,
+  FallbackStore,
+  InFlightCoalescingStore,
+  PatchingStore,
+  PathMappingStore,
+  ReadOnlyStore
+} from './combinators.js';
 import { string } from 'lively.lang';
-
-const requestMap = {};
 
 export function adaptEsmShExportsForJspmInterop (source, url) {
   if (!url.startsWith('esm://esm.sh/')) return source;
@@ -40,127 +48,95 @@ export { __livelyEsmShDefault as default };`
   );
 }
 
+class MemoryEsmStore extends AbstractStore {
+  _shortName (ref) {
+    return 'esm_cache/' + normalizeEsmCachePath(Reference.from(ref).url).join('/');
+  }
+
+  async exists (ref) {
+    return typeof lively !== 'undefined' && Boolean(lively.memory_esm?.has(this._shortName(ref)));
+  }
+
+  async get (ref) {
+    const hit = typeof lively !== 'undefined' ? lively.memory_esm?.get(this._shortName(ref)) : null;
+    if (!hit) return undefined;
+    return typeof hit === 'string' ? hit : await hit.blob.text();
+  }
+}
+
+export function createEsmStore ({ getBaseURL, backingStore = rootMountStore } = {}) {
+  const memoryStore = new MemoryEsmStore();
+
+  const cachePathFor = ref => {
+    const base = getBaseURL();
+    const rel = 'esm_cache/' + normalizeEsmCachePath(ref.url).join('/');
+    return base ? Reference.from(string.joinPath(base, '/' + rel)) : null;
+  };
+
+  const cdnOriginStore = new PathMappingStore(
+    ref => {
+      const match = ref.url.match(/^esm:\/\/([^\/]*)\/(.*)$/);
+      return match ? `https://${match[1]}/${match[2]}` : ref.url;
+    },
+    backingStore
+  );
+
+  const diskCacheStore = new PathMappingStore(
+    ref => cachePathFor(ref) || ref,
+    new InFlightCoalescingStore(new AutoMkdirStore(backingStore))
+  );
+
+  const cachedOrigin = new CachingStore(diskCacheStore, cdnOriginStore, {
+    writeThrough: false
+  });
+
+  // Override CachingStore.exists to check cache first without hitting CDN unless needed
+  const layered = new FallbackStore([memoryStore, cachedOrigin]);
+  return new ReadOnlyStore(
+    new PatchingStore(
+      (source, ref) => adaptEsmShExportsForJspmInterop(source, ref.url),
+      new InFlightCoalescingStore(layered)
+    )
+  );
+}
+
+const defaultEsmBaseURL = () => {
+  if (typeof System !== 'undefined' && System?.baseURL) return System.baseURL;
+  if (typeof window === 'undefined' && typeof process !== 'undefined' && process?.env.lv_next_dir) {
+    return 'file://' + process.env.lv_next_dir;
+  }
+  return null;
+};
+
+const sharedEsmStore = createEsmStore({ getBaseURL: defaultEsmBaseURL });
+
 export class ESMResource extends Resource {
   static normalize (esmUrl) { return normalizeEsmCachePath(esmUrl); }
+
+  constructor (url, opts = {}) {
+    super(url, opts);
+    this._customBaseURL = null;
+  }
+
+  get isESMResource () { return true; }
 
   getEsmURL () {
     const domain = this.url.match(/esm:\/\/([^\/]*)\//)?.[1];
     return `https://${domain}/`;
   }
 
-  async read () {
-    let module;
-    const id = this.url.replace(/esm:\/\/([^\/]*)\//g, '');
-    const esmURL = this.getEsmURL();
-
-    let pathStructure = ESMResource.normalize(this.url);
-
-    const [res, created] = await this.findOrCreatePathStructure(pathStructure);
-
-    if (!created) {
-      let hit; let shortName = res.url.replace(this.getBaseURL(), '');
-      module = typeof lively !== 'undefined' && (hit = lively.memory_esm?.get(shortName))
-        ? await hit.blob.text()
-        : await res.read();
-    } else {
-      module = await resource((esmURL + id)).read();
-      await res.write(module);
-    }
-    return adaptEsmShExportsForJspmInterop(module, this.url);
-  }
-
   getBaseURL () {
-    if (typeof System !== 'undefined' && System?.baseURL) return System.baseURL;
-    if (typeof window === 'undefined' && typeof process !== 'undefined' && process?.env.lv_next_dir) {
-      return 'file://' + process.env.lv_next_dir;
-    }
+    return this._customBaseURL || defaultEsmBaseURL();
   }
 
-  async findOrCreatePathStructure (pathElements) {
-    const cachePath = string.joinPath(this.getBaseURL(), '/esm_cache/');
-
-    let currPath = cachePath;
-    let pathRes;
-
-    // pathElements can together either describe a directory or a file
-    // in the case that it is not a file (will be either js or !cjs) we need to fixup the last part of the path
-    if (!pathElements[pathElements.length - 1].endsWith('js') &&
-        !pathElements[pathElements.length - 1].endsWith('!cjs') &&
-        !pathElements[pathElements.length - 1].endsWith('+esm')) {
-      pathElements[pathElements.length - 1] = pathElements[pathElements.length - 1] + '/';
-    }
-
-    const fullPath = pathElements.join('/');
-
-    // another request already started the creation of this resource
-    // since this happens asynchronously we could be scheduled "in between"
-    // wait until this process is done,
-    // since otherwise we will cause server errors when creating a directory that already exists
-    const runningCreation = requestMap[cachePath + fullPath];
-    if (runningCreation) await runningCreation;
-
-    const res = resource(cachePath + fullPath);
-    const shortName = 'esm_cache/' + fullPath;
-    const isExisting = typeof lively !== 'undefined' && !!lively.memory_esm?.get(shortName) || await res.exists();
-    if (isExisting) return [res, false];
-
-    for (let elem of pathElements) {
-      if (elem !== pathElements[pathElements.length - 1]) {
-        elem = elem + '/';
-      }
-      pathRes = requestMap[currPath + elem];
-      if (!pathRes) {
-        pathRes = resource(currPath).join(elem);
-        if (elem.endsWith('/')) {
-          const dirExists = await pathRes.exists();
-          if (requestMap[currPath + elem] || dirExists) {
-            await requestMap[currPath + elem];
-            currPath = pathRes.url;
-            continue;
-          } else {
-            // signal that we are currently creating this resource
-            // and wait for this operation to finish
-            requestMap[currPath + elem] = pathRes.mkdir();
-            pathRes = await requestMap[currPath + elem];
-          }
-        }
-      } else {
-      // another request already started the creation of this resource
-      // since this happens asynchronously we could be scheduled "in between"
-      // wait until this process is done,
-      // since otherwise we will cause server errors when creating a resource that already exists
-        pathRes = await pathRes;
-      }
-      currPath = pathRes.url;
-    }
-    return [pathRes, true];
+  _activeStore () {
+    if (this.getBaseURL === ESMResource.prototype.getBaseURL && !this._customBaseURL) return sharedEsmStore;
+    return createEsmStore({ getBaseURL: () => this.getBaseURL() });
   }
 
-  get isESMResource () {
-    return true;
-  }
-
-  async write (source) {
-    console.error('Not supported by resource type.');
-  }
-
-  async mkdir () {
-    console.error('Not supported by resource type.');
-  }
-
-  async exists () {
-    const shortName = 'esm_cache/' + ESMResource.normalize(this.url).join('/');
-    if (typeof lively !== 'undefined' && lively.memory_esm?.has(shortName)) return true;
-    const base = this.getBaseURL();
-    if (base && await resource(string.joinPath(base, shortName)).exists()) return true;
-    const id = this.url.replace(/esm:\/\/([^\/]*)\//g, '');
-    const baseUrl = this.getEsmURL();
-    return await resource(baseUrl).join(id).exists();
-  }
-
-  async remove () {
-    console.error('Not supported by resource type.');
-  }
+  async write () { console.error('Not supported by resource type.'); }
+  async mkdir () { console.error('Not supported by resource type.'); }
+  async remove () { console.error('Not supported by resource type.'); }
 }
 
 export const resourceExtension = {
