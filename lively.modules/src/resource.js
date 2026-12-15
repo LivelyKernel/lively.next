@@ -1,4 +1,12 @@
-import { resource, Resource } from 'lively.resources';
+/* global System, $world, document */
+import {
+  resource,
+  Resource,
+  Reference,
+  AbstractStore,
+  FallbackStore,
+  registerExtension
+} from 'lively.resources';
 import { ESMResource } from 'lively.resources/src/esm-resource.js';
 import {
   install as installHook,
@@ -19,13 +27,6 @@ function isNodeRuntime (System) {
 }
 
 if (typeof System !== 'undefined' && isNodeRuntime(System)) {
-  // we can not directly use require since this is an ESM module
-  // and the native node.js runtime will complain.
-  // In total there are 4 types of evaluation for each import:
-  // 1. Native ESM import in node.js -> Just import as is
-  // 2. Compiled import via cjs bundle of rollup. -> Just bundle as is
-  // 3. SystemJS import in node.js -> bypass SystemJS since it cant load node-fetch properly
-  // 4. SystemJS import in browser. -> no need to load fetch
   fetch = globalThis.fetch || _fetch || System._nodeRequire('node-fetch').default;
 }
 
@@ -40,16 +41,11 @@ export async function fetchResource (proceed, load) {
   if (useNodeFetch) res = await fetch(url);
   if (!res) return proceed(load);
 
-  let result, error;
-
-  // first check if this file is present inside the js file hash map
-  // an wether our locally stored and translated one already matches that
-  // criteria
+  // Check source hash map + translation cache in browser
   let jsFileHashMap = System._livelyModulesSourceHashes;
   if (!jsFileHashMap && !isNodeRuntime(System)) {
     const hashUrl = System.resource(System.baseURL).join('__JS_FILE_HASHES__');
-    if (await hashUrl.exists()) jsFileHashMap = await hashUrl.readJson();
-    else jsFileHashMap = {};
+    jsFileHashMap = await hashUrl.exists() ? await hashUrl.readJson() : {};
     System._livelyModulesSourceHashes = jsFileHashMap;
   }
 
@@ -59,9 +55,11 @@ export async function fetchResource (proceed, load) {
   if (!isNodeRuntime(System) && useCache && indexdb && cache) {
     const stored = await cache.fetchStoredModuleSource(load.name);
     let normalizedName = load.name.replace(System.baseURL, '/');
-    if (normalizedName.startsWith('esm://')) { normalizedName = '/esm_cache/' + ESMResource.normalize(normalizedName).join('/'); }
+    if (normalizedName.startsWith('esm://')) {
+      normalizedName = '/esm_cache/' + ESMResource.normalize(normalizedName).join('/');
+    }
     if (stored && (jsFileHashMap?.[normalizedName] === Number.parseInt(stored.hash))) {
-      load.metadata.instrument = false; // skip instrumentation
+      load.metadata.instrument = false;
       if (stored.sourceMap) load.metadata.sourceMap = JSON.parse(stored.sourceMap);
       return stored.source;
     }
@@ -71,24 +69,22 @@ export async function fetchResource (proceed, load) {
     return ''; // ignore css modules
   }
 
-  try { result = res.isResource ? await res.read() : res; } catch (e) { error = e; }
-
-  // if we are in a browser we try to use the proxy when cors requests fail
-  if (error && System.get('@system-env').browser) {
-    const isWebResource = res.url.startsWith('http');
-    const isCrossDomain = !res.url.startsWith(document.location.origin);
-    if (isWebResource && isCrossDomain) {
-      try {
-        result = await res.makeProxied(System.baseURL).read();
-        error = null;
-      } catch (e) {}
-    }
-  }
-
-  if (error) throw error;
-
-  if (useNodeFetch) {
-    result = await result.text();
+  let result;
+  if (res.isResource) {
+    const canProxy = System.get('@system-env').browser &&
+      typeof res.url === 'string' &&
+      res.url.startsWith('http') &&
+      typeof document !== 'undefined' &&
+      !res.url.startsWith(document.location.origin);
+    const reader = canProxy
+      ? new FallbackStore([
+          { get: () => res.read() },
+          { get: () => res.makeProxied(System.baseURL).read() }
+        ])
+      : { get: () => res.read() };
+    result = await reader.get(res.ref || res.url);
+  } else {
+    result = useNodeFetch ? await res.text() : res;
   }
 
   if (result.length > largeModuleSize && typeof $world !== 'undefined' && !System._loadingIndicator) {
@@ -96,16 +92,12 @@ export async function fetchResource (proceed, load) {
       label: 'loading module',
       status: load.name.replace(System.baseURL, '')
     });
-    // force the renderer
-    if (System._loadingIndicator) {
-      $world.env.forceUpdate();
-    }
+    if (System._loadingIndicator) $world.env.forceUpdate();
   }
 
   return result;
 }
 
-// FIXME!!!
 const livelyURLRe = /^lively:\/\/([^\/]+)\/(.*)$/;
 
 /** Resolve the Workspace's module suffix while preserving exact morph ids. */
@@ -117,24 +109,57 @@ function morphForLivelyId (id) {
   return morphId === id ? morph : $world.getMorphWithId(morphId);
 }
 
+export class MorphStore extends AbstractStore {
+  _morphId (ref) {
+    const match = Reference.from(ref).url.match(livelyURLRe);
+    return match ? match[2] : '';
+  }
+
+  async get (ref) {
+    const id = this._morphId(ref);
+    const m = morphForLivelyId(id);
+    return m ? m.textString : `/*Could not locate ${id}*/`;
+  }
+
+  async put (ref, source) {
+    const id = this._morphId(ref);
+    const m = morphForLivelyId(id);
+    if (!m) throw `Could not save morph ${id}`;
+    m.textString = source;
+    return source;
+  }
+
+  async exists (ref) {
+    return morphForLivelyId(this._morphId(ref));
+  }
+
+  async delete (ref) {
+    if (typeof $world !== 'undefined') morphForLivelyId(this._morphId(ref))?.remove();
+    return true;
+  }
+}
+
+export const defaultMorphStore = new MorphStore();
+
+class LivelyResource extends Resource {
+  constructor (url, opts = {}) {
+    super(url, { ...opts, store: defaultMorphStore });
+  }
+
+  get canDealWithJSON () { return false; }
+
+  get morphId () {
+    return defaultMorphStore._morphId(this.ref);
+  }
+
+  async remove () {
+    return defaultMorphStore.delete(this.ref);
+  }
+}
+
 function livelyProtocol (proceed, url) {
-  const match = url.match(livelyURLRe);
-  if (!match) return proceed(url);
-  const [_, __, id] = match;
-  return {
-    ext: () => '',
-    isResource: true,
-    read () {
-      const m = morphForLivelyId(id);
-      return Promise.resolve(m ? m.textString : `/*Could not locate ${id}*/`);
-    },
-    write (source) {
-      const m = morphForLivelyId(id);
-      if (!m) return Promise.reject(`Could not save morph ${id}`);
-      m.textString = source;
-      return Promise.resolve(this);
-    }
-  };
+  if (!livelyURLRe.test(url)) return proceed(url);
+  return new LivelyResource(url);
 }
 
 export function wrapResource (System) {
@@ -151,46 +176,11 @@ export function unwrapResource (System) {
   delete System.resource;
 }
 
-class LivelyResource extends Resource {
-  get canDealWithJSON () { return false; }
-
-  get morphId () {
-    const match = this.url.match(livelyURLRe);
-    const [_, __, id] = match;
-    return id;
-  }
-
-  async read () {
-    const id = this.morphId;
-    const m = morphForLivelyId(id);
-    return Promise.resolve(m ? m.textString : `/*Could not locate ${id}*/`);
-  }
-
-  async write (source) {
-    const id = this.morphId;
-    const m = morphForLivelyId(id);
-    if (!m) return Promise.reject(`Could not save morph ${id}`);
-    m.textString = source;
-    return Promise.resolve(this);
-  }
-
-  async exists () {
-    // checks if the morph exists
-    return morphForLivelyId(this.morphId);
-  }
-
-  async remove () {
-    // removes the morph
-    typeof $world !== 'undefined' && morphForLivelyId(this.morphId).remove();
-    return true;
-  }
-}
-
 export const resourceExtension = {
   name: 'lively.modules',
   matches: (url) => url.match(livelyURLRe),
-  resourceClass: LivelyResource
+  resourceClass: LivelyResource,
+  store: defaultMorphStore
 };
 
-import { registerExtension } from 'lively.resources';
 registerExtension(resourceExtension);

@@ -1,6 +1,6 @@
 /* global System,inspect */
 import { loadMorphFromSnapshot, createMorphSnapshot } from '../serialization.js';
-import { resource } from 'lively.resources';
+import { resource, ShardStore } from 'lively.resources';
 import { obj, Path, arr, string } from 'lively.lang';
 
 /*
@@ -96,11 +96,10 @@ export default class MorphicDB {
   }
 
   snapshotResourceFor (commit) {
-    // content is sha1 hash
-    const first = commit.content.slice(0, 2);
-    const rest = commit.content.slice(2);
-    return resource(System.decanonicalize(this.snapshotLocation))
-      .join(`${first}/${rest}.json`);
+    // content is sha1 hash, sharded via ShardStore (<first2>/<rest>.json)
+    const sharder = new ShardStore(null, { prefixLength: 2, ext: '.json' });
+    const ref = sharder._map(resource(System.decanonicalize(this.snapshotLocation)).join(commit.content).ref);
+    return resource(ref.url);
   }
 
   async ensureDB () {

@@ -1,7 +1,7 @@
 /* global System,global,process,Buffer */
 import * as classes from 'lively.classes';
 import { toJsIdentifier } from 'lively.classes/util.js';
-import { resource } from 'lively.resources';
+import { resource, StoreWriteSink, ProgressFilter, TemplateStore } from 'lively.resources';
 import { arr, Path, fun, string } from 'lively.lang';
 import { es5Transpilation, stringifyFunctionWithoutToplevelRecorder } from 'lively.source-transform';
 import runEval from './eval.cjs';
@@ -206,10 +206,9 @@ export function instrumentStaticSystemJS (system) {
  * @param { Morph } part - The morph that is supposed to be frozen.
  * @returns { string } The html code of the index.html.
  */
-export async function generateLoadHtml (htmlConfig, importMap, resolver, modules, isResurrectionBuild) {
-  const htmlTemplate = await resource(resolver.ensureFileFormat(resolver.decanonicalizeFileName('lively.freezer/src/util/load-template.html'))).read();
-  const entryPoint = modules.find(snippet => snippet.isEntry).fileName;
-  // fixme: this only makes sense for auto run builds
+export async function generateLoadHtmlForEntry (htmlConfig, importMap, resolver, modules, isResurrectionBuild, entryFileName) {
+  const templateUrl = resolver.ensureFileFormat(resolver.decanonicalizeFileName('lively.freezer/src/util/load-template.html'));
+  const entryPoint = entryFileName || modules.find(snippet => snippet.isEntry).fileName;
   const loadCode = `
     window.frozenPart = {
       renderFrozenPart: (domNode, baseURL) => {
@@ -240,95 +239,57 @@ export async function generateLoadHtml (htmlConfig, importMap, resolver, modules
       }
     }
   `;
-  let title = htmlConfig.title || 'lively.next app';
+  const title = htmlConfig.title || 'lively.next app';
   let head = htmlConfig.head || '';
-  let load = htmlConfig.load || '';
-  let crawler = htmlConfig.crawler || '';
-  // extract stuff from the source code
-  if (importMap) {
-    head += importMap;
-  }
+  const load = htmlConfig.load || '';
+  const crawler = htmlConfig.crawler || '';
+  if (importMap) head += importMap;
   head += '<script>' + loadCode + '</script>';
-  return htmlTemplate
-    .replace('__TITLE_TAG__', title)
-    .replace('__HEAD_HTML__', head)
-    .replace('__LOADING_HTML__', load)
-    .replace('__CRAWLER_HTML__', crawler);
+
+  const templateStore = new TemplateStore(
+    {
+      __TITLE_TAG__: title,
+      __HEAD_HTML__: head,
+      __LOADING_HTML__: load,
+      __CRAWLER_HTML__: crawler
+    },
+    { get: ref => resource(ref.url).read() },
+    { tokenPattern: /(__TITLE_TAG__|__HEAD_HTML__|__LOADING_HTML__|__CRAWLER_HTML__)/g }
+  );
+  return templateStore.get(templateUrl);
 }
 
-export async function generateLoadHtmlForEntry (htmlConfig, importMap, resolver, modules, isResurrectionBuild, entryFileName) {
-  const htmlTemplate = await resource(resolver.ensureFileFormat(resolver.decanonicalizeFileName('lively.freezer/src/util/load-template.html'))).read();
-  // Use the specified entry point instead of searching for one
-  const entryPoint = entryFileName;
-  // fixme: this only makes sense for auto run builds
-  const loadCode = `
-    window.frozenPart = {
-      renderFrozenPart: (domNode, baseURL) => {
-        if (baseURL) System.config( { baseURL });
-        if (!baseURL) baseURL = './';
-        if (window.livelyNative) {
-          System.set('@lively-native-files', System.newModule({
-            fetch: load => livelyNative.fileExtension().then(({ resourceClass }) => new resourceClass(load.address).read())
-          }));
-          System.config({ meta: {
-            [new URL('./', document.location.href).href + '*.js']: { loader: false, scriptLoad: true },
-            [new URL('livelyClassesRuntime.js', document.location.href).href]: { loader: '@lively-native-files', scriptLoad: false }
-          } });
-        }
-
-        System.config({
-          meta: {
-           ${
-            modules.map(snippet =>
-              `[baseURL + '${snippet.fileName}']: {format: "system", nonce: "lively" }`
-            ).join(',\n') // makes sure that compressed modules are still recognized as such
-            }
-          }
-        });
-        ${isResurrectionBuild ? 'window.BootstrapSystem = System;' : ''}
-        System.trace = ${isResurrectionBuild ? 'true' : 'false'};
-        System.import("./${entryPoint}").then(m => { m.renderFrozenPart(domNode); });
-      }
-    }
-  `;
-  let title = htmlConfig.title || 'lively.next app';
-  let head = htmlConfig.head || '';
-  let load = htmlConfig.load || '';
-  let crawler = htmlConfig.crawler || '';
-  // extract stuff from the source code
-  if (importMap) {
-    head += importMap;
-  }
-  head += '<script>' + loadCode + '</script>';
-  return htmlTemplate
-    .replace('__TITLE_TAG__', title)
-    .replace('__HEAD_HTML__', head)
-    .replace('__LOADING_HTML__', load)
-    .replace('__CRAWLER_HTML__', crawler);
+export async function generateLoadHtml (htmlConfig, importMap, resolver, modules, isResurrectionBuild) {
+  return generateLoadHtmlForEntry(htmlConfig, importMap, resolver, modules, isResurrectionBuild, null);
 }
 
 /**
  * Handles the writing of all the files of a finished frozen bundle.
- * @param { object } frozen - A finished build.
- * @param { LoadingIndicator } li - Indicator to visualize the progress of writing the files.
- * @param { object } handles - Resource handles that will be utilized to write to the proper directory.
- * @param { HTTPResource } handles.dir - A http resource handle.
- * @param { ShellResource } handles.shell - A shell resource handle for sending shell commands to the server in order to compress files.
  */
-export async function writeFiles (frozen, li, { dir, shell, resolver }) {
+export async function writeFiles (frozen, li, { dir }) {
   let currentFile = '';
   dir.onProgress = (evt) => {
-    // set progress of loading indicator
     const p = evt.loaded / evt.total;
     li.progress = p;
     li.status = 'Writing file ' + currentFile + ' ' + (100 * p).toFixed() + '%';
   };
 
-  for (let file of frozen.output) {
-    let handle = dir.join(file.fileName);
+  const sink = new ProgressFilter(
+    new StoreWriteSink(dir, null, { ensureParents: true }),
+    {
+      total: frozen.output.length,
+      onProgress: ({ entries, total }) => {
+        if (total) li.progress = entries / total;
+      }
+    }
+  );
+  for (const file of frozen.output) {
+    currentFile = file.fileName;
+    const handle = dir.join(file.fileName);
     if (await handle.exists()) await handle.remove();
-    await handle.ensureExistance(file.code || file.source);
+    await sink.writeEntry(file.fileName, file.code || file.source);
   }
+  await sink.close();
 
   li.remove();
   const { StatusMessageConfirm } = await System.import('lively.halos/components/messages.cp.js');

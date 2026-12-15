@@ -5,19 +5,9 @@
 // operations on behalf of the NW background menu.
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-const { createUpdateService } = require('./updates.cjs');
-
-function desktopDataDir () {
-  if (process.platform === 'win32') {
-    return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'lively.next');
-  }
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'lively.next');
-  }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'lively.next');
-}
+const { createUpdateService, serializableError } = require('./updates.cjs');
+const { desktopDataDir } = require('./package-payload.cjs');
 
 const logFile = path.join(desktopDataDir(), 'boot.log');
 
@@ -33,11 +23,6 @@ function log (msg) {
     fs.appendFileSync(logFile, '[' + new Date().toISOString() + '] velopack-helper: ' + msg + '\n');
   } catch (_) {}
   emit({ type: 'log', message: msg });
-}
-
-function serializableError (err) {
-  const msg = err && (err.stack || err.message || String(err));
-  return msg || 'Unknown Velopack helper error';
 }
 
 function readStdin () {

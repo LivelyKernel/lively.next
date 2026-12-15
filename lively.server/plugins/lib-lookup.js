@@ -1,11 +1,24 @@
-/*global System*/
-import fs from "fs";
-import http from "node:http";
-import https from "node:https";
-import path, { join } from "path";
-import { setTimeout as nodeSetTimeout, clearTimeout as nodeClearTimeout } from "node:timers";
-import { fileURLToPath, pathToFileURL } from "url";
-import zlib from "node:zlib";
+/* global System, fetch */
+import fs from 'fs';
+import http from 'node:http';
+import https from 'node:https';
+import path, { join } from 'path';
+import { setTimeout as nodeSetTimeout, clearTimeout as nodeClearTimeout } from 'node:timers';
+import { fileURLToPath, pathToFileURL } from 'url';
+import zlib from 'node:zlib';
+import {
+  AtomicStagingStore,
+  JsonStore,
+  defaultFileStore,
+  JsonWriteStream,
+  NodeWritableSink,
+  streamTo
+} from 'lively.resources';
+
+const importMapFileStore = new JsonStore(
+  new AtomicStagingStore({ suffix: `.${process.pid}.tmp` }, defaultFileStore),
+  { pretty: true }
+);
 let Generator;
 const jspmAvailabilityCache = new Map();
 const JSPM_AVAILABILITY_TTL = 60 * 1000;
@@ -313,18 +326,6 @@ function clientRelativeFileURL (url) {
   return relative;
 }
 
-function clientRelativePackageRegistryJSON (value) {
-  if (typeof value === 'string') return clientRelativeFileURL(value);
-  if (Array.isArray(value)) return value.map(clientRelativePackageRegistryJSON);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [
-      clientRelativeFileURL(key),
-      clientRelativePackageRegistryJSON(entry)
-    ]));
-  }
-  return value;
-}
-
 export async function installDeps (
   generator,
   deps,
@@ -440,9 +441,7 @@ export async function generateImportMapForPackage (packageDir, { update = false 
   importMap._dependencies = dependencies;
   importMap._modules = [...new Set([...staticDeps, ...dynamicDeps])].sort();
   if (Object.keys(providers).length) importMap._providers = providers;
-  const temporary = `${cacheFile}.${process.pid}.tmp`;
-  await fs.promises.writeFile(temporary, JSON.stringify(importMap, null, 2) + '\n');
-  await fs.promises.rename(temporary, cacheFile);
+  await importMapFileStore.put(pathToFileURL(cacheFile).href, importMap);
   return importMap;
 }
 
@@ -487,10 +486,14 @@ export default class LibLookupPlugin {
 
   get packageRegistry() { return System.get("@lively-env").packageRegistry; }
 
-  sendPackageRegistry(req, res) {
-    let r = this.packageRegistry;
-    res.writeHead(200,  {"Content-Type": "application/json"});
-    res.end(JSON.stringify(clientRelativePackageRegistryJSON(r.toJSON())));
+  async sendPackageRegistry (req, res) {
+    const r = this.packageRegistry;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    const sink = new JsonWriteStream(new NodeWritableSink(res, { endOnClose: true }), {
+      transformKey: clientRelativeFileURL,
+      transformString: clientRelativeFileURL
+    });
+    await streamTo(r.toJSON(), sink);
   }
 
   async sendImportmap (req, res) {

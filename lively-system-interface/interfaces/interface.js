@@ -1,5 +1,6 @@
 import { parseJsonLikeObj } from '../helpers.js';
 import { obj, Path } from 'lively.lang';
+import { SerializedQueueStore } from 'lively.resources';
 
 import { transform } from 'lively.ast';
 import * as modules from 'lively.modules';
@@ -165,6 +166,9 @@ export class RemoteCoreInterface extends AbstractCoreInterface {
   constructor () {
     super();
     this.currentEval = null;
+    this._evalQueue = new SerializedQueueStore({
+      put: (_, fn) => fn()
+    }, { perKey: false });
   }
 
   runEval (source, options) {
@@ -172,10 +176,8 @@ export class RemoteCoreInterface extends AbstractCoreInterface {
   }
 
   runEvalAndStringify (source, opts) {
-    if (this.currentEval) { return this.currentEval.then(() => this.runEvalAndStringify(source, opts)); }
-
-    return this.currentEval = Promise.resolve().then(async () => {
-      let result = await this.runEval(`
+    return this._evalQueue.put('eval:///queue', async () => {
+      const result = await this.runEval(`
         Promise.resolve((async ${transform.wrapInFunction(source)})())
           .then(function(result) { return JSON.stringify(result); })
           .catch(function(err) { return {isError: true, value: err}; })
@@ -193,13 +195,10 @@ export class RemoteCoreInterface extends AbstractCoreInterface {
       });
 
       if (result && result.isError) { throw new Error(String(result.value || result.error)); }
-
       if (!result || !result.value) return null;
 
-      let val = result.promisedValue || await result.value;
-
+      const val = result.promisedValue || await result.value;
       if (!val) return;
-
       if (val === 'undefined') return undefined;
       if (val === 'null') return null;
       if (val === 'true') return true;
@@ -207,13 +206,9 @@ export class RemoteCoreInterface extends AbstractCoreInterface {
 
       let parsedResult;
       try { parsedResult = JSON.parse(val); } catch (e) { return val; }
-
       if (parsedResult && parsedResult.isError) { throw new Error(String(parsedResult.value)); }
-
       return parsedResult;
-    }).then(
-      result => { delete this.currentEval; return result; },
-      err => { delete this.currentEval; return Promise.reject(err); });
+    });
   }
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -249,7 +244,7 @@ export class RemoteCoreInterface extends AbstractCoreInterface {
     return this.runEvalAndStringify(`
       var {resource} = (typeof lively !== "undefined" && lively.resources)
                     || await System.import("lively.resources");
-      await resource("${url}").${method}(${arg ? JSON.stringify(arg) : ''});
+      await resource(${JSON.stringify(url)})[${JSON.stringify(method)}](${arg !== undefined ? JSON.stringify(arg) : ''});
     `);
   }
 
@@ -263,13 +258,13 @@ export class RemoteCoreInterface extends AbstractCoreInterface {
   resourceRemove (url) { return this.evalWithResource(url, 'remove'); }
   resourceWrite (url, source) { return this.evalWithResource(url, 'write', source); }
   resourceCreateFiles (baseDir, spec) {
-    return this.runEvalAndStringify(`var {createFiles} = await System.import("lively.resources"); await createFiles("${baseDir}", ${JSON.stringify(spec)})`);
+    return this.runEvalAndStringify(`var {createFiles} = await System.import("lively.resources"); await createFiles(${JSON.stringify(baseDir)}, ${JSON.stringify(spec)})`);
   }
 
   resourceDirList (url, depth, opts) {
     return this.runEvalAndStringify(`
       var {resource} = await System.import("lively.resources");
-      (await resource("${url}").dirList(${JSON.stringify(depth)}, ${JSON.stringify(opts)}))
+      (await resource(${JSON.stringify(url)}).dirList(${JSON.stringify(depth)}, ${JSON.stringify(opts)}))
         .map(({url, size, lastModified}) => ({url, size, lastModified}))`);
   }
 

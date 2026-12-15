@@ -252,30 +252,28 @@ function spawn ({ command, cwd }) {
   return res;
 }
 
-async function fetchFile (url) {  
-  const { resource } = await import('lively.resources');
-  let attempt = 0;
-  const maxAttempts = 3;
-  while (true) {
-    try {
-      const source = resource(ensureFileFormat(url));
-      if (source.isESMResource) source.getBaseURL = () => pathToFileURL(livelyRoot + path.sep).href;
-      return await source.read();
-    } catch (err) {
-      attempt++;
-      if (attempt < maxAttempts) {
-        setStatus({ status: `Error fetching ${url}. Retrying...`});
-        continue;
+let _nodeFetchStore;
+async function fetchFile (url) {
+  if (!_nodeFetchStore) {
+    const { resource, RetryStore } = await import('lively.resources');
+    _nodeFetchStore = new RetryStore({
+      maxAttempts: 3,
+      onRetry: (_, __, ref) => setStatus({ status: `Error fetching ${ref.url}. Retrying...` })
+    }, {
+      get: async ref => {
+        const source = resource(ensureFileFormat(ref.url));
+        if (source.isESMResource) source.getBaseURL = () => pathToFileURL(livelyRoot + path.sep).href;
+        return source.read();
       }
-      throw err;
-    }
+    });
   }
+  return _nodeFetchStore.get(ensureFileFormat(url));
 }
 
-async function load(url) {
+async function load (url) {
   if (url === '@empty') return '';
   if (url.endsWith('?commonjs-entry')) return null;
-  return  await fetchFile(url); 
+  return fetchFile(url);
 }
 
 function supportingPlugins(context = 'node', self) {

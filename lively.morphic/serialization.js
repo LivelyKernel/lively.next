@@ -5,9 +5,7 @@ import {
   serialize,
   allPlugins
 } from 'lively.serializer2';
-import { resource } from 'lively.resources';
-
-import { createFiles } from 'lively.resources';
+import { resource, createFiles, createFileSpec } from 'lively.resources';
 import { promise, graph, arr } from 'lively.lang';
 
 import { MorphicEnv } from './env.js';
@@ -94,14 +92,9 @@ async function resourceToJSON (currentResource, base = {}) {
   if (!currentResource.isDirectory()) {
     base[currentResource.name()] = await currentResource.read();
     return base;
-  } else {
-    const subBase = base[currentResource.name()] = {};
-    const files = await currentResource.dirList();
-    for (const f of files) {
-      await resourceToJSON(f, subBase);
-    }
-    return base;
   }
+  base[currentResource.name()] = await createFileSpec(currentResource);
+  return base;
 }
 
 /**
