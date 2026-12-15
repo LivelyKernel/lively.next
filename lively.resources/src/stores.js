@@ -44,8 +44,9 @@ export class VirtualStore extends AbstractStore {
 
   _lookup (ref) {
     const r = Reference.from(ref);
+    const urlNoQuery = r.url.split('?')[0];
     const p = r.pathWithoutQuery();
-    for (const k of [r.url, p, p.replace(/^\/+/, '')]) {
+    for (const k of [r.url, urlNoQuery, p, p.replace(/^\/+/, '')]) {
       if (this._map.has(k)) return { found: true, val: this._map.get(k) };
     }
     return { found: false, val: undefined };

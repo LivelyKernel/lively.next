@@ -76,7 +76,9 @@ module.exports = function createNativeBackendClient (rootDir, { createWorker, lo
         const virtualFiles = ['package-registry.json', '__JS_FILE_HASHES__', 'compressed-sources', 'import-map.json'];
         const virtualStore = new VirtualStore(Object.fromEntries(virtualFiles.map(n => [baseURL + n, readVirtual])));
         const virtualExists = new Set(virtualFiles.slice(0, 3).map(n => baseURL + n));
-        const readFallback = new FallbackStore([virtualStore, defaultFileStore]);
+        const readFallback = new FallbackStore([virtualStore, defaultFileStore], {
+          shouldFallback: (_, store, ref) => store !== virtualStore || !virtualStore._lookup(ref).found
+        });
         const desktopStore = Object.assign(Object.create(defaultFileStore), {
           get: (ref, opts) => readFallback.get(ref, opts),
           exists: (ref, opts) => virtualExists.has(ref.url) ? Promise.resolve(true) : defaultFileStore.exists(ref, opts)

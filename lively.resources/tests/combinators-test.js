@@ -146,6 +146,9 @@ describe('storage combinators', () => {
     const tpl = new TemplateStore({ '%NAME%': 'Lively' }, new VirtualStore({ '/hi.txt': 'Hello %NAME%!' }));
     expect(await tpl.get('t:///hi.txt')).equals('Hello Lively!');
 
+    const virt = new VirtualStore({ 'file:///app/import-map.json': ref => `map:${ref.url}` });
+    expect(await virt.get('file:///app/import-map.json?projectName=demo')).equals('map:file:///app/import-map.json?projectName=demo');
+
     const patched = new PatchingStore(s => s.replace('foo', 'bar'), new VirtualStore({ '/p.js': 'const x = foo;' }));
     expect(await patched.get('p:///p.js')).equals('const x = bar;');
 
