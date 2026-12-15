@@ -3,6 +3,7 @@ import { expect } from 'mocha-es6';
 import {
   WRITE_ON_STREAM,
   JsonWriteStream,
+  NodeWritableSink,
   StringSink,
   BufferSink,
   ObjectCollectorSink,
@@ -89,5 +90,35 @@ describe('polymorphic write streams', () => {
       dir: { 'two.txt': '2' }
     });
     await resource('local://pws-spec-test/').remove();
+  });
+
+  it('batches JsonWriteStream writes through NodeWritableSink with backpressure', async () => {
+    const writes = [];
+    let ended = false;
+    const drainHandlers = [];
+    const fakeWritable = {
+      write (chunk, cb) {
+        writes.push(chunk);
+        const needDrain = writes.length % 2 === 1;
+        setTimeout(() => {
+          cb?.();
+          if (needDrain) while (drainHandlers.length) drainHandlers.shift()();
+        }, 0);
+        return !needDrain;
+      },
+      once (ev, fn) { if (ev === 'drain') drainHandlers.push(fn); },
+      off (ev, fn) {
+        if (ev === 'drain') {
+          const i = drainHandlers.indexOf(fn);
+          if (i >= 0) drainHandlers.splice(i, 1);
+        }
+      },
+      end (cb) { ended = true; cb?.(); }
+    };
+    const payload = { items: Array.from({ length: 120 }, (_, i) => ({ id: i, text: 'item-' + i })) };
+    await streamTo(payload, new JsonWriteStream(new NodeWritableSink(fakeWritable, { bufferSize: 256 }), { bufferSize: 256 }));
+    expect(ended).equals(true);
+    expect(writes.length).lessThan(30);
+    expect(JSON.parse(writes.join(''))).deep.equals(payload);
   });
 });

@@ -61,7 +61,7 @@ export function sha1Hex (input) {
 export class WriteStream {
   constructor (target = null) { this.target = target; this.closed = false; }
 
-  async writeObject (obj) {
+  writeObject (obj) {
     if (obj === null || obj === undefined) return this.writeNull();
     if (typeof obj === 'object' || typeof obj === 'function') {
       if (typeof obj[WRITE_ON_STREAM] === 'function') return obj[WRITE_ON_STREAM](this);
@@ -80,12 +80,42 @@ export class WriteStream {
     return this.writeNull();
   }
 
-  async writeArray (arr) { await this.beginArray(arr.length); for (const item of arr) await this.writeObject(item); await this.endArray(); }
-  async writeMap (obj) { await this.writeMapEntries(Object.entries(obj).filter(([, v]) => v !== undefined)); }
-  async writeMapEntries (entries) {
-    await this.beginMap();
-    for (const [k, v] of entries) { if (v !== undefined) { await this.writeKey(String(k)); await this.writeObject(v); } }
-    await this.endMap();
+  writeArray (arr) {
+    let p = this.beginArray(arr.length);
+    if (p?.then) return p.then(() => this._writeArrayFrom(arr, 0));
+    for (let i = 0; i < arr.length; i++) {
+      p = this.writeObject(arr[i]);
+      if (p?.then) return p.then(() => this._writeArrayFrom(arr, i + 1));
+    }
+    return this.endArray();
+  }
+  async _writeArrayFrom (arr, start) {
+    for (let i = start; i < arr.length; i++) await this.writeObject(arr[i]);
+    return this.endArray();
+  }
+  writeMap (obj) { return this.writeMapEntries(Object.entries(obj)); }
+  writeMapEntries (entries) {
+    const list = Array.isArray(entries) ? entries : Array.from(entries);
+    let p = this.beginMap();
+    if (p?.then) return p.then(() => this._writeEntriesFrom(list, 0));
+    for (let i = 0; i < list.length; i++) {
+      const [k, v] = list[i];
+      if (v === undefined) continue;
+      p = this.writeKey(String(k));
+      if (p?.then) return p.then(() => this.writeObject(v)).then(() => this._writeEntriesFrom(list, i + 1));
+      p = this.writeObject(v);
+      if (p?.then) return p.then(() => this._writeEntriesFrom(list, i + 1));
+    }
+    return this.endMap();
+  }
+  async _writeEntriesFrom (list, start) {
+    for (let i = start; i < list.length; i++) {
+      const [k, v] = list[i];
+      if (v === undefined) continue;
+      await this.writeKey(String(k));
+      await this.writeObject(v);
+    }
+    return this.endMap();
   }
   async writeEntry (relPath, val) { await this.writeKey(String(relPath)); await this.writeObject(val); }
 
@@ -109,18 +139,18 @@ export class FilterStream extends WriteStream {
 
 export class StringSink extends WriteStream {
   constructor () { super(null); this.chunks = []; }
-  async writeString (s) { this.chunks.push(String(s)); }
-  async writeBytes (u8) { this.chunks.push(decodeUTF8(u8)); }
-  async writeNumber (v) { this.chunks.push(String(v)); }
-  async writeBoolean (v) { this.chunks.push(String(v)); }
-  async writeNull () { this.chunks.push('null'); }
+  writeString (s) { this.chunks.push(String(s)); }
+  writeBytes (u8) { this.chunks.push(decodeUTF8(u8)); }
+  writeNumber (v) { this.chunks.push(String(v)); }
+  writeBoolean (v) { this.chunks.push(String(v)); }
+  writeNull () { this.chunks.push('null'); }
   result () { return this.chunks.join(''); }
 }
 
 export class BufferSink extends WriteStream {
   constructor () { super(null); this.chunks = []; this.byteLength = 0; }
-  async writeBytes (u8) { const b = encodeUTF8(u8); this.chunks.push(b); this.byteLength += b.byteLength; }
-  async writeString (s) { return this.writeBytes(encodeUTF8(s)); }
+  writeBytes (u8) { const b = encodeUTF8(u8); this.chunks.push(b); this.byteLength += b.byteLength; }
+  writeString (s) { return this.writeBytes(encodeUTF8(s)); }
   result () {
     const out = new Uint8Array(this.byteLength);
     let off = 0;
@@ -137,16 +167,16 @@ export class ObjectCollectorSink extends WriteStream {
     if (top.type === 'array') top.value.push(val);
     else { top.value[top.key] = val; top.key = null; }
   }
-  async writeNull () { this._emit(null); }
-  async writeBoolean (v) { this._emit(Boolean(v)); }
-  async writeNumber (v) { this._emit(Number(v)); }
-  async writeString (s) { this._emit(String(s)); }
-  async writeBytes (u8) { this._emit(encodeUTF8(u8)); }
-  async beginArray () { const value = []; this._emit(value); this._stack.push({ type: 'array', value }); }
-  async endArray () { this._stack.pop(); }
-  async beginMap () { const value = {}; this._emit(value); this._stack.push({ type: 'map', value, key: null }); }
-  async writeKey (k) { this._stack[this._stack.length - 1].key = String(k); }
-  async endMap () { this._stack.pop(); }
+  writeNull () { this._emit(null); }
+  writeBoolean (v) { this._emit(Boolean(v)); }
+  writeNumber (v) { this._emit(Number(v)); }
+  writeString (s) { this._emit(String(s)); }
+  writeBytes (u8) { this._emit(encodeUTF8(u8)); }
+  beginArray () { const value = []; this._emit(value); this._stack.push({ type: 'array', value }); }
+  endArray () { this._stack.pop(); }
+  beginMap () { const value = {}; this._emit(value); this._stack.push({ type: 'map', value, key: null }); }
+  writeKey (k) { this._stack[this._stack.length - 1].key = String(k); }
+  endMap () { this._stack.pop(); }
   async writeEntry (relPath, val) {
     const isDir = String(relPath).endsWith('/');
     const parts = String(relPath).replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
@@ -163,19 +193,48 @@ export class ObjectCollectorSink extends WriteStream {
 }
 
 export class NodeWritableSink extends WriteStream {
-  constructor (writable, { endOnClose = true } = {}) { super(null); this.writable = writable; this.endOnClose = endOnClose; }
-  _write (chunk) {
+  constructor (writable, { endOnClose = true, bufferSize = 65536 } = {}) {
+    super(null);
+    this.writable = writable;
+    this.endOnClose = endOnClose;
+    this.bufferSize = bufferSize;
+    this._chunks = [];
+    this._buffered = 0;
+  }
+  _writeChunk (chunk) {
     return new Promise((resolve, reject) => {
-      const ok = this.writable.write(chunk, err => (err ? reject(err) : resolve()));
-      if (ok === false) this.writable.once('drain', resolve);
+      let settled = false;
+      const onDrain = () => { if (!settled) { settled = true; resolve(); } };
+      const ok = this.writable.write(chunk, err => {
+        if (settled) return;
+        if (err) { settled = true; this.writable.off?.('drain', onDrain); reject(err); }
+        else if (ok) { settled = true; resolve(); }
+      });
+      if (!ok) this.writable.once('drain', onDrain);
     });
   }
-  writeBytes (u8) { return this._write(encodeUTF8(u8)); }
-  writeString (s) { return this._write(String(s)); }
+  flush () {
+    if (!this._chunks.length) return;
+    const payload = this._chunks.length === 1 ? this._chunks[0] : this._chunks.join('');
+    this._chunks.length = 0;
+    this._buffered = 0;
+    return this._writeChunk(payload);
+  }
+  async writeBytes (u8) {
+    if (this._chunks.length) await this.flush();
+    return this._writeChunk(encodeUTF8(u8));
+  }
+  writeString (s) {
+    const str = String(s);
+    this._chunks.push(str);
+    this._buffered += str.length;
+    if (this._buffered >= this.bufferSize) return this.flush();
+  }
   async close () {
     if (this.closed) return;
     this.closed = true;
-    if (this.endOnClose) await new Promise(resolve => this.writable.end(resolve));
+    await this.flush();
+    if (this.endOnClose) await new Promise((resolve, reject) => this.writable.end(err => (err ? reject(err) : resolve())));
   }
 }
 
@@ -251,51 +310,81 @@ export class StoreWriteSink extends WriteStream {
 }
 
 export class JsonWriteStream extends FilterStream {
-  constructor (target, { pretty = false, indent = 2, transformString = null, transformKey = null } = {}) {
+  constructor (target, { pretty = false, indent = 2, transformString = null, transformKey = null, bufferSize = 65536 } = {}) {
     super(target);
     this.pretty = pretty;
     this.indent = typeof indent === 'number' ? ' '.repeat(indent) : String(indent);
     this.transformString = transformString;
     this.transformKey = transformKey;
+    this.bufferSize = bufferSize;
     this._stack = [];
+    this._buf = [];
+    this._bufLen = 0;
   }
 
-  async _beforeVal () {
+  _emit (str) {
+    this._buf.push(str);
+    this._bufLen += str.length;
+    if (this._bufLen >= this.bufferSize) return this._flushBuf();
+  }
+
+  _flushBuf () {
+    if (!this._buf.length) return;
+    const chunk = this._buf.length === 1 ? this._buf[0] : this._buf.join('');
+    this._buf.length = 0;
+    this._bufLen = 0;
+    return this.target.writeString(chunk);
+  }
+
+  async flush () {
+    await this._flushBuf();
+    await super.flush();
+  }
+
+  _beforeVal () {
     const top = this._stack[this._stack.length - 1];
     if (top?.type === 'array') {
-      if (top.count > 0) await this.target.writeString(',');
-      if (this.pretty) await this.target.writeString('\n' + this.indent.repeat(this._stack.length));
+      if (top.count > 0) { this._buf.push(','); this._bufLen++; }
+      if (this.pretty) {
+        const nl = '\n' + this.indent.repeat(this._stack.length);
+        this._buf.push(nl);
+        this._bufLen += nl.length;
+      }
       top.count++;
     }
   }
 
-  async writeNull () { await this._beforeVal(); await this.target.writeString('null'); }
-  async writeBoolean (v) { await this._beforeVal(); await this.target.writeString(v ? 'true' : 'false'); }
-  async writeNumber (v) { await this._beforeVal(); await this.target.writeString(Number.isFinite(v) ? String(v) : 'null'); }
-  async writeString (s) {
-    await this._beforeVal();
+  writeNull () { this._beforeVal(); return this._emit('null'); }
+  writeBoolean (v) { this._beforeVal(); return this._emit(v ? 'true' : 'false'); }
+  writeNumber (v) { this._beforeVal(); return this._emit(Number.isFinite(v) ? String(v) : 'null'); }
+  writeString (s) {
+    this._beforeVal();
     const out = this.transformString ? this.transformString(String(s)) : String(s);
-    await this.target.writeString(JSON.stringify(out));
+    return this._emit(JSON.stringify(out));
   }
-  async beginArray () { await this._beforeVal(); await this.target.writeString('['); this._stack.push({ type: 'array', count: 0 }); }
-  async endArray () {
+  writeBytes (u8) {
+    const p = this._flushBuf();
+    return p?.then ? p.then(() => this.target.writeBytes(u8)) : this.target.writeBytes(u8);
+  }
+  beginArray () { this._beforeVal(); this._stack.push({ type: 'array', count: 0 }); return this._emit('['); }
+  endArray () {
     const top = this._stack.pop();
-    if (this.pretty && top.count > 0) await this.target.writeString('\n' + this.indent.repeat(this._stack.length));
-    await this.target.writeString(']');
+    const prefix = this.pretty && top.count > 0 ? '\n' + this.indent.repeat(this._stack.length) : '';
+    return this._emit(prefix + ']');
   }
-  async beginMap () { await this._beforeVal(); await this.target.writeString('{'); this._stack.push({ type: 'map', count: 0 }); }
-  async writeKey (k) {
+  beginMap () { this._beforeVal(); this._stack.push({ type: 'map', count: 0 }); return this._emit('{'); }
+  writeKey (k) {
     const top = this._stack[this._stack.length - 1];
-    if (top.count > 0) await this.target.writeString(',');
-    if (this.pretty) await this.target.writeString('\n' + this.indent.repeat(this._stack.length));
+    let out = top.count > 0 ? ',' : '';
+    if (this.pretty) out += '\n' + this.indent.repeat(this._stack.length);
     top.count++;
     const key = this.transformKey ? this.transformKey(String(k)) : String(k);
-    await this.target.writeString(JSON.stringify(key) + (this.pretty ? ': ' : ':'));
+    return this._emit(out + JSON.stringify(key) + (this.pretty ? ': ' : ':'));
   }
-  async endMap () {
+  endMap () {
     const top = this._stack.pop();
-    if (this.pretty && top.count > 0) await this.target.writeString('\n' + this.indent.repeat(this._stack.length));
-    await this.target.writeString('}');
+    const prefix = this.pretty && top.count > 0 ? '\n' + this.indent.repeat(this._stack.length) : '';
+    return this._emit(prefix + '}');
   }
 }
 
@@ -308,9 +397,9 @@ export class ProgressFilter extends FilterStream {
     this.entries = 0;
   }
   _bump (b = 0, e = 0) { this.bytes += b; this.entries += e; this.onProgress?.({ bytes: this.bytes, entries: this.entries, total: this.total }); }
-  async writeBytes (u8) { const b = encodeUTF8(u8); this._bump(b.byteLength); return this.target.writeBytes(b); }
-  async writeString (s) { this._bump(String(s).length); return this.target.writeString(s); }
-  async writeEntry (rel, v) { this._bump(0, 1); return this.target.writeEntry(rel, v); }
+  writeBytes (u8) { const b = encodeUTF8(u8); this._bump(b.byteLength); return this.target.writeBytes(b); }
+  writeString (s) { this._bump(String(s).length); return this.target.writeString(s); }
+  writeEntry (rel, v) { this._bump(0, 1); return this.target.writeEntry(rel, v); }
 }
 
 export async function streamTo (source, targetStream) {

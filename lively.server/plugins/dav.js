@@ -224,12 +224,12 @@ export default class LivelyDAVPlugin {
     }
     if (!pathname || pathname.includes('\0')) return false;
 
-    const rootURL = pathToFileURL(path.resolve(this.options.rootDirectory) + path.sep).href;
-    const guard = new ChrootGuardStore(rootURL, null);
-    let target;
+    const root = path.resolve(this.options.rootDirectory);
+    const rootURL = pathToFileURL(root + path.sep).href;
+    const target = path.resolve(root, pathname.replace(/^[/\\]+/, ''));
+    if (target === root) return false;
     try {
-      const guardedRef = guard._guard(rootURL + pathname.replace(/^[/\\]+/, ''));
-      target = fileURLToPath(guardedRef.url);
+      new ChrootGuardStore(rootURL, null)._guard(pathToFileURL(target).href);
     } catch (err) {
       if (err.statusCode === 403) {
         res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });

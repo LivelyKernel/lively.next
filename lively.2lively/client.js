@@ -439,9 +439,9 @@ export default class L2LClient extends L2LConnection {
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   // user network related
   async listPeers (force = false) {
+    if (!this.isRegistered()) return [];
     this.__peerStore ||= new CachingStore(new MemoryStore(), {
       get: async () => {
-        if (!this.isRegistered()) return [];
         const { data } = await this.sendToAndWait(this.trackerId, 'getClients', {});
         return data.map(([id, record]) => {
           let { userRealm, userToken, l2lUserToken, location, type, world } = record.info || {};
