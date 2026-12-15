@@ -119,6 +119,13 @@ describe('storage combinators', () => {
     try { await guarded.get('fs:///root/../../etc/passwd'); } catch (e) { escErr = e; }
     expect(escErr.statusCode).equals(403);
 
+    const winGuarded = new ChrootGuardStore('file:///C:/Users/RUNNER%7E1/AppData/Local/Temp/app/', memH);
+    expect(winGuarded._guard('file:///C:/Users/RUNNER%7E1/AppData/Local/Temp/app/local_projects/p//assets/').url)
+      .equals('file:///C:/Users/RUNNER%7E1/AppData/Local/Temp/app/local_projects/p/assets/');
+    let winEscErr;
+    try { winGuarded._guard('file:///C:/Users/RUNNER%7E1/AppData/Local/Temp/app/../../Windows/win.ini'); } catch (e) { winEscErr = e; }
+    expect(winEscErr.statusCode).equals(403);
+
     const aliased = new AliasStore({ 'v:///pop.cp.js': 'cas:///ab/cdef1234.json' }, memH);
     expect(await aliased.get('v:///pop.cp.js')).equals('blob');
 

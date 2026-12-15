@@ -213,19 +213,27 @@ export class Reference {
     let resolved = withRelativePartsResolved(p);
     if (resolved === p) return this;
     if (resolved.startsWith('/')) resolved = resolved.slice(1);
-    if (resolved[1] === ':' && windowsPathPrefixRe.test(resolved)) resolved = resolved.slice(3);
-    return this.withURL(this.root().url + resolved);
+    const rootUrl = this.root().url;
+    if (windowsURLPrefixRe.test(rootUrl) && resolved[1] === ':' && windowsPathPrefixRe.test(resolved)) {
+      resolved = resolved.slice(3);
+    }
+    return this.withURL(rootUrl + resolved);
   }
 
   relativePathFrom (fromRef) { return relativePathBetween(Reference.from(fromRef).url, this.url); }
   withPath (p) { return (this.isRoot() ? this : this.root()).join(p); }
   join (p) { return this.withURL(stripTrailingSlashes(this.url) + '/' + String(p).replace(slashStartRe, '')); }
-  isRoot () { return this.path() === '/'; }
+  isRoot () { return this.path() === '/' || /^file:\/\/\/[a-z]:\/$/i.test(this.url); }
   isFile () { return !this.isRoot() && !slashEndRe.test(this.url); }
   isDirectory () { return !this.isFile(); }
   asDirectory () { return this.url.endsWith('/') ? this : this.withURL(ensureFolder(this.url)); }
   asFile () { return this.url.endsWith('/') ? this.withURL(stripTrailingSlashes(this.url)) : this; }
-  root () { return this.isRoot() ? this : this.withURL(this.url.slice(0, -this.path().length) + '/'); }
+  root () {
+    if (this.isRoot()) return this;
+    const winMatch = this.url.match(windowsURLPrefixRe);
+    if (winMatch) return this.withURL(winMatch[0]);
+    return this.withURL(this.url.slice(0, -this.path().length) + '/');
+  }
 }
 
 export default Reference;
