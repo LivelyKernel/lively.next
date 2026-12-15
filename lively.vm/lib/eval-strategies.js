@@ -143,61 +143,21 @@ class HttpEvalStrategy extends RemoteEvalStrategy {
   async basicRemoteEval (source, options) {
     options = this.normalizeOptions(options);
     if (globalThis.livelyNative?.isLocal(options.serverEvalURL, 'eval')) return livelyNative.evaluate(source);
-    let method = 'basicRemoteEval_' + (System.get('@system-env').node ? 'node' : 'web');
-    return await this[method]({ method: 'POST', body: source }, options.serverEvalURL);
-  }
+    const { resource } = await System.import('lively.resources');
+    const url = options.serverEvalURL;
+    let res = resource(url, { headers: { 'content-type': 'text/plain' } });
 
-  async basicRemoteEval_web (payload, url) {
-    let [domain] = url.match(/[^:]+:\/\/[^\/]+/) || [url];
-    let loc; let crossDomain;
-
-    // fixme: this should be replaced by accessing the location
-    //        in a canonical way
-    if (System.get('@system-env').worker) { loc = window.location; } else {
-      loc = document.location;
+    const env = System.get('@system-env');
+    if (!env.node && !globalThis.livelyNative) {
+      const loc = env.worker ? window.location : document.location;
+      const [domain] = url.match(/[^:]+:\/\/[^\/]+/) || [url];
+      if (loc.origin !== domain) {
+        res = res.makeProxied(loc.origin);
+      }
     }
 
-    crossDomain = loc.origin !== domain;
-
-    if (crossDomain && !globalThis.livelyNative) { // use lively.server proxy plugin
-      payload.headers = {
-        ...payload.headers,
-        pragma: 'no-cache',
-        'cache-control': 'no-cache',
-        'x-lively-proxy-request': url
-      };
-      url = loc.origin;
-    }
-
-    let res;
-    try {
-      res = await window.fetch(url, payload);
-    } catch (e) {
-      throw new Error(`Cannot reach server at ${url}: ${e.message}`);
-    }
-
-    if (!res.ok) {
-      throw new Error(`Server at ${url}: ${res.statusText}`);
-    }
-
-    return res.text();
-  }
-
-  async basicRemoteEval_node (payload, url) {
-    let urlParse = System._nodeRequire('url').parse;
-    let http = System._nodeRequire(url.startsWith('https:') ? 'https' : 'http');
-    let opts = Object.assign({ method: payload.method || 'GET' }, urlParse(url));
-    return new Promise((resolve, reject) => {
-      let request = http.request(opts, res => {
-        res.setEncoding('utf8');
-        let data = '';
-        res.on('data', (chunk) => data += chunk);
-        res.on('end', () => resolve(data));
-        res.on('error', err => reject(err));
-      });
-      request.on('error', err => reject(err));
-      request.end(payload.body);
-    });
+    const answer = await res.post(source);
+    return typeof answer === 'string' ? answer : JSON.stringify(answer);
   }
 }
 

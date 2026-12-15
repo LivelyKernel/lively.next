@@ -24,7 +24,13 @@ import { Icon, Icons } from './icons.js';
 import { ShadowObject } from '../rendering/morphic-default.js';
 import { editingCommand } from 'lively.ide/text/rich-text-commands.js';
 import { fontWeightNameToNumeric } from '../rendering/font-metric.js';
+import { DefaultValueStore, JsonStore, OptionalLocalStorageStore } from 'lively.resources';
 import { availableFonts } from '../rendering/fonts.js';
+
+const doitLogStore = new DefaultValueStore(
+  () => [],
+  new JsonStore(new OptionalLocalStorageStore(), { safe: true, defaultValue: [] })
+);
 
 /**
  * A Morph to display and edit text.
@@ -4128,14 +4134,12 @@ export class Text extends Morph {
     const { time = Date.now() } = opts;
     const maxLogLength = 50;
     const maxCodeLength = 120000;
-    let log;
     if (source.length > maxCodeLength) return;
-    try { log = JSON.parse(localStorage['lively.next-js-ide-doitlog']); } catch (err) {}
-    if (!log) log = [];
+    let log = doitLogStore.getSync('lively.next-js-ide-doitlog') || [];
     if (log.some(ea => typeof ea === 'string' ? ea === source : ea.source === source)) return;
     log.push({ source, time });
     if (log.length > maxLogLength) log = log.slice(-maxLogLength);
-    try { localStorage['lively.next-js-ide-doitlog'] = JSON.stringify(log); } catch (err) {}
+    try { doitLogStore.putSync('lively.next-js-ide-doitlog', log); } catch (err) {}
   }
 
   doEval (

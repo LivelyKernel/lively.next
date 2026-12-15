@@ -11,6 +11,7 @@
     "lively.ide": "workspace:*",
     "lively.halos": "workspace:*",
     "lively.lang": "workspace:*",
+    "lively.resources": "workspace:*",
     "lively.components": "workspace:*",
     "lively.2lively": "workspace:*"
   },

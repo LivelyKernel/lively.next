@@ -16,8 +16,8 @@
   bootstrap.setBackgroundWindow(window);
 
   const fs = require('fs');
-  const os = require('os');
   const { createUpdateService } = desktopRequire('./updates.cjs');
+  const { desktopDataDir } = desktopRequire('./package-payload.cjs');
 
   function uniquePaths (paths) {
     return Array.from(new Set(paths.filter(Boolean).map(p => path.resolve(p))));
@@ -68,16 +68,6 @@
       );
     }
     return null;
-  }
-
-  function desktopDataDir () {
-    if (process.platform === 'darwin') {
-      return path.join(os.homedir(), 'Library', 'Application Support', 'lively.next');
-    }
-    if (process.platform === 'win32') {
-      return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'lively.next');
-    }
-    return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'lively.next');
   }
 
   const fallbackLogFile = path.join(desktopDataDir(), 'boot.log');

@@ -1,6 +1,9 @@
 /* global readFileFn,writeFileFn */
 import { fun, arr, string, obj } from 'lively.lang';
+import { OptionalLocalStorageStore } from 'lively.resources';
 import { defaultDirectory, runCommand } from './shell-interface.js';
+
+const gitUserStore = new OptionalLocalStorageStore();
 
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 // generic shell interface
@@ -375,20 +378,20 @@ export async function commit (opts) {
     }
 
     async function askForGitUserName () {
-      let name = await world.prompt(
+      const name = await world.prompt(
         'Git does not yet know your name. Please enter it here:',
-        { input: localStorage.getItem('GitUserName') || '' });
+        { input: gitUserStore.getSync('GitUserName') || '' });
       if (!name || !name.length) throw new Error('Missing username');
-      localStorage.setItem('GitUserName', name);
+      gitUserStore.putSync('GitUserName', name);
       return name;
     }
 
     async function askForGitEmail (next) {
-      let email = await world.prompt(
+      const email = await world.prompt(
         'Please also enter your email:',
-        { input: localStorage.getItem('GitUserEmail') || '' });
+        { input: gitUserStore.getSync('GitUserEmail') || '' });
       if (!email || !email.length) throw new Error('Missing email');
-      localStorage.setItem('GitUserEmail', email);
+      gitUserStore.putSync('GitUserEmail', email);
       return email;
     }
 
