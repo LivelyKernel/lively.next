@@ -2,7 +2,13 @@ import { module } from 'lively.modules/index.js';
 import { LoadingIndicator } from 'lively.components';
 import { detectModuleFormat } from 'lively.modules/src/module.js';
 import { runCommand } from 'lively.ide/shell/shell-interface.js';
-import { resource } from 'lively.resources';
+import {
+  resource,
+  VirtualStore,
+  FallbackStore,
+  RetryStore,
+  OverlayStore
+} from 'lively.resources';
 import commonjs from '@rollup/plugin-commonjs';
 import nodePolyfills from 'rollup-plugin-polyfill-node';
 import { availableFonts } from 'lively.morphic/rendering/fonts.js';
@@ -13,8 +19,8 @@ function resolveModuleId (moduleName, importer) {
 
 function ensureFileFormat (url) { return url; }
 
-async function normalizeFileName (fileName) {
-  return await System.normalize(fileName);
+function normalizeFileName (fileName) {
+  return System.decanonicalize(fileName);
 }
 
 function decanonicalizeFileName (fileName) {
@@ -64,30 +70,28 @@ function spawn ({ command, cwd }) {
   return runCommand(command, { cwd });
 }
 
-async function fetchFile (url) {
-  while (true) {
-    let attempts = 0;
-    const maxAttempts = 3;
-    try {
-      try {
-        return await resource(url).read();
-      } catch (err) {
-        return await resource(url).makeProxied().read();
-      }
-    } catch (err) {
-      attempts++;
-      if (attempts < maxAttempts) continue;
-      throw err;
-    }
-  }
+const browserFetchStore = new RetryStore(
+  { maxAttempts: 3, delayMs: 0 },
+  new FallbackStore([
+    { get: ref => resource(ref.url).read() },
+    { get: ref => resource(ref.url).makeProxied().read() }
+  ])
+);
+
+const browserModuleStore = new OverlayStore(
+  new VirtualStore({ '@empty.js': '' }),
+  browserFetchStore
+);
+
+function fetchFile (url) {
+  return browserFetchStore.get(url);
 }
 
-async function load (url) {
-  if (url === '@empty.js') return '';
-  return await fetchFile(url);
+function load (url) {
+  return browserModuleStore.get(url);
 }
 
-function supportingPlugins (self) {
+function supportingPlugins (context, self) {
   return [
     self,
     commonjs({
@@ -96,7 +100,7 @@ function supportingPlugins (self) {
       transformMixedEsModules: true,
       dynamicRequireRoot: System.baseURL
     }),
-    nodePolyfills()
+    nodePolyfills({ include: /[/\\]node_modules[/\\].*\.[cm]?js$/ })
   ];
 }
 

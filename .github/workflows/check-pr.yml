@@ -31,8 +31,22 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Check freezer package resolution
         run: node lively.freezer/tests/package-resolution-test.cjs
+      - name: Check browser dependency polyfills
+        run: node lively.freezer/tests/node-polyfills-test.cjs
+      - name: Check CommonJS browser polyfills
+        run: node lively.freezer/tests/commonjs-polyfills-test.mjs
+      - name: Check browser linter bundle
+        run: node lively.freezer/tests/browser-linter-test.mjs
       - name: Check dynamic import paths
         run: node lively.freezer/tests/dynamic-system-import-test.mjs
+      - name: Check browser builtin polyfills
+        run: node lively.freezer/tests/node-builtins-test.mjs
+      - name: Check browser relative imports
+        run: node lively.freezer/tests/browser-relative-import-test.mjs
+      - name: Check CommonJS package conditions
+        run: node lively.freezer/tests/commonjs-conditions-test.mjs
+      - name: Check native project asset collection
+        run: node lively.freezer/tests/project-assets-test.mjs
       - name: Check project bundles
         run: node lively.freezer/tests/project-bundle-test.mjs
       - name: Check native resolver
@@ -137,10 +151,17 @@ jobs:
           node --experimental-import-meta-resolve lively.modules/tests/native-system-live-test.mjs
           node --experimental-import-meta-resolve lively.modules/tests/parser-bootstrap-test.mjs
           node --experimental-import-meta-resolve lively.freezer/tests/package-resolution-test.cjs
+          node --experimental-import-meta-resolve lively.freezer/tests/node-polyfills-test.cjs
+          node --experimental-import-meta-resolve lively.freezer/tests/commonjs-polyfills-test.mjs
+          node --experimental-import-meta-resolve lively.freezer/tests/browser-linter-test.mjs
           node --experimental-import-meta-resolve lively.freezer/tests/dynamic-system-import-test.mjs
           node --experimental-import-meta-resolve lively.freezer/tests/swc-state-test.mjs
           node --experimental-import-meta-resolve lively.freezer/tests/minify-test.cjs
           node --experimental-import-meta-resolve lively.freezer/tests/project-bundle-test.mjs
+          node --experimental-import-meta-resolve lively.freezer/tests/node-builtins-test.mjs
+          node --experimental-import-meta-resolve lively.freezer/tests/browser-relative-import-test.mjs
+          node --experimental-import-meta-resolve lively.freezer/tests/commonjs-conditions-test.mjs
+          node --experimental-import-meta-resolve lively.freezer/tests/project-assets-test.mjs
           node --experimental-import-meta-resolve lively.server/tests/browser-import-map-cache-test.mjs
           node --experimental-import-meta-resolve lively.server/tests/source-hashes-test.mjs
           node lively.app/scripts/test-startup-parallelism.mjs
@@ -151,8 +172,26 @@ jobs:
           node --experimental-import-meta-resolve lively.app/scripts/test-package-payload.mjs
           node --experimental-import-meta-resolve lively.app/scripts/test-downloads.mjs
           node lively.app/scripts/test-desktop-resources.mjs
+      - name: Check owned test-server cleanup
+        run: node scripts/tests/test-server-lifecycle-test.cjs
+      - name: Check headless profile isolation
+        run: node scripts/tests/headless-profile-test.cjs
+      - name: Check project workflow customizations
+        run: node lively.project/tests/workflow-customizations-test.cjs
+      - name: Check project save setup
+        run: node lively.project/tests/project-save-prompt-test.cjs
+      - name: Check lively version binding with broken workflows
+        run: node lively.project/tests/lively-version-binding-test.cjs
+      - name: Check package test backend selection
+        run: node scripts/tests/test-package-backend-test.cjs
+      - name: Check failed-test diagnostics
+        run: node scripts/tests/test-diagnostics-test.cjs
+      - name: Check affected-package test selection
+        run: node scripts/tests/affected-tests-test.cjs
       - name: Run CI Test Script for Changed Folders
         run:  ./scripts/test.sh $(./scripts/tests_for_branch.sh)
+      - name: Check project startup preflight and asset regressions
+        run: ./scripts/test.sh lively.project
       - name: Start the lively server
         run: |
           chmod a+x ./start-server.sh

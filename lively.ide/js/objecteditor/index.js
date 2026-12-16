@@ -22,7 +22,14 @@ import DefaultTheme from '../../themes/default.js';
 import { stringifyFunctionWithoutToplevelRecorder } from 'lively.source-transform';
 import { interactivelyFreezePart } from 'lively.freezer';
 import { evalOnServer } from 'lively.freezer/src/util/helpers.js';
+import { DefaultValueStore, JsonStore, OptionalLocalStorageStore } from 'lively.resources';
+import { searchNPMPackages } from '../../json/completers.js';
 import { generateReferenceExpression } from '../inspector/helpers.js';
+
+const oeBackupStore = new DefaultValueStore(
+  () => ({ saves: [] }),
+  new JsonStore(new OptionalLocalStorageStore(), { safe: true })
+);
 import { getClassName } from 'lively.serializer2';
 import { resource } from 'lively.resources';
 import lint from '../linter.js';
@@ -1167,11 +1174,11 @@ export class ObjectEditorModel extends ViewModel {
    * @param { String } source - The soruce code (usually the class definition) to be backed up to local storage.
    */
   backupSourceInLocalStorage (source) {
-    const store = JSON.parse(localStorage.getItem('oe helper') || '{"saves": []}');
+    const store = oeBackupStore.getSync('oe helper') || { saves: [] };
     if (store.saves.some(ea => typeof ea === 'string' ? ea === source : ea.source === source)) return;
     if (store.saves.length > 100) store.saves = store.saves.slice(40, 100);
     store.saves.push({ source, time: Date.now() });
-    localStorage.setItem('oe helper', JSON.stringify(store));
+    oeBackupStore.putSync('oe helper', store);
   }
 
   /*
@@ -1597,28 +1604,13 @@ export class ImportControllerModel extends ViewModel {
   }
 
   async doNewNPMSearch (query) {
-    // https://github.com/npm/registry/blob/master/docs/REGISTRY-API.md#get-v1search
-    // text	String	Query	❌	full-text search to apply
-    // size	integer	Query	❌	how many results should be returned (default 20, max 250)
-    // from	integer	Query	❌	offset to return results from
-    // quality	float	Query	❌	how much of an effect should quality have on search results
-    // popularity	float	Query	❌	how much of an effect should popularity have on search results
-    // maintenance	float	Query	❌	how much of an effect should maintenance have on search results
-
-    // let fields = ['name','description','keywords','author','modified','homepage','version','license','rating', "readme"]
     const i = LoadingIndicator.open('fetching information...');
     i.center = this.view.owner.globalBounds().center();
-    const url = `https://registry.npmjs.com/-/v1/search?text=${query}&size=50`;
-    const found = await resource(url).makeProxied().readJson();
-    i.remove();
-    return found.objects.map(p => {
-      const { package: { name, version } } = p;
-      return {
-        isListItem: true,
-        string: `${name}@${version}`,
-        value: p
-      };
-    });
+    try {
+      return await searchNPMPackages(query);
+    } finally {
+      i.remove();
+    }
   }
 
   async updateImports () {

@@ -1,33 +1,49 @@
 /* global System,process,require,fetch */
 import Database from './database.js';
-import { resource } from 'lively.resources';
+import { resource, sha1Hex, ShardStore, RetryStore, ConcurrencyLimitStore } from 'lively.resources';
 import { obj, promise, arr, string, Path } from 'lively.lang';
 import { parse, categorizer } from 'lively.ast';
 
-// -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-// sha1
-// Author: creationix
-// Repo: https://github.com/creationix/git-sha1
-// License: MIT https://github.com/creationix/git-sha1/blob/b3474591e6834232df63b5cf9bb969185a54a04c/LICENSE
-function isNodeRuntime () {
-  try {
-    const env = typeof System !== 'undefined' && System.get('@system-env');
-    if (env) return !!env.node && !env.browser && !env.nw;
-  } catch (_) {}
-  return typeof window === 'undefined' &&
-    typeof process === 'object' &&
-    typeof process.versions === 'object' &&
-    !!process.versions.node &&
-    process.__atom_type !== 'renderer';
-}
-
-const sha1 = (function sha1_setup () { function r (r) { if (void 0 === r) return o(!1); let e = o(!0); return e.update(r), e.digest(); } function e () { let r = f.createHash('sha1'); return { update: function (e) { return r.update(e); }, digest: function () { return r.digest('hex'); } }; } function t (r) { function e (r) { if (typeof r === 'string') return t(r); let e = r.length; h += 8 * e; for (let n = 0; n < e; n++)o(r[n]); } function t (r) { let e = r.length; h += 8 * e; for (let t = 0; t < e; t++)o(r.charCodeAt(t)); } function o (r) { a[y] |= (255 & r) << g, g ? g -= 8 : (y++, g = 24), y === 16 && u(); } function f () { o(128), (y > 14 || y === 14 && g < 24) && u(), y = 14, g = 24, o(0), o(0), o(h > 0xffffffffff ? h / 1099511627776 : 0), o(h > 4294967295 ? h / 4294967296 : 0); for (let r = 24; r >= 0; r -= 8)o(h >> r); return i(s) + i(c) + i(v) + i(p) + i(d); } function u () { for (var r = 16; r < 80; r++) { let e = a[r - 3] ^ a[r - 8] ^ a[r - 14] ^ a[r - 16]; a[r] = e << 1 | e >>> 31; } let t; let n; let o = s; let f = c; let u = v; let i = p; let g = d; for (r = 0; r < 80; r++) { r < 20 ? (t = i ^ f & (u ^ i), n = 1518500249) : r < 40 ? (t = f ^ u ^ i, n = 1859775393) : r < 60 ? (t = f & u | i & (f | u), n = 2400959708) : (t = f ^ u ^ i, n = 3395469782); let h = (o << 5 | o >>> 27) + t + g + n + (0 | a[r]); g = i, i = u, u = f << 30 | f >>> 2, f = o, o = h; } for (s = s + o | 0, c = c + f | 0, v = v + u | 0, p = p + i | 0, d = d + g | 0, y = 0, r = 0; r < 16; r++)a[r] = 0; } function i (r) { for (var e = '', t = 28; t >= 0; t -= 4)e += (r >> t & 15).toString(16); return e; } let a; var s = 1732584193; var c = 4023233417; var v = 2562383102; var p = 271733878; var d = 3285377520; var y = 0; var g = 24; var h = 0; return a = r ? n : new Uint32Array(80), { update: e, digest: f }; } let n, o, f; return isNodeRuntime() ? (f = typeof System !== 'undefined' ? System._nodeRequire('crypto') : require('crypto'), o = e) : (n = new Uint32Array(80), o = t), r; })();
-
+const sha1 = sha1Hex;
 const hashRe = /^[0-9a-f]+$/i;
-function isHash (string) {
-  return typeof string === 'string' && string.length === 40 && string.match(hashRe);
+const isHash = s => typeof s === 'string' && s.length === 40 && s.match(hashRe);
+const resolveResource = url => { try { return resource(url); } catch (_) { return resource(System.baseURL).join(url); } };
+async function requireDB (dbName) {
+  const db = await ObjectDB.find(dbName);
+  if (!db) throw new Error(`db ${dbName} does not exist`);
+  return db;
 }
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
+
+// Shared allow-listed RPC action schema for native desktop, HTTP plugin, and HTTP client.
+export const objectDBActionSchema = {
+  GET: {
+    describe: 'method',
+    explainInterface: 'method',
+    fetchCommits: 'db ref type typesAndNames knownCommitIds includeDeleted filterFn',
+    fetchVersionGraph: 'db type name',
+    exists: 'db type name ref',
+    fetchLog: 'db type name ref commit limit includeCommits knownCommitIds',
+    fetchSnapshot: 'db type name ref commit',
+    exportToSpecs: 'db nameAndTypes includeDeleted',
+    fetchConflicts: 'db only includeDocs',
+    fetchDiff: 'db otherDB'
+  },
+  POST: {
+    ensureDB: 'db snapshotLocation',
+    destroyDB: 'db',
+    commit: 'db type name ref expectedParentCommit commitSpec snapshot preview',
+    revert: 'db type name ref toCommitId',
+    exportToDir: 'db url nameAndTypes includeDeleted copyResources',
+    importFromDir: 'db url overwrite copyResources',
+    importFromSpecs: 'db specs overwrite copyResources',
+    importFromResource: 'db type name url commitSpec purgeHistory',
+    delete: 'db type name dryRun',
+    deleteCommit: 'db commit dryRun',
+    resolveConflict: 'db id kind delete resolved',
+    synchronize: 'db otherDB otherDBSnapshotLocation onlyTypesAndNames method'
+  }
+};
 
 // let db = await ObjectDB.find("test-object-db");
 // db = objectDBs.get("lively.morphic/objectdb/morphicdb")
@@ -57,12 +73,7 @@ export default class ObjectDB {
     let existing = objectDBs.get(name);
     if (existing) return existing;
     if (!options || !options.snapshotLocation) { throw new Error('need snapshotLocation'); }
-    if (typeof options.snapshotLocation === 'string') {
-      try { options.snapshotLocation = resource(options.snapshotLocation); } catch (err) {
-        options.snapshotLocation = resource(System.baseURL)
-          .join(options.snapshotLocation);
-      }
-    }
+    if (typeof options.snapshotLocation === 'string') options.snapshotLocation = resolveResource(options.snapshotLocation);
     let db = new this(name, options);
     objectDBs.set(name, db);
 
@@ -98,10 +109,10 @@ export default class ObjectDB {
   // storage
 
   snapshotResourceFor (commit) {
-    // content is sha1 hash
-    let first = commit.content.slice(0, 2);
-    let rest = commit.content.slice(2);
-    return this.snapshotLocation.join(`${first}/${rest}.json`);
+    // content is sha1 hash, sharded via ShardStore path mapping (<first2>/<rest>.json)
+    const sharder = new ShardStore(null, { prefixLength: 2, ext: '.json' });
+    const shardedRef = sharder._map(this.snapshotLocation.join(commit.content).ref);
+    return resource(shardedRef.url);
   }
 
   async snapshotObject (type, name, object, snapshotOptions, commitSpec, preview, ref, expectedPrevVersion) {
@@ -372,21 +383,17 @@ export default class ObjectDB {
     ];
   }
 
-  async _commitDB () {
-    if (this.__commitDB) return this.__commitDB;
-
-    let dbName = this.name + '-commits';
+  async _openSubDB (prop, suffix, indexes) {
+    if (this[prop]) return this[prop];
+    const dbName = this.name + suffix;
     let db = Database.findDB(dbName);
-    if (db) return this.__commitDB = db;
-
+    if (db) return this[prop] = db;
     db = Database.ensureDB(dbName);
-
-    // prepare indexes
-
-    await db.addDesignDocs(this._commitdb_indexes);
-
-    return this.__commitDB = db;
+    await db.addDesignDocs(indexes);
+    return this[prop] = db;
   }
+
+  _commitDB () { return this._openSubDB('__commitDB', '-commits', this._commitdb_indexes); }
 
   async close () {
     if (this.__commitDB) {
@@ -443,65 +450,37 @@ export default class ObjectDB {
     return include_docs ? rows.map(ea => ea.doc) : rows.map(ea => ea.id);
   }
 
-  async _versionDB () {
-    if (this.__versionDB) return this.__versionDB;
-    let dbName = this.name + '-version-graph';
-    let db = Database.findDB(dbName);
-    if (db) return this.__versionDB = db;
-    db = Database.ensureDB(dbName);
-    await db.addDesignDocs(this._versiondb_indexes);
-    return this.__versionDB = db;
-  }
+  _versionDB () { return this._openSubDB('__versionDB', '-version-graph', this._versiondb_indexes); }
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   // export
 
   async exportToDir (exportDir, nameAndTypes, copyResources = false, includeDeleted = false) {
     if (typeof exportDir === 'string') exportDir = resource(exportDir);
+    const versionDB = this.__versionDB || await this._versionDB();
+    const entries = nameAndTypes
+      ? await Promise.all(nameAndTypes.map(async ({ name, type }) => ({ name, type, ...(await this.versionGraph(type, name)) })))
+      : (await Promise.all((await versionDB.getAll()).filter(v => !v._id.startsWith('_')).map(async ({ refs, history }) => ({
+          ...(await this.getCommit(refs.HEAD || Object.keys(history)[0])), refs, history
+        }))));
 
-    let commitDB = this.__commitDB || await this._commitDB();
-    let versionDB = this.__versionDB || await this._versionDB();
-    let backupData = [];
-
-    if (!nameAndTypes) {
-      let versions = await versionDB.getAll();
-      for (let { refs, history, _id } of versions) {
-        if (_id.startsWith('_')) continue;
-        let { type, name } = await this.getCommit(refs.HEAD || Object.keys(history)[0]);
-        let currentExportDir = exportDir.join(type).join(name).asDirectory();
-        let commitIds = Object.keys(history);
-        let commits = await this.getCommitsWithIds(commitIds);
-        backupData.push({ refs, history, currentExportDir, commits, name, type });
+    for (let { refs, history, name, type } of entries) {
+      let commits = await this.getCommitsWithIds(Object.keys(history));
+      if (!includeDeleted) commits = commits.filter(ea => !ea.deleted);
+      const currentExportDir = exportDir.join(type).join(name).asDirectory();
+      const resourcesForCopy = [];
+      for (const commit of commits) {
+        delete commit._rev;
+        if (copyResources && !commit.deleted && !commit._deleted && commit.content) {
+          const from = this.snapshotResourceFor(commit);
+          resourcesForCopy.push({ from, to: currentExportDir.join(from.parent().name() + '/' + from.name()) });
+        }
       }
-    } else {
-      for (let { name, type } of nameAndTypes) {
-        let currentExportDir = exportDir.join(type).join(name).asDirectory();
-        let { refs, history } = await this.versionGraph(type, name);
-        let commitIds = Object.keys(history);
-        let commits = await this.getCommitsWithIds(commitIds);
-        backupData.push({ refs, history, currentExportDir, commits, name, type });
-      }
-    }
-
-    for (let { refs, history, currentExportDir, commits, name, type } of backupData) {
-      if (!includeDeleted) { commits = commits.filter(ea => !ea.deleted); }
-
-      let resourcesForCopy = copyResources
-        ? commits.map(commit => {
-          if (commit.deleted || commit._deleted || !commit.content) return null;
-          delete commit._rev;
-          let from = this.snapshotResourceFor(commit);
-          let to = currentExportDir.join(from.parent().name() + '/' + from.name());
-          return { from, to };
-        }).filter(Boolean)
-        : [];
-
-      if (!copyResources) commits.forEach(commit => { delete commit._rev; });
       await currentExportDir.ensureExistance();
       await currentExportDir.join('index.json').writeJson({ name, type });
       await currentExportDir.join('commits.json').writeJson(commits);
       await currentExportDir.join('history.json').writeJson({ refs, history });
-      for (let { from, to } of resourcesForCopy) { await from.copyTo(to); }
+      for (const { from, to } of resourcesForCopy) await from.copyTo(to);
     }
   }
 
@@ -920,6 +899,10 @@ class Synchronization {
       tryToResolve(this, [], 'versions');
     };
 
+    const snapshotCopier = new ConcurrencyLimitStore(5, new RetryStore({ maxAttempts: 6, delayMs: 0 }, {
+      put: async (toRef, fromRef) => resource(fromRef.url).copyTo(resource(toRef.url))
+    }));
+
     commitChangeListener = remoteCommitDB.pouchdb.changes({ include_docs: true, live: true, conflicts: true });
     versionChangeListener = remoteVersionDB.pouchdb.changes({ include_docs: true, live: true, conflicts: true });
 
@@ -968,42 +951,15 @@ class Synchronization {
 
         console.log(`${this} copying ${toCopy.length} snapshots...`);
 
-        await promise.parallel(toCopy.map(path => () => {
-          let fromResource = (direction === 'push' ? fromSnapshotLocation : remoteLocation).join(path);
-          let toResource = (direction === 'push' ? remoteLocation : fromSnapshotLocation).join(path);
-
-          if (snapshotReplication.stopped) {
-            console.warn(`${this} Stopping copying resources b/c synchronization ended (${snapshotReplication.copyCalls}, ${fromResource.url} => ${toResource.url})`);
-            return Promise.resolve();
+        await copySnapshotPaths(toCopy, direction, {
+          checkStopped: true,
+          onCopied: () => {
+            snapshotReplication.nFilesCopied++;
+            if (!snapshotReplication.stopped && snapshotReplication.nFilesCopied % 10 === 0) {
+              console.log(`${this} copied ${snapshotReplication.nFilesCopied} of ${snapshotReplication.nFilesToCopy} snapshots`);
+            }
           }
-
-          return toResource.exists().then(toExists => {
-            if (toExists) {
-              debug && console.log(`Skip copying to ${toResource.url}, already exist`);
-              return Promise.resolve();
-            }
-
-            return fromResource.exists().then(fromExists => {
-              if (!fromExists) {
-                console.warn(`Skip copying ${fromResource.url}, does not exist`);
-                return Promise.resolve();
-              }
-              debug && console.log(`${this} Copying ${fromResource.url} => ${toResource.url}`);
-              return tryCopy(0).then(result => {
-                snapshotReplication.nFilesCopied++;
-                if (!snapshotReplication.stopped && snapshotReplication.nFilesCopied % 10 === 0) { console.log(`${this} copied ${snapshotReplication.nFilesCopied} of ${snapshotReplication.nFilesToCopy} snapshots`); }
-                return result;
-              });
-            });
-
-            function tryCopy (n = 0) {
-              return fromResource.copyTo(toResource).catch(err => {
-                if (n >= 5) throw err;
-                return tryCopy(n + 1);
-              });
-            }
-          });
-        }), 5);
+        });
         console.log(`${this} sending files done`);
       } catch (err) {
         console.error('error in commitReplication onChange', err);
@@ -1196,28 +1152,33 @@ class Synchronization {
         .map(({ id }) => db.pouchdb.get(id, { revs: true })));
     }
 
-    async function copySnapshotsForCommits (commits, direction) {
-      let resources = commits
-        .map(commit => ({ commit, path: snapshotPathFor(commit) }))
-        .filter(({ path }) => !!path);
-      await promise.parallel(resources.map(({ path }) => () => {
-        let fromResource = (direction === 'push' ? fromSnapshotLocation : remoteLocation).join(path);
-        let toResource = (direction === 'push' ? remoteLocation : fromSnapshotLocation).join(path);
-        return toResource.exists().then(toExists => {
-          if (toExists) return null;
-          return fromResource.exists().then(fromExists => {
-            if (!fromExists) return null;
-            return tryCopy(0);
-          });
-        });
-
-        function tryCopy (n = 0) {
-          return fromResource.copyTo(toResource).catch(err => {
-            if (n >= 5) throw err;
-            return tryCopy(n + 1);
-          });
+    async function copySnapshotPaths (paths, direction, { checkStopped = false, onCopied = null } = {}) {
+      const fromBase = direction === 'push' ? fromSnapshotLocation : remoteLocation;
+      const toBase = direction === 'push' ? remoteLocation : fromSnapshotLocation;
+      await Promise.all(paths.map(async relPath => {
+        const fromResource = fromBase.join(relPath);
+        const toResource = toBase.join(relPath);
+        if (checkStopped && snapshotReplication.stopped) {
+          console.warn(`${sync} Stopping copying resources b/c synchronization ended (${snapshotReplication.copyCalls}, ${fromResource.url} => ${toResource.url})`);
+          return;
         }
-      }), 5);
+        if (await toResource.exists()) {
+          debug && console.log(`Skip copying to ${toResource.url}, already exist`);
+          return;
+        }
+        if (!(await fromResource.exists())) {
+          if (checkStopped) console.warn(`Skip copying ${fromResource.url}, does not exist`);
+          return;
+        }
+        debug && console.log(`${sync} Copying ${fromResource.url} => ${toResource.url}`);
+        await snapshotCopier.put(toResource.ref, fromResource.ref);
+        if (onCopied) onCopied();
+      }));
+    }
+
+    async function copySnapshotsForCommits (commits, direction) {
+      const paths = commits.map(snapshotPathFor).filter(Boolean);
+      await copySnapshotPaths(paths, direction);
     }
 
     async function replicateCommitDocsManually (fromDB, toDB, direction) {
@@ -1529,10 +1490,9 @@ export var ObjectDBInterface = {
       knownCommitIds: 'object|undefined',
       includeDeleted: 'boolean|undefined',
       filterFn: 'string|undefined'
-    }); let db = await ObjectDB.find(dbName);
+    });
+    let db = await requireDB(dbName);
     if (!ref) ref = 'HEAD';
-
-    if (!db) throw new Error(`db ${dbName} does not exist`);
 
     let commitDB = db.__commitDB || await db._commitDB();
     let versionDB = db.__versionDB || await db._versionDB();
@@ -1584,8 +1544,7 @@ export var ObjectDBInterface = {
       type: 'string',
       name: 'string'
     });
-    let db = await ObjectDB.find(dbName);
-    if (!db) throw new Error(`db ${dbName} does not exist`);
+    let db = await requireDB(dbName);
     let { refs, history } = await db.versionGraph(type, name);
     return { refs, history };
   },
@@ -1627,10 +1586,8 @@ export var ObjectDBInterface = {
     }, args => args.type && args.name || args.commit
       ? null
       : { error: 'Eiter .type + .name or .commit needed!' });
-    let db = await ObjectDB.find(dbName);
+    let db = await requireDB(dbName);
     let defaultRef = ref || 'HEAD';
-
-    if (!db) throw new Error(`db ${dbName} does not exist`);
 
     if (!limit) limit = Infinity;
     if (!commit && !ref) ref = defaultRef;
@@ -1678,12 +1635,8 @@ export var ObjectDBInterface = {
     }, args => args.type && args.name || args.commit
       ? null
       : { error: 'Eiter .type + .name or .commit needed!' });
-    let db = await ObjectDB.find(dbName);
-    let defaultRef = 'HEAD';
-
-    ref = ref || defaultRef;
-
-    if (!db) throw new Error(`db ${dbName} does not exist`);
+    let db = await requireDB(dbName);
+    ref = ref || 'HEAD';
 
     if (!commitId) {
       let versionGraph = await db.versionGraph(type, name);
@@ -1743,9 +1696,8 @@ export var ObjectDBInterface = {
       db: 'string',
       nameAndTypes: 'Array|undefined',
       includeDeleted: 'boolean|undefined'
-    }); let db = await ObjectDB.find(dbName);
-    if (!db) throw new Error(`db ${dbName} does not exist`);
-    return db.exportToSpecs(nameAndTypes);
+    });
+    return (await requireDB(dbName)).exportToSpecs(nameAndTypes);
   },
 
   async exportToDir (args) {
@@ -1757,10 +1709,8 @@ export var ObjectDBInterface = {
       nameAndTypes: 'Array|undefined',
       copyResources: 'boolean|undefined',
       includeDeleted: 'boolean|undefined'
-    }); let db = await ObjectDB.find(dbName); let exportDir;
-    if (!db) throw new Error(`db ${dbName} does not exist`);
-    try { exportDir = resource(url); } catch (err) { exportDir = resource(System.baseURL).join(url); }
-    return db.exportToDir(exportDir, nameAndTypes, copyResources, includeDeleted);
+    });
+    return (await requireDB(dbName)).exportToDir(resolveResource(url), nameAndTypes, copyResources, includeDeleted);
   },
 
   async importFromDir (args) {
@@ -1771,10 +1721,8 @@ export var ObjectDBInterface = {
       url: 'string',
       overwrite: 'boolean|undefined',
       copyResources: 'boolean|undefined'
-    }); let db = await ObjectDB.find(dbName); let importDir;
-    if (!db) throw new Error(`db ${dbName} does not exist`);
-    try { importDir = resource(url); } catch (err) { importDir = resource(System.baseURL).join(url); }
-    return db.importFromDir(importDir, overwrite, copyResources);
+    });
+    return (await requireDB(dbName)).importFromDir(resolveResource(url), overwrite, copyResources);
   },
 
   async importFromSpecs (args) {
@@ -1785,23 +1733,13 @@ export var ObjectDBInterface = {
       specs: 'object',
       overwrite: 'boolean|undefined',
       copyResources: 'boolean|undefined'
-    }); let db = await ObjectDB.find(dbName);
-    if (!db) throw new Error(`db ${dbName} does not exist`);
-    return db.importFromSpecs(specs, overwrite, copyResources);
+    });
+    return (await requireDB(dbName)).importFromSpecs(specs, overwrite, copyResources);
   },
 
   async importFromResource (args) {
     // side effect: true
     // returns: [{dir, type, name, commits, history, snapshotDirs}]
-    // Example:
-    // let author = select($world.getCurrentUser(), ["name", "realm", "email"])
-    // let commitSpec = {author, description: "An empty world.", metadata: {belongsToCore: true}};
-    // let result = ObjectDBInterface.importFromResource({
-    //   db: "test-object-db",
-    //   url: "lively.morphic/worlds/default.json",
-    //   type: "world", name: "default", commitSpec, purgeHistory: true
-    // })
-
     let { db: dbName, type, name, url, commitSpec, purgeHistory } = checkArgs(args, {
       db: 'string',
       type: 'string',
@@ -1809,10 +1747,8 @@ export var ObjectDBInterface = {
       url: 'string',
       commitSpec: 'object',
       purgeHistory: 'boolean|undefined'
-    }); let db = await ObjectDB.find(dbName); let res;
-    if (!db) throw new Error(`db ${dbName} does not exist`);
-    try { res = resource(url); } catch (err) { res = resource(System.baseURL).join(url); }
-    return db.importFromResource(type, name, res, commitSpec, purgeHistory);
+    });
+    return (await requireDB(dbName)).importFromResource(type, name, resolveResource(url), commitSpec, purgeHistory);
   },
 
   async delete (args) {
@@ -1959,130 +1895,12 @@ export class ObjectDBHTTPInterface {
     });
     return this._processResponse(await res.post(opts), res.lastResponse);
   }
+}
 
-  async describe (args) {
-    // parameters:
-    // returns: null
-    return this._GET('describe', args);
-  }
-
-  async ensureDB (args) {
-    // parameters: db, snapshotLocation
-    // returns: boolean
-    return this._POST('ensureDB', args);
-  }
-
-  async destroyDB (args) {
-    // parameters: db
-    // returns: boolean
-    return this._POST('destroyDB', args);
-  }
-
-  async fetchCommits (args) {
-    // parameters: db, ref, type, typesAndNames, knownCommitIds, includeDeleted, filterFn
-    // returns: [commits]
-    return this._GET('fetchCommits', args);
-  }
-
-  async fetchVersionGraph (args) {
-    // parameters: db, type, name
-    // returns: {refs, history}
-    return this._GET('fetchVersionGraph', args);
-  }
-
-  async exists (args) {
-    // parameters: db, type, name, ref
-    // returns: {commit, exists}
-    return this._GET('exists', args);
-  }
-
-  async fetchLog (args) {
-    // parameters: db, type, name, ref, commit, limit, includeCommits, knownCommitIds
-    // returns: [commitIds]|[commits]
-    return this._GET('fetchLog', args);
-  }
-
-  async fetchSnapshot (args) {
-    // parameters: db, type, name, ref, commit
-    // returns: object
-    return this._GET('fetchSnapshot', args);
-  }
-
-  async revert (args) {
-    // parameters: db, type, name, toCommitId, ref
-    // returns: hist
-    return this._POST('revert', args);
-  }
-
-  async commit (args) {
-    // parameters: db, type, name, ref, expectedParentCommit, commitSpec, preview, snapshot
-    // returns: commit
-    return this._POST('commit', args);
-  }
-
-  async exportToSpecs (args) {
-    // parameters: db, nameAndTypes, includeDeleted
-    // returns: [{dir, type, name, commits, history, snapshotDirs}]
-    return this._GET('exportToSpecs', args);
-  }
-
-  async exportToDir (args) {
-    // parameters: db, url, nameAndTypes, copyResources
-    // returns: undefined
-    return this._POST('exportToDir', args);
-  }
-
-  async importFromDir (args) {
-    // parameters: db, url, overwrite, copyResources
-    // returns: [{dir, type, name, commits, history, snapshotDirs}]
-    return this._POST('importFromDir', args);
-  }
-
-  async importFromSpecs (args) {
-    // parameters: db, specs, overwrite, copyResources
-    // returns: [{dir, type, name, commits, history, snapshotDirs}]
-    return this._POST('importFromSpecs', args);
-  }
-
-  async importFromResource (args) {
-    // parameters: db, type, name, url, commitSpec, purgeHistory
-    // returns: [{dir, type, name, commits, history, snapshotDirs}]
-    return this._POST('importFromResource', args);
-  }
-
-  async delete (args) {
-    // parameters: db, type, name, dryRun
-    // returns: deletion spec
-    return this._POST('delete', args);
-  }
-
-  async deleteCommit (args) {
-    // parameters: db, commit, dryRun
-    // returns: deletion spec
-    return this._POST('deleteCommit', args);
-  }
-
-  async fetchConflicts (args) {
-    // parameters: db, only, includeDocs
-    // returns: conflicts
-    return this._GET('fetchConflicts', args);
-  }
-
-  async resolveConflict (args) {
-    // parameters: db, id, kind, delete, resolved
-    // returns: conflicts
-    return this._POST('resolveConflict', args);
-  }
-
-  async fetchDiff (args) {
-    // parameters: db, otherDB
-    // returns: conflicts
-    return this._GET('fetchDiff', args);
-  }
-
-  async synchronize (args) {
-    // parameters: db: otherDB, otherDBSnapshotLocation, onlyTypesAndNames, method
-    // returns: ...
-    return this._POST('synchronize', args);
-  }
+for (const action of Object.keys(objectDBActionSchema.GET)) {
+  if (action === 'explainInterface') continue;
+  ObjectDBHTTPInterface.prototype[action] = function (args) { return this._GET(action, args); };
+}
+for (const action of Object.keys(objectDBActionSchema.POST)) {
+  ObjectDBHTTPInterface.prototype[action] = function (args) { return this._POST(action, args); };
 }

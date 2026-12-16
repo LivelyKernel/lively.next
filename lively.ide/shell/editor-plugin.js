@@ -1,6 +1,12 @@
 /* global localStorage */
 import { arr, string } from 'lively.lang';
 import { signal } from 'lively.bindings';
+import { DefaultValueStore, JsonStore, OptionalLocalStorageStore } from 'lively.resources';
+
+const knownCwdsStore = new DefaultValueStore(
+  () => [],
+  new JsonStore(new OptionalLocalStorageStore(), { safe: true, defaultValue: [] })
+);
 import { CodeMirrorEnabledEditorPlugin } from '../editor-plugin.js';
 import { defaultDirectory, runCommand } from './shell-interface.js';
 import { shellCompleters } from './completers.js';
@@ -59,17 +65,12 @@ export default class ShellEditorPlugin extends CodeMirrorEnabledEditorPlugin {
   }
 
   get knownCwds () {
-    if (typeof localStorage === 'undefined') return [];
-    try {
-      let cwds = localStorage.getItem('lively.morphic-ide/shell-known-cwds');
-      return cwds ? JSON.parse(cwds) : [];
-    } catch (e) { return []; }
+    return knownCwdsStore.getSync('lively.morphic-ide/shell-known-cwds') || [];
   }
 
   set knownCwds (cwds) {
-    if (typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem('lively.morphic-ide/shell-known-cwds', JSON.stringify(cwds));
+      knownCwdsStore.putSync('lively.morphic-ide/shell-known-cwds', cwds);
     } catch (e) { console.error(e); }
   }
 

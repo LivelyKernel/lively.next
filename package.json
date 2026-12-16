@@ -21,20 +21,16 @@
     "lively.installer",
     "lively.serializer2",
     "lively.graphics",
-    "lively.keyboard",
     "lively.morphic",
-    "lively.changesets",
     "lively.shell",
     "lively.server",
     "lively.2lively",
     "lively.git",
-    "lively.traits",
     "lively.halos",
     "lively.components",
     "lively.ide",
     "lively.headless",
     "lively.freezer",
-    "lively.collab",
     "lively.project",
     "lively.user",
     "lively.app"
@@ -42,7 +38,6 @@
   "trustedDependencies": [
     "@parcel/watcher",
     "@swc/core",
-    "brotli",
     "leveldown",
     "puppeteer",
     "yoga-layout"

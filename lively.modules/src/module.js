@@ -1,5 +1,5 @@
 import { arr, obj, graph, string } from 'lively.lang';
-import { parse, fuzzyParse, query } from 'lively.ast';
+import { parse, fuzzyParse, query, acorn } from 'lively.ast';
 import { computeRequireMap } from './dependencies.js';
 import { moduleSourceChange } from './change.js';
 import { scheduleModuleExportsChange, runScheduledExportChanges } from './import-export.js';
@@ -12,6 +12,7 @@ import { ImportInjector, GlobalInjector, ImportRemover } from './import-modifica
 import { _require, _resolve } from './nodejs.js';
 import { classHolder } from './cycle-breaker.js';
 import { regExpEscape } from 'lively.lang/string.js';
+import { searchInSource } from './search.js';
 
 // Used by the recorder Proxy to detect native browser functions that need
 // to be bound to the global object when stored in local variable slots.
@@ -29,10 +30,25 @@ export const detectModuleFormat = (function () {
       return metadata.format;
     }
 
-    if (esmFormatCommentRegExp.test(source.slice(0, 5000)) ||
-     !cjsFormatCommentRegExp.test(source.slice(0, 5000)) && esmRegEx.test(source)) { return 'esm'; }
-
+    if (esmFormatCommentRegExp.test(source.slice(0, 5000))) return 'esm';
     if (cjsFormatCommentRegExp.test(source.slice(0, 5000))) { return 'cjs'; }
+
+    const matches = [...source.matchAll(new RegExp(esmRegEx.source, 'g'))];
+    if (matches.length) {
+      try {
+        // Formatter strings and comments can contain text such as "}export default".
+        const starts = new Set(matches.map(match => match.index + match[1].length));
+        for (const token of acorn.Parser.tokenizer(source, { ecmaVersion: 'latest', allowHashBang: true })) {
+          if (['import', 'export'].includes(token.type.label) && starts.has(token.start)) return 'esm';
+        }
+        // Keep SystemJS from reclassifying CommonJS formatter strings as ESM.
+        if (!/\b(?:define|System(?:JS)?\.register)\s*\(/.test(source) &&
+            /(?:^|[^\w$.])(?:exports\s*[.\[]|module\s*(?:\.exports|\[['"]exports['"]\])|require\s*\(\s*['"`])/.test(source)) return 'cjs';
+      } catch (error) {
+        // Preserve detection during parser bootstrap and for unsupported grammar.
+        return 'esm';
+      }
+    }
 
     return 'global';
   };
@@ -653,7 +669,9 @@ class ModuleInterface {
 
           if (key === undefined) return depExports;
 
-          if (!Object.hasOwnProperty.bind(depExports)(key)) { console.warn(`import from ${depId}: Has no export ${key}!`); }
+          if (!Object.prototype.hasOwnProperty.call(depExports, key)) {
+            self.warnAboutMissingImport(depId, key, depExports);
+          }
 
           return depExports[key];
         }
@@ -806,6 +824,29 @@ class ModuleInterface {
 
   async imports () { return query.imports(await this.scope()); }
   async exports () { return query.exports(await this.scope()).filter(exp => exp.local !== '__esModule'); }
+
+  warnAboutMissingImport (depId, key, depExports) {
+    if (depId === '@empty') return;
+    const available = Object.keys(depExports).filter(name => name !== '__esModule');
+    let hint = '';
+    if (key !== 'default' && depExports.default != null &&
+        Object.prototype.hasOwnProperty.call(depExports.default, key)) {
+      const property = /^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`;
+      hint = ` The default export has that property: import pkg from ${JSON.stringify(depId)} and use pkg${property}.`;
+    }
+    console.warn(`Import of ${key} from ${depId} in ${this.id} failed: no such export. Available exports: ${available.join(', ') || '(none)'}.${hint}`);
+  }
+
+  async warnAboutMissingImports () {
+    for (const { imported, fromModule } of await this.imports()) {
+      if (!imported || imported === '*') continue;
+      const depId = this.System.decanonicalize(fromModule, this.id);
+      const depExports = this.System.get(depId);
+      if (depExports && !Object.prototype.hasOwnProperty.call(depExports, imported)) {
+        this.warnAboutMissingImport(depId, imported, depExports);
+      }
+    }
+  }
 
   async addImports (specs) {
     let source = await this.source();
@@ -1002,50 +1043,16 @@ class ModuleInterface {
       return false;
     })) return [];
 
-    const src = await this.source();
-    let re;
-    if (searchStr instanceof RegExp) {
-      let flags = 'g'; // add 'g' flag
-      if (searchStr.ignoreCase) flags += 'i';
-      if (searchStr.multiline) flags += 'm';
-      re = RegExp(searchStr.source, flags);
-    } else {
-      let flags = 'g';
-      if (!options.caseSensitive) flags = flags + 'i';
-      if (!options.regexMode) searchStr = regExpEscape(searchStr);
-      re = RegExp(searchStr, flags);
-    }
-
-    let match; const res = [];
-    while ((match = re.exec(src)) !== null) { res.push([match.index, match[0].length]); }
-
-    for (let i = 0, j = 0, line = 1, lineStart = 0;
-      i < src.length && j < res.length;
-      i++) {
-      if (src[i] === '\n') {
-        line++;
-        lineStart = i + 1;
-      }
-      const [idx, length] = res[j];
-      if (i !== idx) continue;
-      let lineEnd = src.slice(lineStart).indexOf('\n');
-      if (lineEnd === -1) lineEnd = src.length;
-      else lineEnd += lineStart;
-      const p = this.package();
-      res[j] = {
-        moduleId: this.id,
-        packageName: p ? p.name : undefined,
-        pathInPackage: p ? this.pathInPackage() : this.id,
-        isLoaded: this.isLoaded(),
-        length,
-        line,
-        column: i - lineStart,
-        lineString: (lineEnd - lineStart > 1000) ? `...${src.slice(i - 10, i + 100)}...` : src.slice(lineStart, lineEnd)
-      };
-      j++;
-    }
-
-    return res;
+    const matches = searchInSource(await this.source(), searchStr, options);
+    if (!matches.length) return [];
+    const p = this.package();
+    const shared = {
+      moduleId: this.id,
+      packageName: p ? p.name : undefined,
+      pathInPackage: p ? this.pathInPackage() : this.id,
+      isLoaded: this.isLoaded()
+    };
+    return matches.map(match => ({ ...shared, ...match }));
   }
 
   toString () { return `module(${this.id})`; }

@@ -1,12 +1,10 @@
 /* global System */
-import { nodes, isValidIdentifier } from 'lively.ast';
-const { funcCall, member, literal } = nodes;
-import { evalCodeTransform, evalCodeTransformOfSystemRegisterSetters } from 'lively.vm';
+import { isValidIdentifier, acorn, transform } from 'lively.ast';
 import { string, obj, properties } from 'lively.lang';
-import { classToFunctionTransform } from 'lively.classes';
 
 import module, { detectModuleFormat } from './module.js';
 import { BrowserModuleTranslationCache, NodeModuleTranslationCache } from './cache.js';
+import { resource } from 'lively.resources';
 
 function isNodeRuntime (System) {
   try {
@@ -35,115 +33,58 @@ function inlineSourceMap (sourceMapString) {
 // code instrumentation
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 
-const node_modulesDir = System.decanonicalize('lively.modules/node_modules/');
-
 let exceptions = [
-  // id => id.indexOf(resolve("node_modules/")) > -1,
-  // id => canonicalURL(id).indexOf(node_modulesDir) > -1,
   id => !id.endsWith('.js') && !id.endsWith('.mjs') && !id.endsWith('.jsx') && !id.startsWith('https://jspm.dev') && !id.startsWith('esm://'),
   // Runtime mounts can resolve parser files outside their package metadata URL.
   id => id.endsWith('dist/acorn.js') || id.endsWith('lively.ast/lib/acorn-decorators.mjs') ||
-        id.endsWith('dist/escodegen.browser.js') || id.endsWith('bowser.js') || id.endsWith('TweenMax.min.js'),
+        id.endsWith('bowser.js') || id.endsWith('TweenMax.min.js'),
   id => id.endsWith('babel-core/browser.js') || id.endsWith('system.src.js') || id.includes('systemjs-plugin-babel')
 ];
 
 function getExceptions () { return exceptions; }
 function setExceptions (v) { return exceptions = v; }
 
-function applyKnownModuleFixups (loadName, source) {
+/** Resolve CDN import metadata before either transpiler substitutes the virtual module ID. */
+export function resolveEsmImportMeta (moduleId, source) {
+  if (!moduleId.startsWith('esm://') || !source.includes('import') || !source.includes('meta')) return source;
+  const moduleResource = resource(moduleId);
+  const url = new URL(moduleResource.path(), moduleResource.getEsmURL()).href;
+  let tokens;
+  try {
+    // Tokenization also handles newer grammar such as static blocks and import attributes.
+    tokens = Array.from(acorn.Parser.tokenizer(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }));
+  } catch (err) {
+    // Let the configured transpiler handle syntax the tokenizer does not recognize.
+    return source;
+  }
+  const replacements = [];
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i].type.label === 'import' && tokens[i + 1].type.label === '.' &&
+        tokens[i + 2].type.label === 'name' && tokens[i + 2].value === 'meta' &&
+        !['.', '?.'].includes(tokens[i - 1]?.type.label)) {
+      replacements.push({
+        target: { start: tokens[i].start, end: tokens[i + 2].end },
+        replacementFunc: () => `({url:${JSON.stringify(url)}})`
+      });
+    }
+  }
+  return transform.replaceNodes(replacements, source).source;
+}
+
+export function applyKnownModuleFixups (loadName, source) {
   // Whitelisted runtime fixups for known jspm transpilation/runtime issues.
   if (/^esm:\/\/ga\.jspm\.io\/npm:readable-stream@1\.1\.14\/_\/5d62078e\.js$/.test(loadName)) {
     const from = 'function chunkInvalid(e,t){var n=null;p.isBuffer(t)||p.isString(t)||p.isNullOrUndefined(t)||e.objectMode||(n=new TypeError("Invalid non-string/buffer chunk"));return n}';
     const to = 'function chunkInvalid(e,t){var n=null;if(!p.isBuffer(t)&&!p.isString(t)&&!p.isNullOrUndefined(t)&&!e.objectMode){if(t&&typeof t==="object"){e.objectMode=true;return null}n=new TypeError("Invalid non-string/buffer chunk")}return n}';
     if (source.includes(from)) return source.replace(from, to);
   }
+  if (/^esm:\/\/ga\.jspm\.io\/npm:@jspm\/core@[^/]+\/nodelibs\/browser\/path\.js$/.test(loadName)) {
+    return source.replace(
+      /\bvar ([$\w]+)=([$\w]+)\.win32;/,
+      'var $1=$2.win32||Object.assign({},$2,{sep:"\\\\",delimiter:";"});if(!$2.win32&&Object.isExtensible($2))$2.win32=$1;'
+    );
+  }
   return source;
-}
-
-export function prepareCodeForCustomCompile (System, source, moduleId, module, debug) {
-  source = String(source);
-
-  let {
-    sourceAccessorName,
-    recorder,
-    recorderName,
-    dontTransform,
-    varDefinitionCallbackName,
-    embedOriginalCode = true
-  } = module;
-  sourceAccessorName = embedOriginalCode ? sourceAccessorName : undefined;
-
-  const options = {
-    topLevelVarRecorder: recorder,
-    varRecorderName: recorderName,
-    sourceAccessorName,
-    dontTransform,
-    jsx: moduleId.endsWith('.jsx'),
-    recordGlobals: true,
-    keepPreviouslyDeclaredValues: true,
-    declarationWrapperName: varDefinitionCallbackName,
-    evalId: module.nextEvalId(),
-    classTransform: classToFunctionTransform,
-    currentModuleAccessor: funcCall(
-      member(
-        funcCall(
-          member(member('__lvVarRecorder', 'System'), 'get'),
-          literal('@lively-env')),
-        'moduleEnv'),
-      literal(moduleId))
-  };
-  const isGlobal = recorderName === 'System.global';
-  let header = (debug ? `console.log("[lively.modules] executing module ${moduleId}");\n` : '');
-  let footer = '';
-
-  if (isGlobal) {
-    // FIXME how to update exports in that case?
-    delete options.declarationWrapperName;
-  } else {
-    header += `SystemJS.get("@lively-env").evaluationStart("${moduleId}");\n` +
-            `var ${recorderName} = SystemJS.get("@lively-env").moduleEnv("${moduleId}").recorder;\n` +
-            (embedOriginalCode ? `\nvar ${sourceAccessorName} = ${JSON.stringify(source)};\n` : '');
-    footer += `\nSystemJS.get("@lively-env").evaluationEnd("${moduleId}");`;
-  }
-
-  try {
-    const rewrittenSource = header + evalCodeTransform(source, options) + footer;
-    if (debug && typeof $world !== 'undefined' && $world.get('log') && $world.get('log').isText) $world.get('log').textString = rewrittenSource;
-    return { source: rewrittenSource, options };
-  } catch (e) {
-    console.error(`Error in prepareCodeForCustomCompile of ${moduleId} ${e.stack}`);
-    return { source, options };
-  }
-}
-
-export function prepareTranslatedCodeForSetterCapture (System, source, moduleId, module, options, debug) {
-  source = String(source);
-  const tfmOptions = {
-    ...options,
-    classTransform: classToFunctionTransform,
-    topLevelVarRecorder: module.recorder,
-    varRecorderName: module.recorderName,
-    dontTransform: module.dontTransform,
-    recordGlobals: true,
-    moduleId,
-    declarationWrapperName: module.varDefinitionCallbackName,
-    currentModuleAccessor: funcCall(
-      member(
-        funcCall(
-          member(member('__lvVarRecorder', 'System'), 'get'),
-          literal('@lively-env')),
-        'moduleEnv'),
-      literal(moduleId))
-  };
-
-  try {
-    const rewrittenSource = evalCodeTransformOfSystemRegisterSetters(source, tfmOptions);
-    if (debug && typeof $world !== 'undefined' && $world.get('log') && $world.get('log').isText) $world.get('log').textString += rewrittenSource;
-    return rewrittenSource;
-  } catch (e) {
-    console.error('Error in prepareTranslatedCodeForSetterCapture', e.stack);
-    return source;
-  }
 }
 
 function isInstalledNodeDependency (System, load) {
@@ -266,13 +207,12 @@ export async function customTranslate (load) {
     return load.source;
   }
 
-  load.source = applyKnownModuleFixups(load.name, String(load.source));
+  load.source = resolveEsmImportMeta(load.name, applyKnownModuleFixups(load.name, String(load.source)));
 
   const start = load.metadata.ts = Date.now();
 
   const format = detectModuleFormat(load.source, meta);
   const mod = module(System, load.name);
-  let instrumented = false;
   const isEsm = format === 'esm';
 
   mod.setSource(load.source);
@@ -341,17 +281,12 @@ export async function customTranslate (load) {
   //        of the ecmascript syntax out of the box.
 
   meta.compileOptions = {};
-  let source = load.source;
 
   mod.recorderName = '__lvVarRecorder';
   if (mod.recorder === System.global) { mod.unloadEnv(); }
   load.metadata['lively.modules instrumented'] = true;
-  if (isEsm) load.metadata.format = 'esm';
+  if (isEsm || format === 'cjs') load.metadata.format = format;
   load.metadata.module = mod;
-
-  if (!instrumented) {
-    debug && console.log("[lively.modules] customTranslate ignoring %s b/c don't know how to handle format %s", load.name, load.metadata.format);
-  }
 
   return load.source;
 }

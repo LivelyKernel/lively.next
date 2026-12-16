@@ -21,7 +21,7 @@ const os = require('os');
 const { createHash } = require('crypto');
 const { spawn, execSync } = require('child_process');
 const { runVelopackStartup } = require('./updates.cjs');
-const { desktopCacheDir, manifestName, preparePackagedSources, seedPackagedPartsbin } = require('./package-payload.cjs');
+const { desktopCacheDir, desktopDataDir, pathIsInside, manifestName, preparePackagedSources, seedPackagedPartsbin } = require('./package-payload.cjs');
 
 // bg-script supplies its persistent window after requiring this module.
 const backgroundWindow = new Promise(resolve => { module.exports.setBackgroundWindow = resolve; });
@@ -45,17 +45,6 @@ function findRootDir () {
   throw new Error('Could not locate lively.next root directory from ' + __dirname);
 }
 
-function desktopDataDir () {
-  if (process.env.LIVELY_APP_DATA_DIR) return process.env.LIVELY_APP_DATA_DIR;
-  if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Application Support', 'lively.next');
-  }
-  if (process.platform === 'win32') {
-    return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'lively.next');
-  }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'lively.next');
-}
-
 const sourceRootDir = findRootDir();
 // In dev mode this script lives inside the monorepo, so __dirname is under rootDir.
 // In bundled mode this script lives next to the NW.js binary (at <bundle>/desktop/)
@@ -76,12 +65,6 @@ fs.mkdirSync(path.dirname(logFile), { recursive: true });
 fs.writeFileSync(logFile, '');
 function log (msg) {
   fs.appendFileSync(logFile, '[' + new Date().toISOString() + '] ' + msg + '\n');
-}
-
-function pathIsInside (root, candidate) {
-  const relative = path.relative(path.resolve(root), path.resolve(candidate));
-  return relative === '' ||
-    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
 function restorePackagedDirectoryLinks (sourceRoot, logFn) {
