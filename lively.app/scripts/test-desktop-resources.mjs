@@ -117,6 +117,28 @@ try {
   await resource(baseURL).join('blob.bin').write(new Blob([bytes]));
   assert.deepEqual(fs.readFileSync(path.join(fixture, 'blob.bin')), Buffer.from(bytes));
   await client.close();
+
+  const virtualReadUrls = [];
+  const virtualClient = createClient(fixture, {
+    createWorker: () => {
+      const w = {
+        postMessage ({ id, method, args }) {
+          queueMicrotask(() => {
+            if (method === 'fileRead') {
+              virtualReadUrls.push(args[0]);
+              w.onmessage({ data: { id, result: '{"imports":{}}' } });
+            } else w.onmessage({ data: { id } });
+          });
+        },
+        terminate () {}
+      };
+      return w;
+    }
+  });
+  const { resourceClass: VirtualFileResource } = await virtualClient.fileExtension();
+  assert.deepEqual(await new VirtualFileResource(baseURL).join('import-map.json?projectName=demo').readJson(), { imports: {} });
+  assert.equal(virtualReadUrls[0], baseURL + 'import-map.json?projectName=demo');
+  await virtualClient.close();
   console.log('Native upload flows: world drop, assets, fonts, snapshots, collisions, binary data and callbacks passed');
 
   const screenSource = read('lively.freezer/src/loading-screen.cp.js').split('export class WorldLoadingScreen')[1].split('\nconst ErrorIndicator')[0];

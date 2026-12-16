@@ -346,9 +346,11 @@ For now only a simple default theme...
       Object.keys(snapshot).map(k => {
         const currentObj = snapshot[k];
         if (currentObj.props.commentBrowser) delete snapshot[k].props.commentBrowser;
+        if (currentObj.props.morphCommentMap) delete snapshot[k].props.morphCommentMap;
         if (currentObj['lively.serializer-class-info']) {
-          if (currentObj['lively.serializer-class-info'].className === 'CommentBrowser') referencesToRemove.push(k);
-          if (currentObj['lively.serializer-class-info'].className === 'AttributeConnection') connections.push(k);
+          const { className, module } = currentObj['lively.serializer-class-info'];
+          if (className === 'CommentBrowser' || module?.package?.name === 'lively.collab') referencesToRemove.push(k);
+          if (className === 'AttributeConnection') connections.push(k);
         }
       });
       connections.forEach((c) => {

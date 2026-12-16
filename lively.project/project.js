@@ -1,7 +1,7 @@
 /* global URL */
 /* eslint-disable no-console */
 import { localInterface } from 'lively-system-interface';
-import { resource } from 'lively.resources';
+import { resource, CodecStore, EmptyOnMissingStore, OptionalLocalStorageStore, TemplateStore, VirtualStore } from 'lively.resources';
 import { defaultDirectory } from 'lively.ide/shell/shell-interface.js';
 import { loadPackage } from 'lively-system-interface/commands/packages.js';
 import { workflowDefinition } from './templates/test-action.js';
@@ -35,6 +35,25 @@ export const repositoryOwnerAndNameRegex = /\.com\/(.+)\/(.*)/;
 const fontCSSWarningString = `/*\nDO NOT CHANGE THE CONTENTS OF THIS FILE!
 Its content is managed automatically by lively.next. It will automatically be loaded/bundled together with this project!\n*/\n\n`;
 
+const partsbinSettingStore = new OptionalLocalStorageStore();
+
+function createFontFaceCSSStore (projectURL) {
+  const fontCSS = resource(projectURL).join('fonts.css');
+  return new CodecStore({
+    encode: fonts => fontCSSWarningString + fonts.map(generateFontFaceString).join('\n'),
+    decode: raw => Array.from(String(raw || '').replaceAll(/\s+/g, ' ').matchAll(/@font-face {([^}]*)}/gm), m => {
+      const s = m[1].replaceAll(/\s+/g, ' ');
+      return {
+        fileName: s.match(/url\('.*\/(.*)\.woff2'\);/)[1],
+        fontName: s.match(/font-family: '(.*)'; src/)[1],
+        fontWeight: s.match(/font-weight: ([\s\d]*);/)?.[1].split(' ').map(i => Number.parseInt(i)) || [],
+        fontStyle: s.match(/font-style: ([a-z]*);/)[1],
+        unicodeRange: s.match(/unicode-range: ([^;]*)/)?.[1] || "''"
+      };
+    })
+  }, { get: () => fontCSS.read(), put: (_, val) => fontCSS.write(val) });
+}
+
 function resolveShellDirectory (basePath, ...parts) {
   const normalizedPath = [String(basePath).replace(/\\/g, '/'), ...parts].join('/');
   const root = normalizedPath.match(/^[a-z]:/i)?.[0] || (normalizedPath.startsWith('/') ? '/' : '');
@@ -56,15 +75,24 @@ async function addPackageAtIfMissing (registry, packageDir, preferredLocation) {
   return registry.addPackageAt(packageDir, preferredLocation);
 }
 
+/** Installs project dependencies on the server and registers its package. */
 async function addProjectPackageOnServerIfMissing (fullName, update = false) {
-  await evalOnServer(`(async () => {
+  const registeredName = await evalOnServer(`(async () => {
     const registry = System.get("@lively-env").packageRegistry;
     const projectURL = System.baseURL + "local_projects/" + ${JSON.stringify(fullName)};
     const { installProjectDependencies } = await System.nativeImport(new URL('lively.project/package-install.mjs', System.baseURL).href);
     await installProjectDependencies(System._nodeRequire('node:url').fileURLToPath(projectURL), { update: ${JSON.stringify(update)} });
-    if (!registry.findPackageWithURL(projectURL)) await registry.addPackageAt(projectURL);
-    return true;
-  })()`);
+    const pkg = registry.findPackageWithURL(projectURL) || await registry.addPackageAt(projectURL);
+    return pkg ? pkg.name : null;
+  })()`, {
+    promiseTimeout: 10 * 60 * 1000
+  });
+  const resolvedName = typeof registeredName === 'object' && registeredName && 'value' in registeredName
+    ? registeredName.value
+    : registeredName;
+  if (typeof resolvedName !== 'string') {
+    throw new Error(`The server did not confirm that it registered the package of project ${fullName}`);
+  }
 }
 
 export class Project {
@@ -245,7 +273,7 @@ export class Project {
     projectsCandidates = projectsCandidates.filter(p => (p.version || p._version) !== '0.0.0');
     projectsCandidates = projectsCandidates.filter(p =>
       resource(new URL(p.url, baseURL).href).parent()?.equals(projectsDirectory));
-    const includePartsbinSetting = localStorage.getItem('livelyIncludePartsbinInList');
+    const includePartsbinSetting = partsbinSettingStore.getSync('livelyIncludePartsbinInList');
     if (forProjectBrowser && (!includePartsbinSetting || includePartsbinSetting == 'false')) projectsCandidates = projectsCandidates.filter(p => p._name !== 'LivelyKernel--partsbin');
     projectsCandidates.forEach(p => {
       p._projectName = p._name.replace(/.*--/, '');
@@ -801,44 +829,29 @@ export class Project {
     }
   }
 
-  async fillPipelineTemplate (workflowDefinition, triggerOnPush = false) {
-    const livelyConf = this.config.lively;
-    let definition = workflowDefinition.replaceAll('%LIVELY_VERSION%', livelyConf.boundLivelyVersion);
-    if (triggerOnPush) {
-      definition = definition.replace('%ACTION_TRIGGER%', '\n  push:\n    branches:\n      - main');
-    } else definition = definition.replace('%ACTION_TRIGGER%', '');
-    if (livelyConf.repositoryIsPrivate && livelyConf.canUsePages) definition = definition.replace('%TOKEN_PERMISSIONS%', '\n  contents: read');
-    else definition = definition.replace('%TOKEN_PERMISSIONS%', '');
-    const projectDependencies = await this.generateFlatDependenciesList();
-    if (projectDependencies.length > 0) {
-      let depSetupStatements = '';
-      projectDependencies.forEach(dep => {
-        if (dep.hasRemote) {
-          const name = dep.name.replace(/.*--/, '');
-          const owner = dep.name.replace(/--.*/, '');
-          let depStatement =
-        `\n      - name: Checkout Project Dependencies
-        uses: actions/checkout@v4
-        with:
-          repository: ${owner}/${name}
-          path: local_projects/${dep.name}/
-          ssh-key: \${{ secrets.${dep.name.replaceAll('/', '_').replaceAll('-', '_')} }}`;
-          if (!dep.privateRepo) depStatement = depStatement.replace(/\n\s*ssh-key.*}}/, '');
-          depSetupStatements += depStatement;
-        }
-      });
-      definition = definition.replace('%PROJECT_DEPENDENCIES%', depSetupStatements);
-    } else definition = definition.replace('%PROJECT_DEPENDENCIES%', '');
-    return definition.replaceAll('%PROJECT_NAME%', this.fullName);
+  async fillPipelineTemplate (definition, triggerOnPush = false) {
+    const { boundLivelyVersion, repositoryIsPrivate, canUsePages } = this.config.lively;
+    const deps = (await this.generateFlatDependenciesList())
+      .filter(dep => dep.hasRemote)
+      .map(dep => {
+        const [owner, name] = [dep.name.replace(/--.*/, ''), dep.name.replace(/.*--/, '')];
+        const ssh = dep.privateRepo ? `\n          ssh-key: \${{ secrets.${dep.name.replaceAll('/', '_').replaceAll('-', '_')} }}` : '';
+        return `\n      - name: Checkout Project Dependencies\n        uses: actions/checkout@v4\n        with:\n          repository: ${owner}/${name}\n          path: local_projects/${dep.name}/${ssh}`;
+      }).join('');
+    return new TemplateStore({
+      LIVELY_VERSION: boundLivelyVersion,
+      ACTION_TRIGGER: triggerOnPush ? '\n  push:\n    branches:\n      - main' : '',
+      TOKEN_PERMISSIONS: repositoryIsPrivate && canUsePages ? '\n  contents: read' : '',
+      PROJECT_DEPENDENCIES: deps,
+      PROJECT_NAME: this.fullName
+    }, new VirtualStore({ '/tpl': definition })).get('tpl:///tpl');
   }
 
   async generateBuildScripts () {
-    const shellBuildScript = join(this.url, 'tools/build.sh');
-    await (await resource(shellBuildScript).ensureExistance()).write(buildScriptShell);
-    const mjsBuildScript = join(this.url, 'tools/build.mjs');
-    let content = buildScript;
-    content = content.replaceAll('%PROJECT_NAME%', this.fullName);
-    await (await resource(mjsBuildScript).ensureExistance()).write(content);
+    const scripts = new TemplateStore({ PROJECT_NAME: this.fullName }, new VirtualStore({ '/build.sh': buildScriptShell, '/build.mjs': buildScript }));
+    for (const f of ['build.sh', 'build.mjs']) {
+      await (await resource(join(this.url, 'tools/' + f)).ensureExistance()).write(await scripts.get('tpl:///' + f));
+    }
     const scriptDir = resolveShellDirectory(await defaultDirectory(), '..', 'local_projects', this.fullName, 'tools');
     const cmd = runCommand('chmod a+x build.sh', { cwd: scriptDir, l2lClient: ShellClientResource.defaultL2lClient });
     await cmd.whenDone();
@@ -1014,13 +1027,19 @@ export class Project {
     this.dependencyMap = null;
   }
 
+  async _projectJsFiles (alreadyRetrievedFiles = false) {
+    const filesInPackage = alreadyRetrievedFiles || await resource(this.url).asDirectory().dirList('infinity', {
+      exclude: r => r.url.includes('node_modules') || r.url.includes('.git')
+    });
+    return filesInPackage.filter(p => p.url.endsWith('.js') && !p.url.includes('/build'));
+  }
+
   async addMissingProjectDependencies (alreadyRetrievedFiles = false) {
     const availableDeps = (await Project.listAvailableProjects()).map(proj => ({ name: proj.name, version: proj.version }));
     let currentDeps = this.config.lively.projectDependencies.slice();
 
-    const filesInPackage = alreadyRetrievedFiles || await resource(this.url).asDirectory().dirList('infinity',{exclude: r => r.url.includes('node_modules') || r.url.includes('.git')});
-    const jsFilesInPackage = filesInPackage.filter(p => p.url.endsWith('.js') && !p.url.includes('/build'));
-    for (let jsFile of jsFilesInPackage) {
+    const jsFilesInPackage = await this._projectJsFiles(alreadyRetrievedFiles);
+    for (const jsFile of jsFilesInPackage) {
       const content = await jsFile.read();
       availableDeps.forEach(dep => {
         if (content.includes(dep.name) &&
@@ -1035,62 +1054,43 @@ export class Project {
   }
 
   async removeUnusedProjectDependencies (alreadyRetrievedFiles = false) {
-    let usedDeps = [];
+    const usedDeps = [];
     const currentDeps = this.config.lively.projectDependencies;
 
-    const filesInPackage = alreadyRetrievedFiles || await resource(this.url).asDirectory().dirList('infinity',{exclude: r => r.url.includes('node_modules') || r.url.includes('.git')});
-    const jsFilesInPackage = filesInPackage.filter(p => p.url.endsWith('.js') && !p.url.includes('/build'));
-    for (let jsFile of jsFilesInPackage) {
+    const jsFilesInPackage = await this._projectJsFiles(alreadyRetrievedFiles);
+    for (const jsFile of jsFilesInPackage) {
       const content = await jsFile.read();
       currentDeps.forEach(dep => {
         if (content.includes(dep.name)) usedDeps.push(dep);
       });
     }
-    if (!obj.equals(this.config.lively.projectDependencies), usedDeps) this.config.hasUnsavedChanges = true;
+    if (!obj.equals(this.config.lively.projectDependencies, usedDeps)) this.config.hasUnsavedChanges = true;
     this.config.lively.projectDependencies = usedDeps;
     return usedDeps;
   }
 
+  get _fontStore () {
+    return createFontFaceCSSStore(this.url);
+  }
+
   async addCustomFontFace (customFontObj) {
     const fontCSS = resource(this.url).join('fonts.css');
-    let fontCSSContent = await fontCSS.read();
-    const fontCSSToAdd = generateFontFaceString(customFontObj);
-    fontCSSContent = fontCSSContent + fontCSSToAdd;
-    await fontCSS.write(fontCSSContent);
+    const fontCSSContent = await fontCSS.read();
+    await fontCSS.write(fontCSSContent + generateFontFaceString(customFontObj));
   }
 
   async deleteCustomFont (fontObjToDelete, deleteFile = false) {
     const currentProjFonts = await this.retrieveProjectFontsFromCSS();
     const fontFileToDelete = resource($world.openedProject.url).join('assets/' + fontObjToDelete.fileName + '.woff2');
-    const newProjFonts = currentProjFonts.filter((projFont) => !obj.equals(projFont, fontObjToDelete));
-    let cssString = newProjFonts.map(f => generateFontFaceString(f)).join('\n');
-    cssString = fontCSSWarningString + cssString;
-    const fontCSS = resource(this.url).join('fonts.css');
+    const newProjFonts = currentProjFonts.filter(projFont => !obj.equals(projFont, fontObjToDelete));
     if (deleteFile) await fontFileToDelete.remove();
-    await fontCSS.write(cssString);
+    await this._fontStore.put(this.url + '/fonts.css', newProjFonts);
   }
 
   async retrieveProjectFontsFromCSS () {
-    const fontObjects = [];
-    const fontCSS = resource(this.url).join('fonts.css');
-    let fontCSSContent = (await fontCSS.read()).replaceAll(/\s+/g, ' ');
-
-    const matches = fontCSSContent.matchAll(/@font-face {([^}]*)}/gm);
-
-    for (let match of matches) {
-      const fontString = match[1].replaceAll(/\s+/g, ' ');
-      fontObjects.push({
-        fileName: fontString.match(/url\('.*\/(.*)\.woff2'\);/)[1],
-        fontName: fontString.match(/font-family: '(.*)'; src/)[1],
-        fontWeight: fontString.match(/font-weight: ([\s\d]*);/)?.[1].split(' ').map(i => Number.parseInt(i)) || [],
-        fontStyle: fontString.match(/font-style: ([a-z]*);/)[1],
-        unicodeRange: fontString.match(/unicode-range: ([^;]*)/)?.[1] || "''"
-      });
-    }
-    // In order to not deal with the actual CSS file when not strictly necessary, we always "cache" the latest contents in this variable.
-    // To be used mainly in `projectFonts()` below.
+    const fontObjects = await this._fontStore.get(this.url + '/fonts.css');
     this._fonts = fontObjects || [];
-    return fontObjects;
+    return this._fonts;
   }
 
   get projectFonts () {
@@ -1128,12 +1128,9 @@ export class Project {
    * @param {string} type - One of 'video', 'audio', 'image'
    */
   async getAssets (type) {
-    if (!(await resource(this.url + '/assets').exists()) || ((await resource(this.url + '/assets').dirList()).length === 0)) {
-      return false;
-    }
-    switch (type) {
-      case 'image':
-        return (await resource(this.url + '/assets').dirList()).filter(a => a.name().match(supportedImageFormats)).sort((a, b) => ('' + a).localeCompare(b));
-    }
+    const assetsDir = resource(this.url + '/assets').asDirectory();
+    const entries = await new EmptyOnMissingStore({ children: () => assetsDir.dirList() }).children(assetsDir.ref);
+    if (!entries.length) return false;
+    if (type === 'image') return entries.filter(a => a.name().match(supportedImageFormats)).sort((a, b) => ('' + a).localeCompare(b));
   }
 }

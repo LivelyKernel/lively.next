@@ -1,10 +1,13 @@
 import { ToggleModel, LightToggle, Toggle } from 'lively.components/toggle.cp.js';
 import { component } from 'lively.morphic/components/core.js';
+import { OptionalLocalStorageStore } from 'lively.resources';
 import { fun } from 'lively.lang';
+
+const offlineModeStore = new OptionalLocalStorageStore();
 
 class OfflineToggleModel extends ToggleModel {
   async viewDidLoad () {
-    if (lively.isInOfflineMode || (localStorage.getItem('LIVELY_OFFLINE_MODE') == true)) this.active = true;
+    if (lively.isInOfflineMode || (offlineModeStore.getSync('LIVELY_OFFLINE_MODE') == true)) this.active = true;
     else this.active = false;
 
     // FIXME: this is unfortunate and should be prevented somehow
@@ -15,7 +18,7 @@ class OfflineToggleModel extends ToggleModel {
 
   toggle () {
     super.toggle();
-    localStorage.setItem('LIVELY_OFFLINE_MODE', this.active ? 1 : 0);
+    offlineModeStore.putSync('LIVELY_OFFLINE_MODE', this.active ? 1 : 0);
     if (this.active) {
       fun.guardNamed('offline-enter-prompt', () => {
         return $world.inform('You are entering offline mode.\n Interactions with GitHub repositories are not available. You will not be able to update or upload projects.');

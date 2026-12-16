@@ -1,5 +1,30 @@
-import { resource } from 'lively.resources';
+import {
+  CachingStore,
+  MemoryStore,
+  JsonStore,
+  ProxyStore,
+  defaultHttpStore
+} from 'lively.resources';
 import { Path } from 'lively.lang';
+
+const npmSearchStore = new CachingStore(
+  new MemoryStore(),
+  new JsonStore(new ProxyStore(null, defaultHttpStore)),
+  { ttlMs: 30 * 1000 }
+);
+
+export async function searchNPMPackages (query) {
+  const url = `https://registry.npmjs.com/-/v1/search?text=${encodeURIComponent(query)}&size=50`;
+  const found = await npmSearchStore.get(url);
+  return found.objects.map(p => {
+    const { package: { name, version } } = p;
+    return {
+      isListItem: true,
+      string: `${name}@${version}`,
+      value: p
+    };
+  });
+}
 
 export class PackageJSONCompleter {
   isValidPrefix (prefix) {
@@ -11,7 +36,7 @@ export class PackageJSONCompleter {
     const isInDef = !!textMorph.editorPlugin.tokenAt(textMorph.cursorPosition).find(m =>
       ['dependencies', 'devDependencies'].includes(Path('key.value').get(m)));
     if (!isInDef) return [];
-    const pkgs = await doNewNPMSearch(prefix);
+    const pkgs = await searchNPMPackages(prefix);
     return pkgs.map(pkg => {
       const [completion, info] = pkg.string.split('@');
       return {
@@ -23,26 +48,4 @@ export class PackageJSONCompleter {
       };
     });
   }
-}
-
-async function doNewNPMSearch (query) {
-  // https://github.com/npm/registry/blob/master/docs/REGISTRY-API.md#get-v1search
-  // text	String	Query	❌	full-text search to apply
-  // size	integer	Query	❌	how many results should be returned (default 20, max 250)
-  // from	integer	Query	❌	offset to return results from
-  // quality	float	Query	❌	how much of an effect should quality have on search results
-  // popularity	float	Query	❌	how much of an effect should popularity have on search results
-  // maintenance	float	Query	❌	how much of an effect should maintenance have on search results
-
-  // let fields = ['name','description','keywords','author','modified','homepage','version','license','rating', "readme"]
-  const url = `https://registry.npmjs.com/-/v1/search?text=${query}&size=50`;
-  const found = await resource(url).makeProxied().readJson();
-  return found.objects.map(p => {
-    const { searchScore, package: { name, version } } = p;
-    return {
-      isListItem: true,
-      string: `${name}@${version}`,
-      value: p
-    };
-  });
 }

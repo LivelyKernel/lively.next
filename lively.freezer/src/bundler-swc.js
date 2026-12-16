@@ -9,7 +9,6 @@ import { transformSync, transform as transformAsync_, minify } from '@swc/core';
 import { existsSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createHash } from 'crypto';
 
 function hasInitializeClassRuntimeImport (code) {
   return /^\s*import\s*\{\s*initializeClass\s+as\s+initializeES6ClassForLively\s*\}\s*from\s*['"](?:livelyClassesRuntime\.js|lively\.classes\/runtime\.js)['"]\s*;?/m.test(code);
@@ -140,11 +139,11 @@ export class LivelySwcTransform {
   /**
    * Process the raw SWC result into the final output.
    */
-  _processResult (result, usedPlugin, livelyConfig) {
-    const transformedCode = usedPlugin
-      ? result.code
-      : this.applyLivelyTransformsJs(result.code, livelyConfig);
-    return { code: transformedCode, map: result.map };
+  _processResult (result, usedPlugin) {
+    if (!usedPlugin) {
+      console.warn('\x1b[33m       [!] SWC Rust plugin not compiled. Run: cd swc-plugin && cargo build --release --target wasm32-wasip1\x1b[0m');
+    }
+    return { code: result.code, map: result.map };
   }
 
   /**
@@ -265,41 +264,6 @@ export class LivelySwcTransform {
 
     return { code: result.code };
   }
-
-  /**
-   * Temporary JavaScript implementation of transforms
-   * TODO: Remove once Rust plugin is compiled and integrated
-   */
-  applyLivelyTransformsJs (code, config) {
-    console.warn('\x1b[33m       [!] Using JS fallback — Rust plugin not compiled. Run: cd swc-plugin && cargo build --release --target wasm32-wasip1\x1b[0m');
-    return code;
-  }
-
-  /**
-   * Get cache key for this transform configuration
-   */
-  getCacheKey (code, options) {
-    const hash = createHash('md5');
-    hash.update(code);
-    hash.update(JSON.stringify(options));
-    hash.update(JSON.stringify(this.options));
-    return hash.digest('hex');
-  }
-}
-
-/**
- * Factory function to create transform instance
- */
-export function createLivelySwcTransform (options) {
-  return new LivelySwcTransform(options);
-}
-
-/**
- * Standalone transform function for simple use cases
- */
-export function transformLivelyCode (code, options = {}) {
-  const transform = new LivelySwcTransform(options);
-  return transform.transform(code, options);
 }
 
 /**

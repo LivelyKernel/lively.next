@@ -64,11 +64,18 @@ const fileName = name => `/project/.github/workflows/${name}`;
   assert.throws(() => merge(custom('before-tests') + custom('before-tests'), template('before-tests')), /custom.*section|section.*custom/i);
   assert.throws(() => merge('      # lively.next:custom start before-tests\nkeep me\n', template('before-tests')), /custom.*section|section.*custom/i);
   assert.equal(merge('', template('before-tests')), template('before-tests'), 'new workflows use defaults');
+  const createWorkflow = vm.runInNewContext(
+    fs.readFileSync(path.join(projectRoot, 'templates/workflow-base.js'), 'utf8')
+      .replace(/^export function /gm, 'function ') + '\ncreateWorkflow');
+  const loadTemplate = (name, exported) => vm.runInNewContext(
+    fs.readFileSync(path.join(projectRoot, 'templates', name), 'utf8')
+      .replace(/^import .*;\n/gm, '')
+      .replace(/^export const /gm, 'const ') + '\n' + exported,
+    { createWorkflow });
   for (const [name, exported] of [
     ['test-action.js', 'workflowDefinition'], ['build-upload-action.js', 'buildRemoteScript'], ['deploy-pages-action.js', 'deployScript']
   ]) {
-    const templateSource = fs.readFileSync(path.join(projectRoot, 'templates', name), 'utf8');
-    const actual = vm.runInNewContext(templateSource.replace('export const ', 'const ') + '\n' + exported);
+    const actual = loadTemplate(name, exported);
     const id = name === 'test-action.js' ? 'before-tests' : 'before-build';
     const customized = actual.replace(custom(id).trimEnd(), custom(id, '      - run: echo keep-custom-step\n').trimEnd());
     assert.match(merge(customized, actual.replaceAll('%LIVELY_VERSION%', 'fresh-runtime')), /keep-custom-step/);
@@ -84,8 +91,7 @@ const fileName = name => `/project/.github/workflows/${name}`;
       .replace('node-version: \'24.20.0\'', 'node-version: \'20\'');
     assert.equal(merge(olderGenerated, actual), olderGenerated, 'historical generated workflows do not block an upgrade');
   }
-  const loadTemplate = (name, exported) => vm.runInNewContext(
-    fs.readFileSync(path.join(projectRoot, 'templates', name), 'utf8').replace('export const ', 'const ') + '\n' + exported);
+  const { TemplateStore, VirtualStore } = await import('lively.resources');
   const methodEnd = source.indexOf('\n  async generateBuildScripts', start);
   assert(start > 0 && methodEnd > start, 'load the real regeneration and template-filling methods');
   const saveStart = source.indexOf('  async save (');
@@ -94,6 +100,7 @@ const fileName = name => `/project/.github/workflows/${name}`;
   const GeneratedProject = vm.runInNewContext(`class Project { ${source.slice(start, methodEnd)}\n${source.slice(saveStart, saveEnd)} }; Project`, {
     lively: { isInOfflineMode: true },
     join: (...parts) => parts.join('/'),
+    TemplateStore, VirtualStore,
     workflowDefinition: loadTemplate('test-action.js', 'workflowDefinition'),
     buildRemoteScript: loadTemplate('build-upload-action.js', 'buildRemoteScript'),
     deployScript: loadTemplate('deploy-pages-action.js', 'deployScript'),

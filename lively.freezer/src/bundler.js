@@ -59,7 +59,6 @@ const CLASS_INSTRUMENTATION_MODULES = [
   'lively.bindings',
   'lively-system-interface', // required to make inspector serializable
   'typeshift.components',
-  'lively.collab',
   'https://jspm.dev/npm:rollup@2.28.2' // this contains a bunch of class definitions which right now screws up the closure compiler
 ];
 
@@ -878,7 +877,7 @@ export default class LivelyRollup {
     // We use the string 'projectAsset' there in regular code to enable correct reconciliation.
     const modulePath = id.replace(/\\/g, '/');
     if (!modulePath.includes('lively.ide/components/helpers.js')) {
-      const projectAssetRegex = /projectAsset\('(?<assetName>.*)'\)/g;
+      const projectAssetRegex = /projectAsset\('(?<assetName>[^']*)'(?:,\s*import\.meta\.url)?\)/g;
       const projectPath = modulePath.match(/^(.*\/local_projects\/([^/]+)\/)/);
       const currentlyTransformedProject = projectPath?.[2];
 

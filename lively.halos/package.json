@@ -11,7 +11,6 @@
     "lively.graphics": "workspace:*",
     "lively.components": "workspace:*",
     "lively.lang": "workspace:*",
-    "svg-intersections": "0.2.5",
     "lively.modules": "workspace:*",
     "lively.ide": "workspace:*",
     "lively.resources": "workspace:*",

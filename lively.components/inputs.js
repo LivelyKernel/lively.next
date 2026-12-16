@@ -2,7 +2,13 @@ import { Morph, part, Range, Icon, morph, HTMLMorph, Text, ViewModel } from 'liv
 import { pt, Rectangle, Color } from 'lively.graphics';
 import { signal, connect, noUpdate } from 'lively.bindings';
 import { arr, obj, num } from 'lively.lang';
+import { JsonStore, PrefixStore, OptionalLocalStorageStore } from 'lively.resources';
 import { InputLineError } from './helpers.cp.js';
+
+const inputHistoryStore = new JsonStore(
+  new PrefixStore('lively.morphic-inputline-', new OptionalLocalStorageStore()),
+  { safe: true, defaultValue: null }
+);
 
 export class InputLine extends Text {
   /*
@@ -53,19 +59,12 @@ export class InputLine extends Text {
 */
 
   static getHistoryFromLocalSorage (id) {
-    if (typeof localStorage === 'undefined') return null;
-    try {
-      const hist = localStorage.getItem('lively.morphic-inputline-' + id);
-      return hist ? JSON.parse(hist) : null;
-    } catch (e) {
-      return null;
-    }
+    return inputHistoryStore.getSync(String(id)) ?? null;
   }
 
   static addHistoryToLocalStorage (id, hist) {
-    if (typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem('lively.morphic-inputline-' + id, JSON.stringify(hist));
+      inputHistoryStore.putSync(String(id), hist);
     } catch (e) { console.error(e); } // eslint-disable-line no-console
   }
 
@@ -429,29 +428,6 @@ export class InputLine extends Text {
       { keys: 'Alt-Shift-H', command: 'remove items from history' }
     ]);
   }
-
-  // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-  // html export
-  htmlExport_transformNode (node) {
-    const doc = node.getRootNode();
-    const input = doc.createElement('input');
-    const textCSSProps = [
-      'padding',
-      'font-family',
-      'font-weight',
-      'font-style',
-      'text-decoration',
-      'font-size',
-      'color'];
-    const textLayer = node.querySelector('.newtext-text-layer.actual');
-    input.id = node.id; input.className = node.className;
-    input.style = node.style.cssText;
-    Object.assign(input.style, obj.select(textLayer.style, textCSSProps));
-    input.placeholder = this.placeholder;
-    input.type = 'text';
-    input.autocomplete = input.name = this.name.replace(/[\s"]/g, '-');
-    return input;
-  }
 }
 
 // var i = new PasswordInputLine().openInWorld();
@@ -662,35 +638,5 @@ export class PasswordInputLine extends HTMLMorph {
       { keys: 'Enter', command: 'accept input' },
       { keys: { mac: 'Meta-S', win: 'Ctrl-S' }, command: 'accept input' }
     ]);
-  }
-
-  htmlExport_transformNode (node) {
-    const doc = node.getRootNode();
-    const wrapper = doc.createElement('div');
-    let oldInput = node.querySelector('input');
-    const input = doc.createElement('input');
-    const textCSSProps = [
-      'padding',
-      'font-family',
-      'font-weight',
-      'font-style',
-      'text-decoration',
-      'font-size',
-      'border-radius',
-      'color'];
-    if (oldInput.childNodes[0] && oldInput.childNodes[0].tagName === 'INPUT') { oldInput = oldInput.childNodes[0]; }
-    input.id = node.id; input.className = node.className;
-    wrapper.style = node.style.cssText;
-    Object.assign(input.style, obj.select(oldInput.style, textCSSProps));
-    input.style.position = 'absolute';
-    input.style.width = node.style.width;
-    input.style.height = node.style.height;
-    input.style['border-width'] = node.style['border-width'];
-    input.placeholder = this.placeholder;
-    input.type = 'password';
-    input.autocomplete = input.name = this.name.replace(/[\s"]/g, '-');
-    wrapper.appendChild(input);
-    wrapper.appendChild(node.childNodes[1]);
-    return wrapper;
   }
 }

@@ -18,15 +18,9 @@
   "lively.components",
   "lively.ide",
   "lively.halos",
-  "lively.user",
   "lively.2lively",
-  "lively.changesets",
-  "lively.git",
   "lively.server",
   "lively.shell",
-  "lively.collab",
-  "lively.traits",
   "lively.freezer",
-  "lively.headless",
-  "lively.keyboard"
+  "lively.headless"
 ]

@@ -12,8 +12,14 @@ const sliceOf = (text, from, to) => {
   assert(start > 0 && end > start, `load the real methods from ${from.trim()}`);
   return text.slice(start, end);
 };
+const createWorkflow = vm.runInNewContext(
+  fs.readFileSync(path.join(projectRoot, 'templates/workflow-base.js'), 'utf8')
+    .replace(/^export function /gm, 'function ') + '\ncreateWorkflow');
 const loadTemplate = (name, exported) => vm.runInNewContext(
-  fs.readFileSync(path.join(projectRoot, 'templates', name), 'utf8').replace('export const ', 'const ') + '\n' + exported);
+  fs.readFileSync(path.join(projectRoot, 'templates', name), 'utf8')
+    .replace(/^import .*;\n/gm, '')
+    .replace(/^export const /gm, 'const ') + '\n' + exported,
+  { createWorkflow });
 const customizations = vm.runInNewContext(fs.readFileSync(path.join(projectRoot, 'templates/workflow-customizations.js'), 'utf8')
   .replace(/^export function /gm, 'function ') + '\n({ preserveWorkflowCustomizations, haveSameCustomSections })');
 
@@ -22,14 +28,15 @@ const RUNNING = '1234567abcdef';
 const statuses = [];
 const informs = [];
 const repos = [];
-let repo, relation, storedPin;
-const Project = vm.runInNewContext(`class Project {
+let repo, relation, storedPin, Project;
+const createProjectClass = ({ TemplateStore, VirtualStore }) => vm.runInNewContext(`class Project {
 ${sliceOf(source, '  static async resetConfigFiles (', '\n  static async pullUpstreamChangesIfRemote')}
 ${sliceOf(source, '  async bindAgainstCurrentLivelyVersion (', '\n  addRemoteConfig (')}
 ${sliceOf(source, '  async regeneratePipelines (', '\n  async generateBuildScripts')}
 }; Project`, {
   lively: { isInOfflineMode: true },
   join: (...parts) => path.join(...parts),
+  TemplateStore, VirtualStore,
   workflowDefinition: loadTemplate('test-action.js', 'workflowDefinition'),
   buildRemoteScript: loadTemplate('build-upload-action.js', 'buildRemoteScript'),
   deployScript: loadTemplate('deploy-pages-action.js', 'deployScript'),
@@ -122,6 +129,7 @@ const withCustomStep = text => text.replace(/^([ \t]*)# lively.next:custom end a
 const withoutEndMarker = text => text.replace(/\n[ \t]*# lively.next:custom end after-tests/, '');
 
 (async () => {
+  Project = createProjectClass(await import('lively.resources'));
   for (const [label, versionRelation] of [['confirmed version change', '0\t2'], ['overwritten version', '']]) {
     relation = versionRelation;
 

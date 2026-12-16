@@ -1,6 +1,7 @@
 /* global System, process */
 import { Rectangle, Color } from 'lively.graphics';
 import { joinPath } from 'lively.lang/string.js';
+import { parseQuery } from 'lively.resources';
 
 // fixme: we are now using baseURL for 2 different purposes.
 // 1.) Endpoint for loading a currently frozen part from
@@ -19,26 +20,7 @@ if (typeof $world !== 'undefined') {
 function parseURLQuery () {
   if (typeof document === 'undefined' || !document.location) return {};
   const search = (document.location.hash || document.location.search).slice(1);
-  const args = search && search.split('&');
-  const options = {};
-  if (args) {
-    for (let i = 0; i < args.length; i++) {
-      const keyAndVal = args[i].split('=');
-      const key = keyAndVal[0];
-      let val = true;
-      if (keyAndVal.length > 1) {
-        val = decodeURIComponent(keyAndVal.slice(1).join('='));
-        if (val.match(/^(true|false|null|[0-9"[{].*)$/)) {
-          try { val = JSON.parse(val); } catch (e) {
-            if (val[0] === '[') val = val.slice(1, -1).split(','); // handle string arrays
-            // if not JSON use string itself
-          }
-        }
-      }
-      options[key] = val;
-    }
-  }
-  return options;
+  return search ? parseQuery('?' + search) : {};
 }
 
 function detectScrollbarWidth () {

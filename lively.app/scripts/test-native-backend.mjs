@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
+import zlib from 'node:zlib';
 
 const executable = process.argv[2] && path.resolve(process.argv[2]);
 if (!executable) throw new Error('Pass an NW.js executable with no adjacent app manifest');
@@ -189,6 +190,8 @@ const request = async (method, action, args) => {
     assert.equal(await evaluate('(async()=>{const mod=await System.import(' + JSON.stringify(moduleURL) + ');return mod.answer;})()'), 23);
     assert.equal(await evaluate('(async()=>{const modules=await System.import("lively.modules");await modules.module(' + JSON.stringify(moduleURL) + ').changeSource("export let answer = 42;");return (await System.import(' + JSON.stringify(moduleURL) + ')).answer;})()'), 42,
       'Lazily imported loader must preserve live editing');
+    const fetchCheck = await evaluate('(async()=>{const {nodeHttpFetch}=await import(' + JSON.stringify(pathToFileURL(require('node:path').join(config.root, 'lively.server', 'plugins', 'lib-lookup.js')).href) + ');const bodies=await Promise.all(Array.from({length:24},()=>nodeHttpFetch(' + JSON.stringify(config.remoteURL + '/brotli-chunk') + ').then(r=>r.arrayBuffer())));return {count:bodies.length,lengths:[...new Set(bodies.map(b=>b.byteLength))]};})()');
+    assert.deepEqual(fetchCheck, { count: 24, lengths: [65536] }, 'Concurrent Brotli nodeHttpFetch stalled in native worker: ' + JSON.stringify(fetchCheck));
     nw.Window.open(config.remoteURL, { show: false });
     let ticks = 0, longest = 0, previous = Date.now();
     const timer = setInterval(() => { const now = Date.now(); longest = Math.max(longest, now - previous); previous = now; ticks++; }, 20);
@@ -289,7 +292,13 @@ const request = async (method, action, args) => {
 // This HTTP server is an untrusted-page fixture in the test runner, outside NW.js.
 // Enabling Node in local workers must not grant Node to remote pages or workers.
 let remoteState;
+const brotliFixture = zlib.brotliCompressSync(Buffer.alloc(65536, 0x61));
 const remoteServer = createServer((req, res) => {
+  if (req.url === '/brotli-chunk') {
+    res.writeHead(200, { 'Content-Type': 'application/javascript', 'Content-Encoding': 'br' });
+    res.end(brotliFixture);
+    return;
+  }
   if (req.url === '/result') {
     let text = '';
     req.on('data', data => { text += data; });
@@ -330,6 +339,7 @@ try {
     console.log(`Native backend ${mode}: NW.js ${state.nw}, Node ${state.node}, ${state.adapters.length} persistent databases; no TCP/HTTP listener${state.ticks ? `; ${state.ticks} UI ticks during 1.5 s of worker CPU, longest ${state.longest} ms` : ''}`);
   }
 } finally {
+  remoteServer.closeAllConnections?.();
   await new Promise(resolve => remoteServer.close(resolve));
   await fs.promises.rm(fixture, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

@@ -1,5 +1,4 @@
 import { num, string, grid } from 'lively.lang';
-import { cssLengthToPixels } from './convert-css-length.js';
 
 export function rect (arg1, arg2, arg3, arg4) {
   // arg1 and arg2 can be location and corner or
@@ -305,20 +304,9 @@ export class Rectangle {
   }
 
   static fromElement (element) {
-    // FIXME
     if (typeof element.getBoundingClientRect === 'function') {
       const b = element.getBoundingClientRect();
       return rect(b.left, b.top, b.width, b.height);
-    } else if (element.namespaceURI === 'http://www.w3.org/1999/xhtml') {
-      const x = cssLengthToPixels(element.style.left || '0px');
-      const y = cssLengthToPixels(element.style.top || '0px');
-      const width = cssLengthToPixels(element.style.width || '0px');
-      const height = cssLengthToPixels(element.style.hieght || '0px');
-      return new Rectangle(x, y, width, height);
-    }
-    if (element.namespaceURI === 'http://www.w3.org/2000/svg') {
-      return new Rectangle(element.x.baseVal.value, element.y.baseVal.value,
-        element.width.baseVal.value, element.height.baseVal.value);
     }
     throw new Error('Cannot create Rectangle from ' + element);
   }

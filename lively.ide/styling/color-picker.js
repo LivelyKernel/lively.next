@@ -8,8 +8,6 @@ import { string, arr, num } from 'lively.lang';
 import { delay } from 'lively.lang/promise.js';
 import { guardNamed } from 'lively.lang/function.js';
 
-const WHEEL_URL = '/lively.ide/assets/color-wheel.png';
-
 export class ColorInputModel extends ViewModel {
   static get properties () {
     return {

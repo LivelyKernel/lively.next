@@ -1,10 +1,29 @@
 /* global System,babel */
 export { default as Resource } from './src/resource.js';
-import { unregisterExtension, registerExtension, parseQuery, extensions, createFiles, resource } from './src/helpers.js';
+export { Reference } from './src/reference.js';
+export { AbstractStore, PassThroughStore, MountStore, rootMountStore, mount, unmount, storeFor } from './src/store.js';
+export { MemoryStore, VirtualStore, BrowserStorageStore, OptionalLocalStorageStore, IndexedDBStore } from './src/stores.js';
+export {
+  PathMappingStore, PrefixStore, ShardStore, ChrootGuardStore, AliasStore, HierarchicalStore,
+  CachingStore, InFlightCoalescingStore, SerializedQueueStore, ConcurrencyLimitStore,
+  FallbackStore, OverlayStore, ReadOnlyStore, DefaultValueStore, EmptyOnMissingStore,
+  RetryStore, ProxyStore, HeaderStore, AutoMkdirStore, AtomicStagingStore,
+  TemplateStore, PatchingStore, CodecStore, JsonStore, NotifyingStore, RPCActionStore
+} from './src/combinators.js';
+export {
+  WRITE_ON_STREAM, WriteStream, FilterStream, StringSink, BufferSink, ObjectCollectorSink,
+  NodeWritableSink, ResourceByteSink, StoreWriteSink, JsonWriteStream, ProgressFilter,
+  encodeUTF8, decodeUTF8, sha1Hex, streamTo
+} from './src/streams.js';
+export { HttpWebDAVStore, defaultHttpStore } from './src/http-resource.js';
+export { FileStore, defaultFileStore } from './src/fs-resource.js';
+
+import { unregisterExtension, registerExtension, parseQuery, stringifyQuery, extensions, createFiles, resource } from './src/helpers.js';
 import { resourceExtension as httpResourceExtension } from './src/http-resource.js';
 import { resourceExtension as fileResourceExtension } from './src/fs-resource.js';
 import { resourceExtension as localResourceExtension } from './src/local-resource.js';
 import { resourceExtension as esmResourceExtension } from './src/esm-resource.js';
+import { ObjectCollectorSink, streamTo } from './src/streams.js';
 import { waitFor } from 'lively.lang/promise.js';
 
 registerExtension(localResourceExtension);
@@ -13,35 +32,26 @@ registerExtension(fileResourceExtension);
 registerExtension(esmResourceExtension);
 
 export async function createFileSpec (baseDir, depth = 'infinity', opts) {
-  let files = await baseDir.dirList(depth, opts); let spec = {};
-  for (let file of files) {
-    let content = file.isDirectory() ? {} : await file.read();
-    let path = file.asFile().relativePathFrom(baseDir).split('/');
+  const dir = resource(baseDir).asDirectory();
+  if (depth === 'infinity' || depth === Infinity) return (await streamTo(dir, new ObjectCollectorSink())) || {};
+  const spec = {};
+  for (const file of await dir.dirList(depth, opts)) {
+    const parts = file.asFile().relativePathFrom(dir).split('/');
     let parentDir = spec;
-    for (let pathPart of path.slice(0, -1)) {
-      if (!parentDir[pathPart]) parentDir[pathPart] = {};
-      parentDir = parentDir[pathPart];
-    }
-    parentDir[path[path.length - 1]] = content;
+    for (const part of parts.slice(0, -1)) parentDir = (parentDir[part] ||= {});
+    parentDir[parts[parts.length - 1]] = file.isDirectory() ? {} : await file.read();
   }
   return spec;
 }
 
 export async function importModuleViaNative (url) {
-  const { newUUID } = await System.import('lively.lang/string.js')
-  let parentNode = document.head;
-  let xmlNamespace = parentNode.namespaceURI;
-  let useBabelJsForScriptLoad = false;
-  let SVGNamespace = 'http://www.w3.org/2000/svg';
-  let evalId = newUUID();
-  let XLINKNamespace = 'http://www.w3.org/1999/xlink';
-
-  let script = document.createElementNS(xmlNamespace, 'script');
-
+  const { newUUID } = await System.import('lively.lang/string.js');
+  const parentNode = document.head;
+  const evalId = newUUID();
+  const script = document.createElementNS(parentNode.namespaceURI, 'script');
   script.setAttribute('type', 'module');
   parentNode.appendChild(script);
   script.innerText = `import * as m from '${url}'; window['${evalId}'] = m;`;
-
   script.setAttributeNS(null, 'async', true);
   const mod = await waitFor(30 * 1000, () => window[evalId]);
   delete window[evalId];
@@ -50,31 +60,18 @@ export async function importModuleViaNative (url) {
 }
 
 export function loadViaScript (url) {
-  // load JS code by inserting a <script src="..." /> tag into the
-  // DOM. This allows cross domain script loading and JSONP
-
-  let parentNode = document.head;
-  let xmlNamespace = parentNode.namespaceURI;
-  let useBabelJsForScriptLoad = false;
-  let SVGNamespace = 'http://www.w3.org/2000/svg';
-  let XLINKNamespace = 'http://www.w3.org/1999/xlink';
-
+  const parentNode = document.head;
+  const xmlNamespace = parentNode.namespaceURI;
+  const SVGNamespace = 'http://www.w3.org/2000/svg';
+  const XLINKNamespace = 'http://www.w3.org/1999/xlink';
   return new Promise((resolve, reject) => {
-    let script = document.createElementNS(xmlNamespace, 'script');
-
-    if (useBabelJsForScriptLoad && typeof babel !== 'undefined') {
-      script.setAttribute('type', 'text/babel');
-    } else {
-      script.setAttribute('type', 'text/ecmascript');
-    }
-
+    const script = document.createElementNS(xmlNamespace, 'script');
+    script.setAttribute('type', 'text/ecmascript');
     parentNode.appendChild(script);
     script.setAttributeNS(null, 'id', url);
-
     script.namespaceURI === SVGNamespace
       ? script.setAttributeNS(XLINKNamespace, 'href', url)
       : script.setAttribute('src', url);
-
     script.onload = resolve;
     script.onerror = reject;
     script.setAttributeNS(null, 'async', true);
@@ -82,36 +79,7 @@ export function loadViaScript (url) {
 }
 
 export async function ensureFetch () {
-  /*
-    Usage like
-
-    if (typeof fetch === "undefined" && typeof lively !== "undefined" && lively.resources) {
-      console.log("Installing fetch polyfill...")
-      lively.resources.ensureFetch().then(function() {
-        console.log("fetch polyfill installed")
-      }).catch(function(err) {
-        console.error("Error installing fetch:");
-        console.error(err);
-      });
-    }
-  */
-
-  if ('fetch' in System.global && 'Headers' in System.global) return Promise.resolve();
-  let thisModuleId = System.decanonicalize('lively.resources');
-  const env = System.get('@system-env');
-  const isNode = !!env.node && !env.browser && !env.nw;
-  let fetchInterface;
-  if (isNode) {
-    try {
-      fetchInterface = System._nodeRequire('fetch-ponyfill');
-    } catch (err) {
-      let moduleId = (await System.normalize('fetch-ponyfill', thisModuleId)).replace('file://', '');
-      ({ default: fetchInterface } = await System.import(moduleId));
-    }
-  } else {
-    fetchInterface = await System.import('fetch-ponyfill', thisModuleId);
-  }
-  Object.assign(System.global, fetchInterface());
+  return Promise.resolve();
 }
 
-export { registerExtension, unregisterExtension, parseQuery, extensions, createFiles, resource };
+export { registerExtension, unregisterExtension, parseQuery, stringifyQuery, extensions, createFiles, resource };
