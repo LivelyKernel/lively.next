@@ -1,7 +1,7 @@
 /* global fetch */
 import { ViewModel, ShadowObject, Image, Icon, Label, TilingLayout, component } from 'lively.morphic';
 import { pt, Color } from 'lively.graphics';
-import { currentUser, isUserLoggedIn, clearUserData, clearAllUserData, storeCurrentUser, storeCurrentUsersOrganizations, currentUserToken, storeCurrentUserToken } from 'lively.user';
+import { currentUser, isUserLoggedIn, clearUserData, clearAllUserData, storeCurrentUser, storeCurrentUsersOrganizations, currentUserToken, storeCurrentUserToken, createGitHubRestStore } from 'lively.user';
 import { signal } from 'lively.bindings';
 import { runCommand } from 'lively.ide/shell/shell-interface.js';
 import { StatusMessageError } from 'lively.halos/components/messages.cp.js';
@@ -276,34 +276,14 @@ export class UserFlapModel extends ViewModel {
   }
 
   async retrieveGithubUserData () {
-    const token = currentUserToken();
-    // retrieve general data about the authenticated user
-    const userRes = await fetch('https://api.github.com/user', {
-      headers: {
-        accept: 'application/vnd.github+json',
-        authorization: `Bearer ${token}`,
-        'X-GitHub-Api-Version': '2022-11-28'
-      }
-    });
-    const userData = await userRes.json();
-    // provided token is not valid, purge all data and reset login status throughout user flap
-    if (userData.status === '401') {
+    const githubApi = createGitHubRestStore();
+    const userData = await githubApi.get('gh:///user', { errorOnHTTPStatusCodes: false });
+    if (userData?.status === '401') {
       this.logout();
       return false;
     }
-
-    // retrieve the organizations in which the authenticated user is a member
-    const orgsForUserRes = await fetch('https://api.github.com/user/orgs', {
-      headers: {
-        accept: 'application/vnd.github+json',
-        authorization: `Bearer ${token}`,
-        'X-GitHub-Api-Version': '2022-11-28'
-
-      }
-    });
-    const orgsForUser = await orgsForUserRes.json();
-    const orgNames = orgsForUser.map(org => org.login);
-    storeCurrentUsersOrganizations(orgNames);
+    const orgsForUser = await githubApi.get('gh:///user/orgs', { errorOnHTTPStatusCodes: false });
+    storeCurrentUsersOrganizations(orgsForUser.map(org => org.login));
     storeCurrentUser(userData);
     return true;
   }

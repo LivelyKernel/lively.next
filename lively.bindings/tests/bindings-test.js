@@ -235,29 +235,6 @@ describe('converter', () => {
     expect(3).equals(obj2.value);
   });
 
-  xit('error when converter references environment', function () {
-    let obj1 = {}; let obj2 = {}; let externalVal = 42; let world = $world;
-    connect(obj1, 'value', obj2, 'value',
-      { converter: function (val) { return val + externalVal; } });
-    // mock worlds error displaying for this test's extent,
-    // to not have errors displayed on test runs
-    // try-catch directly around obj1.value does not work:
-    // error does not happen on top of this frame
-    let originalSetStatusMessage = world.setStatusMessage;
-    let numberOfErrorMessages = 0;
-    try {
-      world.setStatusMessage = function () { numberOfErrorMessages++; };
-      obj1.value = 2;
-    } catch (e) {
-      world.setStatusMessage = originalSetStatusMessage;
-      throw e;
-    }
-    // necessary when test wasn't successful - i.e. no errors
-    world.setStatusMessage = originalSetStatusMessage;
-    expect(1).equals(numberOfErrorMessages,
-      'no error when using external val in converter');
-  });
-
   it('new connection replaces old', function () {
     let obj1 = {};
     let obj2 = {};
@@ -571,22 +548,6 @@ describe('method connections', () => {
     obj.setX('FOO');
     expect('FOO').equals(obj.y);
     expect('FOO').equals(obj.z);
-  });
-
-  xit('connect and then update method script', function () {
-    let obj = { value: 0 }; let target1 = {}; let target2 = {};
-
-    (function update () { return this.value += 1; }).asScriptOf(obj);
-
-    connect(obj, 'update', target1, 'value');
-    connect(obj, 'update', target2, 'value');
-
-    (function update () { return this.value += 1; }).asScriptOf(obj);
-
-    obj.update();
-
-    expect(1).equals(target1.value, 'target1');
-    expect(1).equals(target2.value, 'target2');
   });
 });
 

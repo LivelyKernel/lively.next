@@ -1,5 +1,4 @@
 export { default as Database } from './database.js';
-import { default as ObjectDB, ObjectDBInterface, ObjectDBHTTPInterface } from './objectdb.js';
-// to trigger resource extension
+export { default as ObjectDB, ObjectDBInterface, ObjectDBHTTPInterface, objectDBActionSchema } from './objectdb.js';
+export { createObjectDBActionStore, serializeObjectDBError, handleObjectDBRequest, registerObjectDBResource, nativeObjectDBURL } from './objectdb-resource.js';
 import './storage-resource.js';
-export { ObjectDB, ObjectDBInterface, ObjectDBHTTPInterface };

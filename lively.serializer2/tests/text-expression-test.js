@@ -1,9 +1,15 @@
-/* global describe, it */
+/* global System, describe, before, it */
 import { expect } from 'mocha-es6';
-import { morph } from 'lively.morphic';
 import ExpressionSerializer, { serializeSpec } from '../plugins/expression-serializer.js';
 
-describe('text expression serialization', () => {
+describe('text expression serialization', function () {
+  let morph;
+
+  before(async function () {
+    if (System.get('@system-env').node) return this.skip();
+    ({ morph } = await System.import('lively.morphic'));
+  });
+
   for (const text of ['line1\nline2', 'a\r\nb', 'C:\\temp\nnext']) {
     it('round-trips line terminators ' + JSON.stringify(text), () => {
       const label = morph({ type: 'label', textAndAttributes: [text, { fontWeight: 'bold' }] });

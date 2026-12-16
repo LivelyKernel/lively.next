@@ -197,11 +197,9 @@ export const TITLE = 'lively.next';
 export const WORLD_CLASS = World;
 
 export const EXCLUDED_MODULES = [
-  'lively.collab',
   'mocha-es6', 'mocha', 'picomatch', // references old lgtg that breaks the build
   'path-is-absolute', 'fs.realpath', 'rollup', // has a dist file that cant be parsed by rollup
   '@babel/preset-env',
-  '@babel/plugin-syntax-import-meta',
   '@rollup/plugin-json',
   '@rollup/plugin-commonjs',
   'rollup-plugin-polyfill-node',

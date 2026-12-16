@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { preparePackagedSources } = require('./package-payload.cjs');
+const { preparePackagedSources, pathIsInside } = require('./package-payload.cjs');
 
 const VELOPACK_PACKAGE = 'velopack';
 const WINDOWS_HELPER_ENV = 'LIVELY_VELOPACK_HELPER';
@@ -107,11 +107,6 @@ function createManager (Velopack, source, channel, locator) {
   return new Velopack.UpdateManager(source, options, locator || undefined);
 }
 
-function pathIsInside (candidate, parent) {
-  const rel = path.relative(parent, candidate);
-  return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 function ancestorAppBundles (start) {
   if (!start) return [];
 
@@ -150,7 +145,7 @@ function appBundleForRootDir (rootDir) {
   if (resolvedRoot) {
     const rootBundle = candidates.find(bundle => {
       const appNwDir = path.join(bundle, 'Contents', 'Resources', 'app.nw');
-      return pathIsInside(resolvedRoot, appNwDir);
+      return pathIsInside(appNwDir, resolvedRoot);
     });
     if (rootBundle) return rootBundle;
   }
@@ -784,5 +779,6 @@ module.exports = {
   runVelopackStartup,
   loadVelopack,
   appBundleForRootDir,
-  createVelopackLocator
+  createVelopackLocator,
+  serializableError
 };

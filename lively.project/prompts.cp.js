@@ -11,7 +11,7 @@ import { SaveWorldDialog } from 'lively.ide/studio/dialogs.cp.js';
 import { without } from 'lively.morphic/components/core.js';
 import { Label } from 'lively.morphic/text/label.js';
 import { Checkbox, LabeledCheckboxLight } from 'lively.components';
-import { currentUserToken, isUserLoggedIn, currentUsersOrganizations, currentUsername } from 'lively.user';
+import { currentUserToken, isUserLoggedIn, currentUsersOrganizations, currentUsername, createGitHubRestStore } from 'lively.user';
 import { Project } from 'lively.project';
 import { StatusMessageError, StatusMessageConfirm } from 'lively.halos/components/messages.cp.js';
 import { EnumSelector } from 'lively.ide/studio/shared.cp.js';
@@ -234,24 +234,14 @@ class ProjectCreationPromptModel extends AbstractPromptModel {
           return;
         }
 
-        if (createNewRemote) {
-          const remoteRes = await fetch(`https://api.github.com/repos/${repoOwner}/${enteredName}`, {
-            method: 'GET',
-            headers: {
-              accept: 'application/vnd.github+json',
-              authorization: `Bearer ${currentUserToken()}`,
-              'X-GitHub-Api-Version': '2022-11-28'
-            }
-          });
-          if (remoteRes.status === 200) {
-            li.remove();
-            li = null;
-            this.enableButtons();
-            this.view.setStatusMessage('A repository with this name already exists on GitHub.', StatusMessageError);
-            projectName.textString = '';
-            projectName.indicateError('project name needs to be unique');
-            return;
-          }
+        if (createNewRemote && await createGitHubRestStore().get(`gh:///repos/${repoOwner}/${enteredName}`).then(() => true, () => false)) {
+          li.remove();
+          li = null;
+          this.enableButtons();
+          this.view.setStatusMessage('A repository with this name already exists on GitHub.', StatusMessageError);
+          projectName.textString = '';
+          projectName.indicateError('project name needs to be unique');
+          return;
         }
 
         createdProject = new Project(enteredName, { author: currentUsername(), description: description.textString, repoOwner: repoOwner });
@@ -392,15 +382,7 @@ class RepoCreationPromptModel extends AbstractPromptModel {
 
       try {
         const proj = this.project;
-        const remoteRes = await fetch(`https://api.github.com/repos/${proj.repoOwner}/${proj.name}`, {
-          method: 'GET',
-          headers: {
-            accept: 'application/vnd.github+json',
-            authorization: `Bearer ${currentUserToken()}`,
-            'X-GitHub-Api-Version': '2022-11-28'
-          }
-        });
-        if (remoteRes.status === 200) {
+        if (await createGitHubRestStore().get(`gh:///repos/${proj.repoOwner}/${proj.name}`).then(() => true, () => false)) {
           li.remove();
           li = null;
           this.view.setStatusMessage('A repository with this name already exists on GitHub.', StatusMessageError);

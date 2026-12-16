@@ -3,9 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { exec } from "./shell-exec.js";
-import { Package } from "./package.js";
 import { resource } from 'lively.resources';
-import { promise } from 'lively.lang';
 
 const require = createRequire(import.meta.url);
 const { discoverPackageRootPaths } = require('./helpers.cjs');
@@ -106,19 +104,10 @@ export async function install(baseDir) {
 
   let step1_ensureDirectories = true,
       step6_setupObjectDB = true,
-      step6_syncWithObjectDB = false,
       step7_setupAssets = true,
       step9_createImportMap = true;
 
   try {
-
-    // FIXME
-    if (false && hasUI) {
-      $world.openSystemConsole();
-      await promise.delay(300)
-      $world.get("LogMessages").targetMorph.clear();
-      var indicator = $world.showLoadingIndicatorFor($world, "lively install");
-    }
 
     // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
     // reading package spec + init base dir
@@ -129,11 +118,7 @@ export async function install(baseDir) {
     }
 
     var knownProjects = await readPackageSpec(packageSpecFile),
-        packages = await Promise.all(knownProjects.map(spec =>
-          new Package(join(baseDir, spec.name), spec, installLog).readConfig()));
-
-
-    var pBar = false && hasUI && $world.addProgressBar();
+        packages = knownProjects.map(spec => ({ name: spec.name }));
 
     // Bun has installed the workspace before this module is imported.
     // by this time, all of the dependencies have been installed, and we can import them now
@@ -154,13 +139,6 @@ export async function install(baseDir) {
     }
     spinner.stop();
     log.step(`System initialized (${elapsed(tInit)})`);
-
-    // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-    // ObjectDB sync
-    // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-    if (step6_syncWithObjectDB) {
-      await replicateObjectDB(baseDir);
-    }
 
     // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
     // initial world files
@@ -218,10 +196,6 @@ export async function install(baseDir) {
 
     // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 
-    pBar && pBar.remove();
-    indicator && indicator.remove();
-
-    var livelyServerDir = baseDir
     if (hasUI) {
       $world.inform("Packages successfully updated!\n" + packages.map(ea => ea.name).join("\n"));
     }
@@ -234,8 +208,6 @@ export async function install(baseDir) {
 
   } finally {
     resource(join(baseDir, "lively.installer.log")).write(installLog.join(""));
-    pBar && pBar.remove();
-    indicator && indicator.remove();
 
     process.exit(errored ? 1 : 0);
   }
@@ -361,35 +333,4 @@ async function setupObjectDB(baseDir) {
   await resource(baseDir).join("lively.morphic/objectdb/morphicdb/snapshots/").ensureExistance();
   await resource(baseDir).join("lively.morphic/objectdb/morphicdb-commits/").ensureExistance();
   await resource(baseDir).join("lively.morphic/objectdb/morphicdb-version-graph/").ensureExistance();
-}
-
-async function replicateObjectDB(baseDir) {
-  let config = await System.import(resource(baseDir).join("config.js").url);
-  log.step(`Syncing ObjectDB from ${resource(config.remoteCommitDB).host()}...`);
-
-  console.time("   replication");
-
-  let remoteCommitDB = Database.ensureDB(config.remoteCommitDB),
-      remoteVersionDB = Database.ensureDB(config.remoteVersionDB),
-      toSnapshotLocation = resource(config.remoteSnapshotLocation);
-
-  try {
-
-    let db = ObjectDB.named("lively.morphic/objectdb/morphicdb", {
-      snapshotLocation: resource(System.decanonicalize(baseDir + "/lively.morphic/objectdb/morphicdb/snapshots/"))
-    });
-
-    let sync = db.replicateFrom(remoteCommitDB, remoteVersionDB, toSnapshotLocation, {debug: false, retry: true, live: true});
-
-    await sync.whenPaused();
-    await sync.safeStop();
-    await sync.waitForIt();
-
-    await db.close();
-    await remoteVersionDB.close();
-    await remoteCommitDB.close();
-
-  } finally {
-    console.timeEnd("   replication");
-  }
 }

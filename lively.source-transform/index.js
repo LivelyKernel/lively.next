@@ -1,25 +1,11 @@
 /* global global, babel */
 import { parseFunction, parse, stringify, ReplaceVisitor, nodes } from 'lively.ast';
 import { QueryReplaceManyVisitor } from 'lively.ast/lib/visitors.js';
-import catchBinding from '@babel/plugin-syntax-import-meta';
-import importMeta from '@babel/plugin-syntax-import-meta';
 
 import * as capturing from './capturing.js';
 import { topLevelDeclsAndRefs, queryNodes } from 'lively.ast/lib/query.js';
 import { arr } from 'lively.lang';
 export { capturing };
-
-// fixme: this is a sort of bad placement
-
-function ensureOptionalCatchBinding () {
-  if (!catchBinding) return;
-  typeof babel !== 'undefined' && !babel.availablePlugins['optional-catch-binding'] && !(lively || global.lively).FreezerRuntime && babel.registerPlugin('optional-catch-binding', catchBinding.default);
-}
-
-function ensureImportMeta () {
-  if (!importMeta) return;
-  typeof babel !== 'undefined' && !babel.availablePlugins['syntax-import-meta'] && !(lively || global.lively).FreezerRuntime && babel.registerPlugin('syntax-import-meta', importMeta.default);
-}
 
 export function stringifyFunctionWithoutToplevelRecorder (
   funcOrSourceOrAst,
@@ -56,8 +42,6 @@ export function stringifyFunctionWithoutToplevelRecorder (
 
 export function es5Transpilation (source) {
   if (typeof babel === 'undefined') { return source; }
-  ensureOptionalCatchBinding();
-  ensureImportMeta();
   const options = {
     sourceMap: undefined, // 'inline' || true || false
     inputSourceMap: undefined,
@@ -67,51 +51,16 @@ export function es5Transpilation (source) {
       'transform-exponentiation-operator', 'transform-async-to-generator',
       'syntax-object-rest-spread', 'proposal-object-rest-spread',
       'proposal-optional-chaining'
-      // 'syntax-import-meta', 'optional-catch-binding',
-      // ['transform-jsx', { "module": 'lively.ide/jsx/generator.js'}]
     ],
     code: true,
     ast: false
   };
-
-  // System.babelOptions.plugins.push('optional-catch-binding')
 
   const sourceForBabel = source;
   let transpiled = babel.transform(sourceForBabel, options).code;
   transpiled = transpiled.replace(/\}\)\.call\(undefined\);$/, '}).call(this)');
   if (transpiled.startsWith('(function') && transpiled.endsWith(');')) transpiled = transpiled.slice(1, -2);
   return transpiled;
-}
-
-export function ensureModuleMetaForComponentDefinition (translated, moduleName, recorderName) {
-  return QueryReplaceManyVisitor.run(
-    typeof translated == 'string' ? parse(translated) : translated, `
-         // ExpressionStatement [
-              /:expression AssignmentExpression [
-                  /:left MemberExpression [
-                    /:property Identifier [ @name ]
-                  ]
-               && /:right CallExpression [
-                     (/:callee MemberExpression [
-                           /:property Identifier [ @name == 'component' ]
-                        && /:object Identifier [ @name == '${recorderName}' ]
-                       ])
-                     ||
-                     (/:arguments "*" [
-                       CallExpression [
-                        /:callee MemberExpression [
-                           /:property Identifier [ @name == 'component' ]
-                        && /:object Identifier [ @name == '${recorderName}' ]
-                          ]
-                       ]
-                     ])
-                   ]
-                ]
-              ]`,
-    (node) => {
-      const exp = node.expression;
-      return [exp, ...parse(`${stringify(exp.left)}[Symbol.for('lively-module-meta')] = { module: "${moduleName}", export: "${exp.left.property.name}"};`).body];
-    });
 }
 
 export function ensureComponentDescriptors (translated, moduleName, recorderName) {

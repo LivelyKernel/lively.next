@@ -7,12 +7,11 @@
         "include": [
                     "lively.lang",
                     "lively.components/widgets",
-		            "lively.ast",
-                    "lively.ide",
-                    "lively.collab"
+                    "lively.ast",
+                    "lively.ide"
                     ],
         "includePattern": "\\.js$",
-        "excludePattern": "(^|[\\\\/])node_modules([\\\\/]|$)|jsdom\\.worker\\.js"
+        "excludePattern": "(^|[\\\\/])node_modules([\\\\/]|$)"
     },
     "sourceType": "module",
     "opts": {

@@ -5,8 +5,7 @@
   "main": "index.js",
   "type": "module",
   "scripts": {
-    "test": "mocha-es6 tests/*-test.js",
-    "build": "node ./tools/build.js"
+    "test": "mocha-es6 tests/*-test.js"
   },
   "repository": {
     "type": "git",
@@ -31,7 +30,6 @@
     "esutils": "2.0.3",
     "@javascript-obfuscator/estraverse": "5.4.0",
     "astq": "2.7.5",
-    "escodegen": "2.0.0",
     "acorn-class-fields": "1.0.0",
     "acorn-loose": "8.0.2",
     "acorn-private-methods": "1.0.0",
@@ -40,20 +38,6 @@
     "acorn": "8.0.4"
   },
   "devDependencies": {
-    "acorn": "8.0.4",
-    "acorn-jsx": "^4.1.0",
-    "acorn-es7-plugin": "^1.1.7",
-    "acorn5-object-spread": "^4.0.0",
-    "babel-core": "^6.21.0",
-    "babel-regenerator-runtime": "^6.5.0",
-    "babel-plugin-external-helpers": "^6.8.0",
-    "babel-plugin-syntax-object-rest-spread": "^6.13.0",
-    "babel-plugin-transform-async-to-generator": "^6.16.0",
-    "babel-plugin-transform-object-rest-spread": "^6.20.2",
-    "babel-preset-es2015": "^6.16.0",
-    "estree-to-js": "^0.4.0",
-    "rollup": "^0.36.1",
-    "rollup-plugin-babel": "^2.6.1",
     "mocha-es6": "workspace:*"
   },
   "systemjs": {
@@ -61,14 +45,6 @@
     "map": {
       "astq": {
         "node": "@empty"
-      },
-      "util": {
-        "node": "@node/util",
-        "~node": "@empty"
-      },
-      "child_process": {
-        "node": "@node/child_process",
-        "~node": "@empty"
       }
     }
   }

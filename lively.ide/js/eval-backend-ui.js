@@ -7,6 +7,12 @@ import L2LClient from 'lively.2lively/client.js';
 import { serverInterfaceFor, localInterface, l2lInterfaceFor } from 'lively-system-interface';
 import { ButtonModel } from 'lively.components';
 import { SystemButton } from 'lively.components/buttons.cp.js';
+import { DefaultValueStore, JsonStore, OptionalLocalStorageStore } from 'lively.resources';
+
+const backendHistoryStore = new DefaultValueStore(
+  () => [],
+  new JsonStore(new OptionalLocalStorageStore(), { safe: true, defaultValue: [] })
+);
 
 export class EvalBackendButtonModel extends ButtonModel {
   static get properties () {
@@ -129,20 +135,14 @@ export default class EvalBackendChooser {
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 
   get customBackends () {
-    const stored = [];
-    try {
-      const stringified = localStorage['lively.morphic-ide/js/EvalBackendChooser-history'];
-      const stored = stringified ? JSON.parse(stringified) : [];
-      return stored.map(ea => ea.startsWith('http') ? serverInterfaceFor(ea) : null).filter(Boolean);
-    } catch (e) {}
-    return stored || [];
+    const stored = backendHistoryStore.getSync('lively.morphic-ide/js/EvalBackendChooser-history') || [];
+    return stored.map(ea => ea.startsWith('http') ? serverInterfaceFor(ea) : null).filter(Boolean);
   }
 
   set customBackends (backends) {
-    // localStorage["lively.morphic-ide/js/EvalBackendChooser-history"] =  JSON.stringify(["http://localhost:9011/eval"]);
     backends = backends.filter(ea => !!ea && ea !== 'local' && ea !== 'edit...');
     try {
-      localStorage['lively.morphic-ide/js/EvalBackendChooser-history'] = JSON.stringify(backends);
+      backendHistoryStore.putSync('lively.morphic-ide/js/EvalBackendChooser-history', backends);
     } catch (e) {}
   }
 
