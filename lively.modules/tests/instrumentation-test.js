@@ -8,9 +8,20 @@ import module from '../src/module.js';
 import { registerPackage } from '../src/packages/package.js';
 import { runEval } from 'lively.vm';
 import { createFiles, resource } from 'lively.resources';
-import { resolveEsmImportMeta } from '../src/instrumentation.js';
+import { resolveEsmImportMeta, applyKnownModuleFixups } from '../src/instrumentation.js';
 
 describe('CDN import metadata', () => {
+  it('fills missing win32 export in @jspm/core browser path shim', () => {
+    const id = 'esm://ga.jspm.io/npm:@jspm/core@2.1.0/nodelibs/browser/path.js';
+    const source = 'var j=a.sep;var x=a.win32;return { a, x };';
+    const patched = applyKnownModuleFixups(id, source);
+    const a = { sep: '/', delimiter: ':', win32: null };
+    const { x } = new Function('a', patched)(a);
+    expect(x).to.not.be.null;
+    expect(x.sep).equals('\\');
+    expect(x.delimiter).equals(';');
+    expect(a.win32).equals(x);
+  });
   it('resolves relative assets using either provider', () => {
     for (const provider of ['ga.jspm.io', 'esm.sh']) {
       const id = `esm://${provider}/npm:fixture@1.0.0/index.js`;

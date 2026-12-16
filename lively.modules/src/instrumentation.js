@@ -71,12 +71,18 @@ export function resolveEsmImportMeta (moduleId, source) {
   return transform.replaceNodes(replacements, source).source;
 }
 
-function applyKnownModuleFixups (loadName, source) {
+export function applyKnownModuleFixups (loadName, source) {
   // Whitelisted runtime fixups for known jspm transpilation/runtime issues.
   if (/^esm:\/\/ga\.jspm\.io\/npm:readable-stream@1\.1\.14\/_\/5d62078e\.js$/.test(loadName)) {
     const from = 'function chunkInvalid(e,t){var n=null;p.isBuffer(t)||p.isString(t)||p.isNullOrUndefined(t)||e.objectMode||(n=new TypeError("Invalid non-string/buffer chunk"));return n}';
     const to = 'function chunkInvalid(e,t){var n=null;if(!p.isBuffer(t)&&!p.isString(t)&&!p.isNullOrUndefined(t)&&!e.objectMode){if(t&&typeof t==="object"){e.objectMode=true;return null}n=new TypeError("Invalid non-string/buffer chunk")}return n}';
     if (source.includes(from)) return source.replace(from, to);
+  }
+  if (/^esm:\/\/ga\.jspm\.io\/npm:@jspm\/core@[^/]+\/nodelibs\/browser\/path\.js$/.test(loadName)) {
+    return source.replace(
+      /\bvar ([$\w]+)=([$\w]+)\.win32;/,
+      'var $1=$2.win32||Object.assign({},$2,{sep:"\\\\",delimiter:";"});if(!$2.win32&&Object.isExtensible($2))$2.win32=$1;'
+    );
   }
   return source;
 }
