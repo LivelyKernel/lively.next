@@ -137,8 +137,9 @@ export default class ExpressionSerializer {
   }
 
   getModuleExports (modName) {
-    const m = System.get('@lively-env').loadedModules[this.resolveModule(modName)];
-    return m ? m.record().exports : {};
+    const moduleId = this.resolveModule(modName);
+    const m = System.get('@lively-env').loadedModules[moduleId];
+    return m?.record()?.exports || System.get(moduleId) || {};
   }
 
   async ensureAllBindingsLoaded (exprObj) {
@@ -461,9 +462,12 @@ function handleTextAndAttributes (aMorph, exported, styleProto, path, masterInSc
     // all of the above work is then discarded basically...
     if (asExpression && exported.textAndAttributes) {
       // properly serialize some of the attributes such as fontColor
-      exported.textAndAttributes = getArrayExpression('textAndAttributes', aMorph.textAndAttributes.map(attr => {
-        return typeof attr === 'string' ? attr.replaceAll('\n', '\\n') : attr;
-      }), path, opts);
+      exported.textAndAttributes = getArrayExpression(
+        'textAndAttributes',
+        aMorph.textAndAttributes,
+        path,
+        opts
+      );
     }
   }
 
