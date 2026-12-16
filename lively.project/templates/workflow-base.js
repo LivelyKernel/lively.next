@@ -62,6 +62,8 @@ jobs:
         with:
           path: .            
           key: \${{ runner.os }}-\${{ env.cache-name }}-\${{ env.ref }}     
+      # lively.next:custom start before-project
+      # lively.next:custom end before-project
       - name: Checkout Project Repository
         uses: actions/checkout@v4
         with:

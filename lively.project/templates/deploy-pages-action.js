@@ -7,8 +7,12 @@ export const deployScript = createWorkflow({
   cancelInProgress: false,
   restoreName: 'Restore `lively.next` repo',
   saveName: 'Save `lively` repo in cache',
-  extraSteps: `      - name: Build Project
+  extraSteps: `      # lively.next:custom start before-build
+      # lively.next:custom end before-build
+      - name: Build Project
         run: bun run --cwd local_projects/%PROJECT_NAME% build-minified
+      # lively.next:custom start after-build
+      # lively.next:custom end after-build
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v2
         with:
@@ -18,6 +22,8 @@ export const deployScript = createWorkflow({
     needs: [build]
     runs-on: ubuntu-latest
     steps:
+      # lively.next:custom start before-deploy
+      # lively.next:custom end before-deploy
       - name: Setup Pages
         uses: actions/configure-pages@v3
       - name: Deploy to GitHub Pages
@@ -25,5 +31,7 @@ export const deployScript = createWorkflow({
       - name: Delete uploaded Artifact
         uses: geekyeggo/delete-artifact@v2
         with:
-          name: github-pages`
+          name: github-pages
+      # lively.next:custom start after-deploy
+      # lively.next:custom end after-deploy`
 });
