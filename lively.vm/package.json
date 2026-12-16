@@ -28,6 +28,7 @@
     "lively.ast": "workspace:*",
     "lively.lang": "workspace:*",
     "lively.notifications": "workspace:*",
+    "lively.resources": "workspace:*",
     "lively.classes": "workspace:*",
     "lively.source-transform": "workspace:*"
   },

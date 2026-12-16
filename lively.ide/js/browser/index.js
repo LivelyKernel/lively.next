@@ -1162,15 +1162,17 @@ export class BrowserModel extends ViewModel {
     const columnView = this.ui.columnView;
     const td = columnView.treeData;
     await columnView.setExpandedPath(n => {
-      return n === td.root || n.url === p.address + '/';
+      return n === td.root || (p && n.url === p.address + '/');
     }, td.root, false);
 
-    if (selectPackageNode) {
+    if (selectPackageNode && p) {
       let pNode = columnView.treeData.root.subNodes.find(({ name }) => pName === name);
-      await columnView.selectNode(pNode);
-      columnView.submorphs.forEach(list => {
-        list.scrollSelectionIntoView();
-      });
+      if (pNode) {
+        await columnView.selectNode(pNode);
+        columnView.submorphs.forEach(list => {
+          list.scrollSelectionIntoView();
+        });
+      }
     }
 
     await this.onPackageSelected(p);

@@ -1,5 +1,7 @@
 /* global System,FormData,DOMParser */
-import { resource } from 'lively.resources';
+import { resource, OptionalLocalStorageStore } from 'lively.resources';
+
+const ideLocalStorage = new OptionalLocalStorageStore();
 import { Rectangle, Point, Color, pt } from 'lively.graphics';
 import { arr, string, fun, obj, promise, Path as PropertyPath } from 'lively.lang';
 import { once, connect } from 'lively.bindings';
@@ -745,7 +747,7 @@ export class LivelyWorld extends World {
     const unchecked = Icon.textAttribute('square', { paddingRight: '3px' });
     Object.assign(checked[1], { float: 'none', display: 'inline' });
 
-    const livelyIncludePartsbinInList = localStorage.getItem('livelyIncludePartsbinInList') == 'true';
+    const livelyIncludePartsbinInList = ideLocalStorage.getSync('livelyIncludePartsbinInList') === 'true';
     return [
       { title: 'World menu' },
       { command: 'undo', target: this },
@@ -756,7 +758,7 @@ export class LivelyWorld extends World {
         { command: 'fix font metric', target: this },
         { command: 'inspect server', target: this },
         [[...(livelyIncludePartsbinInList ? checked : unchecked), ' ' + 'Include `partsbin` in Project Browser', { float: 'none' }],
-          () => { localStorage.setItem('livelyIncludePartsbinInList', !livelyIncludePartsbinInList); }]
+          () => { ideLocalStorage.putSync('livelyIncludePartsbinInList', !livelyIncludePartsbinInList); }]
       ]],
       ['Tools', [
         { command: 'open javascript workspace', target: this },
@@ -1566,52 +1568,54 @@ export class LivelyWorld extends World {
 
 class FileWatcher {
   constructor () {
-    this.filesToWatch = {};
-    this.regexToWatch = {};
-    this.onFileSave.bind(this);
-    subscribe('file/save', this.onFileSave.bind(this));
+    this.filesToWatch = new Map();
+    this.regexToWatch = new Map();
+    this._handler = this.onFileSave.bind(this);
+    subscribe('file/save', this._handler);
   }
 
   clear () {
-    this.filesToWatch = {};
-    this.regexToWatch = {};
+    this.filesToWatch.clear();
+    this.regexToWatch.clear();
   }
 
   registerFileAction (fileResourceOrRegex, cB) {
-    if (fileResourceOrRegex.isResource) {
-      const file = fileResourceOrRegex;
-      if (this.filesToWatch[file]) this.filesToWatch[file].push(cB);
-      else this.filesToWatch[file] = [cB];
+    if (fileResourceOrRegex?.isResource) {
+      const key = fileResourceOrRegex.url;
+      const list = this.filesToWatch.get(key) || [];
+      list.push(cB);
+      this.filesToWatch.set(key, list);
       return;
     }
 
-    fileResourceOrRegex = String(fileResourceOrRegex);
-    if (this.regexToWatch[fileResourceOrRegex]) this.regexToWatch[fileResourceOrRegex].push(cB);
-    else this.regexToWatch[fileResourceOrRegex] = [cB];
+    const key = String(fileResourceOrRegex);
+    const list = this.regexToWatch.get(key) || [];
+    list.push(cB);
+    this.regexToWatch.set(key, list);
   }
 
   unregisterfilesToWatch (fileResourceOrRegex) {
-    if (fileResourceOrRegex.isResource) this.filesToWatch[fileResourceOrRegex] = null;
-    else this.regexToWatch[String(fileResourceOrRegex)] = null;
+    if (fileResourceOrRegex?.isResource) this.filesToWatch.delete(fileResourceOrRegex.url);
+    else this.regexToWatch.delete(String(fileResourceOrRegex));
   }
 
   async onFileSave (savedFileData) {
-    const actions = this.filesToWatch[savedFileData.resource] || [];
+    const url = savedFileData?.url || savedFileData?.resource?.url;
+    const actions = [...(this.filesToWatch.get(url) || [])];
 
-    for (const [k, v] of Object.entries(this.regexToWatch)) {
+    for (const [k, callbacks] of this.regexToWatch.entries()) {
+      if (!callbacks || !callbacks.length) continue;
       const regexAndFlags = k.match(/\/(.*?)\/([a-z]*)/);
-      if (regexAndFlags) { // should always be entered, given only correct regex are fed into the watcher
-        const pattern = regexAndFlags[1];
-        const flags = regexAndFlags[2]; // catch optional flags if present
-        const regex = new RegExp(pattern, flags);
-        if (regex.test(savedFileData.url)) actions.push(v);
+      if (regexAndFlags) {
+        const regex = new RegExp(regexAndFlags[1], regexAndFlags[2]);
+        if (regex.test(url)) actions.push(...callbacks);
       }
     }
 
-    if (!actions.length > 0) return;
+    if (actions.length === 0) return;
 
-    for (let action of actions) {
-      await action();
+    for (const action of actions) {
+      if (typeof action === 'function') await action();
     }
   }
 }

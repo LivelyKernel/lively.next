@@ -68,28 +68,10 @@ export default class Workspace extends Window {
         async exec (workspace) {
           let css = workspace.content;
 
-          if (workspace.target) {
-            if (workspace.target.isHTMLMorph) {
-              workspace.target.cssDeclaration = css;
-              workspace.setStatusMessage('CSS applied', StatusMessageConfirm);
-            }
+          if (workspace.target?.isHTMLMorph) {
+            workspace.target.cssDeclaration = css;
+            workspace.setStatusMessage('CSS applied', StatusMessageConfirm);
           }
-
-          // html = workspace.livelyfyHTML(html);
-          // if (workspace.file) {
-          //   try {
-          //     await workspace.file.write(html);
-          //   } catch (e) { workspace.showError(e); throw e; }
-          //   workspace.setStatusMessage(
-          //     `Saved to ${workspace.file.url}`, Color.green);
-          //   await promise.delay(500);
-          // }
-          //
-          // try {
-          //   await workspace.saveDocumentHTML(html);
-          //   workspace.setStatusMessage("HTML applied", Color.green);
-          // } catch (err) { workspace.showError(err); }
-          // return workspace;
         }
       }
     ];

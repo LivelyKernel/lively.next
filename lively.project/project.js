@@ -1,10 +1,11 @@
 /* global URL */
 /* eslint-disable no-console */
 import { localInterface } from 'lively-system-interface';
-import { resource } from 'lively.resources';
+import { resource, CodecStore, EmptyOnMissingStore, OptionalLocalStorageStore, TemplateStore, VirtualStore } from 'lively.resources';
 import { defaultDirectory } from 'lively.ide/shell/shell-interface.js';
 import { loadPackage } from 'lively-system-interface/commands/packages.js';
 import { workflowDefinition } from './templates/test-action.js';
+import { preserveWorkflowCustomizations, haveSameCustomSections } from './templates/workflow-customizations.js';
 import { VersionChecker } from 'lively.ide/studio/version-checker.cp.js';
 import { StatusMessageConfirm, StatusMessageWarning, StatusMessageError } from 'lively.halos/components/messages.cp.js';
 import { join } from 'lively.modules/src/url-helpers.js';
@@ -33,6 +34,25 @@ import * as semver from 'semver';
 export const repositoryOwnerAndNameRegex = /\.com\/(.+)\/(.*)/;
 const fontCSSWarningString = `/*\nDO NOT CHANGE THE CONTENTS OF THIS FILE!
 Its content is managed automatically by lively.next. It will automatically be loaded/bundled together with this project!\n*/\n\n`;
+
+const partsbinSettingStore = new OptionalLocalStorageStore();
+
+function createFontFaceCSSStore (projectURL) {
+  const fontCSS = resource(projectURL).join('fonts.css');
+  return new CodecStore({
+    encode: fonts => fontCSSWarningString + fonts.map(generateFontFaceString).join('\n'),
+    decode: raw => Array.from(String(raw || '').replaceAll(/\s+/g, ' ').matchAll(/@font-face {([^}]*)}/gm), m => {
+      const s = m[1].replaceAll(/\s+/g, ' ');
+      return {
+        fileName: s.match(/url\('.*\/(.*)\.woff2'\);/)[1],
+        fontName: s.match(/font-family: '(.*)'; src/)[1],
+        fontWeight: s.match(/font-weight: ([\s\d]*);/)?.[1].split(' ').map(i => Number.parseInt(i)) || [],
+        fontStyle: s.match(/font-style: ([a-z]*);/)[1],
+        unicodeRange: s.match(/unicode-range: ([^;]*)/)?.[1] || "''"
+      };
+    })
+  }, { get: () => fontCSS.read(), put: (_, val) => fontCSS.write(val) });
+}
 
 function resolveShellDirectory (basePath, ...parts) {
   const normalizedPath = [String(basePath).replace(/\\/g, '/'), ...parts].join('/');
@@ -89,12 +109,15 @@ export class Project {
     let finishCheck;
     ({ promise: lively.checkedProjectVersionRelation, resolve: finishCheck } = promise.deferred());
     lively.projectRepoPull = (async () => {
-      const gitResource = await this.ensureGitResource(fullName);
       // Initialization needs to be done here, since the one in the world loading step comes too late.
       // However we are setting up shell and l2l for a different world, thereby requiring us to initialize both twice...
       const l2lClient = await setupLively2Lively($world);
-      if (l2lClient) await setupLivelyShell({ l2lClient });
+      if (l2lClient) {
+        await l2lClient.whenRegistered(30 * 1000);
+        await setupLivelyShell({ l2lClient });
+      }
 
+      const gitResource = await this.ensureGitResource(fullName);
       await Project.resetConfigFiles(gitResource);
       Project.projectDirectory(fullName).then(
         dir => dir.join('package.json').readJson().then(
@@ -125,7 +148,18 @@ export class Project {
 
   static async resetConfigFiles (gitResource) {
     // Dependency manifests and locks are user-owned; do not discard local updates.
-    await gitResource.resetFile('.github/workflows/ci-tests.yml');
+    // Opening regenerates ci-tests.yml for the bound lively.next version. Discarding that uncommitted
+    // output avoids conflicts with upstream changes when pulling. Uncommitted edits of its custom
+    // sections, including broken or repaired section markers, are kept.
+    const file = '.github/workflows/ci-tests.yml';
+    const read = async command => {
+      const cmd = await gitResource.runCommand(command).whenDone();
+      return cmd.exitCode === 0 ? cmd.stdout : null;
+    };
+    const committed = await read(`git show HEAD:${file}`);
+    if (committed === null) return;
+    const current = await read(`cat ${file}`);
+    if (current === null || haveSameCustomSections(current, committed)) await gitResource.resetFile(file);
   }
 
   static async pullUpstreamChangesIfRemote (gitResource) {
@@ -242,7 +276,7 @@ export class Project {
     projectsCandidates = projectsCandidates.filter(p => (p.version || p._version) !== '0.0.0');
     projectsCandidates = projectsCandidates.filter(p =>
       resource(new URL(p.url, baseURL).href).parent()?.equals(projectsDirectory));
-    const includePartsbinSetting = localStorage.getItem('livelyIncludePartsbinInList');
+    const includePartsbinSetting = partsbinSettingStore.getSync('livelyIncludePartsbinInList');
     if (forProjectBrowser && (!includePartsbinSetting || includePartsbinSetting == 'false')) projectsCandidates = projectsCandidates.filter(p => p._name !== 'LivelyKernel--partsbin');
     projectsCandidates.forEach(p => {
       p._projectName = p._name.replace(/.*--/, '');
@@ -605,15 +639,10 @@ export class Project {
         if (!confirmed) {
           $world.setStatusMessage('Changing the required version of lively.next has been canceled.', StatusMessageError);
           return 'CANCELED';
-        } else {
-          $world.setStatusMessage(`Updated the required version of lively.next for ${this.name}.`, StatusMessageConfirm);
-          const currentCommit = await VersionChecker.currentLivelyVersion(true);
-          this.config.lively.boundLivelyVersion = currentCommit;
-          this.config.hasUnsavedChanges = true;
-          await this.saveConfigData();
-          await this.regeneratePipelines();
-          return 'UPDATED';
         }
+        if (!await this.bindToCurrentLivelyVersion()) return 'WORKFLOWS_NOT_UPDATED';
+        $world.setStatusMessage(`Updated the required version of lively.next for ${this.name}.`, StatusMessageConfirm);
+        return 'UPDATED';
       }
       case (-1):
       case (2): {
@@ -621,15 +650,43 @@ export class Project {
         return 'OUTDATED';
       }
       case (3) : {
+        if (!await this.bindToCurrentLivelyVersion()) return 'WORKFLOWS_NOT_UPDATED';
         $world.setStatusMessage(`The required version of lively.next ${this.name} has been overwritten. ${this.name} has been upgraded to use the latest version available to you.`, StatusMessageWarning);
-        const currentCommit = await VersionChecker.currentLivelyVersion(true);
-        this.config.lively.boundLivelyVersion = currentCommit;
-        this.config.hasUnsavedChanges = true;
-        await this.saveConfigData();
-        await this.regeneratePipelines();
         return 'UPDATED';
       }
     }
+  }
+
+  /**
+   * Binds the project to the running lively.next version and regenerates its workflows for that version.
+   * The workflows are written only after the new version is stored in the project configuration.
+   * A workflow whose custom sections cannot be merged, for example because of a broken section marker,
+   * leaves the bound version and every workflow unchanged and is reported in a dialog, so the next
+   * opening retries the update. Other failures before the new version is stored, such as a GitHub API
+   * error while saving the configuration, are thrown and leave the bound version and workflows unchanged too.
+   * @returns {Promise<boolean>} Whether the project is bound to the running version.
+   */
+  async bindToCurrentLivelyVersion () {
+    const livelyConfig = this.config.lively;
+    const boundVersion = livelyConfig.boundLivelyVersion;
+    livelyConfig.boundLivelyVersion = await VersionChecker.currentLivelyVersion(true);
+    let pipelines;
+    try {
+      pipelines = await this.generatePipelines();
+      this.config.hasUnsavedChanges = true;
+      await this.saveConfigData();
+    } catch (err) {
+      livelyConfig.boundLivelyVersion = boundVersion;
+      if (!err.workflowFile) throw err;
+      console.warn(err.message);
+      await $world.inform({
+        title: `The workflows of ${this.name} cannot be updated`,
+        text: `${err.message}\n\nRepair the custom sections of .github/workflows/${err.workflowFile} and open the project again. Until then, ${this.name} stays bound to the lively.next version it requires.`
+      });
+      return false;
+    }
+    await this.writePipelines(pipelines);
+    return true;
   }
 
   addRemoteConfig (priv) {
@@ -731,65 +788,73 @@ export class Project {
     reloadPackage(System, this.package.url);
   }
 
-  async regeneratePipelines () {
+  async regeneratePipelines ({ showWarnings = true } = {}) {
+    await this.writePipelines(await this.generatePipelines(), { showWarnings });
+  }
+
+  /**
+   * Generates the workflows for the current configuration, keeping their custom sections, without writing them.
+   * Every custom section is validated before any workflow is written: a section that cannot be merged
+   * throws an error whose `workflowFile` names the workflow.
+   */
+  async generatePipelines () {
     if (!lively.isInOfflineMode) {
       await this.checkPagesSupport();
       await this.gitResource.activateGitHubPages(currentUserToken(), this.name, this.repoOwner);
     }
-    let pipelineFile, content;
     const livelyConfig = this.config.lively;
-
-    pipelineFile = join(this.url, '.github/workflows/ci-tests.yml');
-    content = await this.fillPipelineTemplate(workflowDefinition, livelyConfig.testOnPush);
-    await (await resource(pipelineFile).ensureExistance()).write(content);
-
-    pipelineFile = join(this.url, '.github/workflows/build-upload-action.yml');
-    content = await this.fillPipelineTemplate(buildRemoteScript, livelyConfig.buildOnPush);
-    await (await resource(pipelineFile).ensureExistance()).write(content);
-
-    pipelineFile = join(this.url, '.github/workflows/deploy-pages-action.yml');
-    content = await this.fillPipelineTemplate(deployScript, livelyConfig.deployOnPush);
-    await (await resource(pipelineFile).ensureExistance()).write(content);
+    const updates = [];
+    const warnings = [];
+    for (const [name, definition, onPush] of [
+      ['ci-tests.yml', workflowDefinition, livelyConfig.testOnPush],
+      ['build-upload-action.yml', buildRemoteScript, livelyConfig.buildOnPush],
+      ['deploy-pages-action.yml', deployScript, livelyConfig.deployOnPush]
+    ]) {
+      const file = resource(join(this.url, '.github/workflows', name));
+      const previous = await file.exists() ? await file.read() : '';
+      const generated = await this.fillPipelineTemplate(definition, onPush);
+      try {
+        const content = preserveWorkflowCustomizations(previous, generated, message => warnings.push(`${name}: ${message}`));
+        updates.push({ file, content });
+      } catch (error) {
+        throw Object.assign(new Error(`${name}: ${error.message}`), { workflowFile: name });
+      }
+    }
+    return { updates, warnings };
   }
 
-  async fillPipelineTemplate (workflowDefinition, triggerOnPush = false) {
-    const livelyConf = this.config.lively;
-    let definition = workflowDefinition.replaceAll('%LIVELY_VERSION%', livelyConf.boundLivelyVersion);
-    if (triggerOnPush) {
-      definition = definition.replace('%ACTION_TRIGGER%', '\n  push:\n    branches:\n      - main');
-    } else definition = definition.replace('%ACTION_TRIGGER%', '');
-    if (livelyConf.repositoryIsPrivate && livelyConf.canUsePages) definition = definition.replace('%TOKEN_PERMISSIONS%', '\n  contents: read');
-    else definition = definition.replace('%TOKEN_PERMISSIONS%', '');
-    const projectDependencies = await this.generateFlatDependenciesList();
-    if (projectDependencies.length > 0) {
-      let depSetupStatements = '';
-      projectDependencies.forEach(dep => {
-        if (dep.hasRemote) {
-          const name = dep.name.replace(/.*--/, '');
-          const owner = dep.name.replace(/--.*/, '');
-          let depStatement =
-        `\n      - name: Checkout Project Dependencies
-        uses: actions/checkout@v4
-        with:
-          repository: ${owner}/${name}
-          path: local_projects/${dep.name}/
-          ssh-key: \${{ secrets.${dep.name.replaceAll('/', '_').replaceAll('-', '_')} }}`;
-          if (!dep.privateRepo) depStatement = depStatement.replace(/\n\s*ssh-key.*}}/, '');
-          depSetupStatements += depStatement;
-        }
-      });
-      definition = definition.replace('%PROJECT_DEPENDENCIES%', depSetupStatements);
-    } else definition = definition.replace('%PROJECT_DEPENDENCIES%', '');
-    return definition.replaceAll('%PROJECT_NAME%', this.fullName);
+  async writePipelines ({ updates, warnings }, { showWarnings = true } = {}) {
+    for (const { file, content } of updates) await (await file.ensureExistance()).write(content);
+    if (showWarnings && warnings.length) {
+      const message = warnings.join('\n');
+      console.warn(message);
+      $world.setStatusMessage(message, StatusMessageWarning);
+    }
+  }
+
+  async fillPipelineTemplate (definition, triggerOnPush = false) {
+    const { boundLivelyVersion, repositoryIsPrivate, canUsePages } = this.config.lively;
+    const deps = (await this.generateFlatDependenciesList())
+      .filter(dep => dep.hasRemote)
+      .map(dep => {
+        const [owner, name] = [dep.name.replace(/--.*/, ''), dep.name.replace(/.*--/, '')];
+        const ssh = dep.privateRepo ? `\n          ssh-key: \${{ secrets.${dep.name.replaceAll('/', '_').replaceAll('-', '_')} }}` : '';
+        return `\n      - name: Checkout Project Dependencies\n        uses: actions/checkout@v4\n        with:\n          repository: ${owner}/${name}\n          path: local_projects/${dep.name}/${ssh}`;
+      }).join('');
+    return new TemplateStore({
+      LIVELY_VERSION: boundLivelyVersion,
+      ACTION_TRIGGER: triggerOnPush ? '\n  push:\n    branches:\n      - main' : '',
+      TOKEN_PERMISSIONS: repositoryIsPrivate && canUsePages ? '\n  contents: read' : '',
+      PROJECT_DEPENDENCIES: deps,
+      PROJECT_NAME: this.fullName
+    }, new VirtualStore({ '/tpl': definition })).get('tpl:///tpl');
   }
 
   async generateBuildScripts () {
-    const shellBuildScript = join(this.url, 'tools/build.sh');
-    await (await resource(shellBuildScript).ensureExistance()).write(buildScriptShell);
-    const mjsBuildScript = join(this.url, 'tools/build.mjs');
-    let content = buildScript;
-    content = content.replaceAll('%PROJECT_NAME%', this.fullName);
-    await (await resource(mjsBuildScript).ensureExistance()).write(content);
+    const scripts = new TemplateStore({ PROJECT_NAME: this.fullName }, new VirtualStore({ '/build.sh': buildScriptShell, '/build.mjs': buildScript }));
+    for (const f of ['build.sh', 'build.mjs']) {
+      await (await resource(join(this.url, 'tools/' + f)).ensureExistance()).write(await scripts.get('tpl:///' + f));
+    }
     const scriptDir = resolveShellDirectory(await defaultDirectory(), '..', 'local_projects', this.fullName, 'tools');
     const cmd = runCommand('chmod a+x build.sh', { cwd: scriptDir, l2lClient: ShellClientResource.defaultL2lClient });
     await cmd.whenDone();
@@ -808,7 +873,7 @@ export class Project {
     this.increaseVersion(increaseLevel);
     try {
       const hasRemote = await this.gitResource.hasRemote();
-      if (hasRemote && needsPipelines) await this.regeneratePipelines();
+      if (hasRemote && needsPipelines) await this.regeneratePipelines({ showWarnings: false });
       await this.saveConfigData();
       if (hasRemote) {
         if (!lively.isInOfflineMode && !initialSave) await this.gitResource.pullRepo();
@@ -965,13 +1030,19 @@ export class Project {
     this.dependencyMap = null;
   }
 
+  async _projectJsFiles (alreadyRetrievedFiles = false) {
+    const filesInPackage = alreadyRetrievedFiles || await resource(this.url).asDirectory().dirList('infinity', {
+      exclude: r => r.url.includes('node_modules') || r.url.includes('.git')
+    });
+    return filesInPackage.filter(p => p.url.endsWith('.js') && !p.url.includes('/build'));
+  }
+
   async addMissingProjectDependencies (alreadyRetrievedFiles = false) {
     const availableDeps = (await Project.listAvailableProjects()).map(proj => ({ name: proj.name, version: proj.version }));
     let currentDeps = this.config.lively.projectDependencies.slice();
 
-    const filesInPackage = alreadyRetrievedFiles || await resource(this.url).asDirectory().dirList('infinity',{exclude: r => r.url.includes('node_modules') || r.url.includes('.git')});
-    const jsFilesInPackage = filesInPackage.filter(p => p.url.endsWith('.js') && !p.url.includes('/build'));
-    for (let jsFile of jsFilesInPackage) {
+    const jsFilesInPackage = await this._projectJsFiles(alreadyRetrievedFiles);
+    for (const jsFile of jsFilesInPackage) {
       const content = await jsFile.read();
       availableDeps.forEach(dep => {
         if (content.includes(dep.name) &&
@@ -986,62 +1057,43 @@ export class Project {
   }
 
   async removeUnusedProjectDependencies (alreadyRetrievedFiles = false) {
-    let usedDeps = [];
+    const usedDeps = [];
     const currentDeps = this.config.lively.projectDependencies;
 
-    const filesInPackage = alreadyRetrievedFiles || await resource(this.url).asDirectory().dirList('infinity',{exclude: r => r.url.includes('node_modules') || r.url.includes('.git')});
-    const jsFilesInPackage = filesInPackage.filter(p => p.url.endsWith('.js') && !p.url.includes('/build'));
-    for (let jsFile of jsFilesInPackage) {
+    const jsFilesInPackage = await this._projectJsFiles(alreadyRetrievedFiles);
+    for (const jsFile of jsFilesInPackage) {
       const content = await jsFile.read();
       currentDeps.forEach(dep => {
         if (content.includes(dep.name)) usedDeps.push(dep);
       });
     }
-    if (!obj.equals(this.config.lively.projectDependencies), usedDeps) this.config.hasUnsavedChanges = true;
+    if (!obj.equals(this.config.lively.projectDependencies, usedDeps)) this.config.hasUnsavedChanges = true;
     this.config.lively.projectDependencies = usedDeps;
     return usedDeps;
   }
 
+  get _fontStore () {
+    return createFontFaceCSSStore(this.url);
+  }
+
   async addCustomFontFace (customFontObj) {
     const fontCSS = resource(this.url).join('fonts.css');
-    let fontCSSContent = await fontCSS.read();
-    const fontCSSToAdd = generateFontFaceString(customFontObj);
-    fontCSSContent = fontCSSContent + fontCSSToAdd;
-    await fontCSS.write(fontCSSContent);
+    const fontCSSContent = await fontCSS.read();
+    await fontCSS.write(fontCSSContent + generateFontFaceString(customFontObj));
   }
 
   async deleteCustomFont (fontObjToDelete, deleteFile = false) {
     const currentProjFonts = await this.retrieveProjectFontsFromCSS();
     const fontFileToDelete = resource($world.openedProject.url).join('assets/' + fontObjToDelete.fileName + '.woff2');
-    const newProjFonts = currentProjFonts.filter((projFont) => !obj.equals(projFont, fontObjToDelete));
-    let cssString = newProjFonts.map(f => generateFontFaceString(f)).join('\n');
-    cssString = fontCSSWarningString + cssString;
-    const fontCSS = resource(this.url).join('fonts.css');
+    const newProjFonts = currentProjFonts.filter(projFont => !obj.equals(projFont, fontObjToDelete));
     if (deleteFile) await fontFileToDelete.remove();
-    await fontCSS.write(cssString);
+    await this._fontStore.put(this.url + '/fonts.css', newProjFonts);
   }
 
   async retrieveProjectFontsFromCSS () {
-    const fontObjects = [];
-    const fontCSS = resource(this.url).join('fonts.css');
-    let fontCSSContent = (await fontCSS.read()).replaceAll(/\s+/g, ' ');
-
-    const matches = fontCSSContent.matchAll(/@font-face {([^}]*)}/gm);
-
-    for (let match of matches) {
-      const fontString = match[1].replaceAll(/\s+/g, ' ');
-      fontObjects.push({
-        fileName: fontString.match(/url\('.*\/(.*)\.woff2'\);/)[1],
-        fontName: fontString.match(/font-family: '(.*)'; src/)[1],
-        fontWeight: fontString.match(/font-weight: ([\s\d]*);/)?.[1].split(' ').map(i => Number.parseInt(i)) || [],
-        fontStyle: fontString.match(/font-style: ([a-z]*);/)[1],
-        unicodeRange: fontString.match(/unicode-range: ([^;]*)/)?.[1] || "''"
-      });
-    }
-    // In order to not deal with the actual CSS file when not strictly necessary, we always "cache" the latest contents in this variable.
-    // To be used mainly in `projectFonts()` below.
+    const fontObjects = await this._fontStore.get(this.url + '/fonts.css');
     this._fonts = fontObjects || [];
-    return fontObjects;
+    return this._fonts;
   }
 
   get projectFonts () {
@@ -1079,12 +1131,9 @@ export class Project {
    * @param {string} type - One of 'video', 'audio', 'image'
    */
   async getAssets (type) {
-    if (!(await resource(this.url + '/assets').exists()) || ((await resource(this.url + '/assets').dirList()).length === 0)) {
-      return false;
-    }
-    switch (type) {
-      case 'image':
-        return (await resource(this.url + '/assets').dirList()).filter(a => a.name().match(supportedImageFormats)).sort((a, b) => ('' + a).localeCompare(b));
-    }
+    const assetsDir = resource(this.url + '/assets').asDirectory();
+    const entries = await new EmptyOnMissingStore({ children: () => assetsDir.dirList() }).children(assetsDir.ref);
+    if (!entries.length) return false;
+    if (type === 'image') return entries.filter(a => a.name().match(supportedImageFormats)).sort((a, b) => ('' + a).localeCompare(b));
   }
 }

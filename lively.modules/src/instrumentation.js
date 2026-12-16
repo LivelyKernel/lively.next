@@ -1,9 +1,10 @@
 /* global System */
-import { isValidIdentifier } from 'lively.ast';
+import { isValidIdentifier, acorn, transform } from 'lively.ast';
 import { string, obj, properties } from 'lively.lang';
 
 import module, { detectModuleFormat } from './module.js';
 import { BrowserModuleTranslationCache, NodeModuleTranslationCache } from './cache.js';
+import { resource } from 'lively.resources';
 
 function isNodeRuntime (System) {
   try {
@@ -43,12 +44,45 @@ let exceptions = [
 function getExceptions () { return exceptions; }
 function setExceptions (v) { return exceptions = v; }
 
-function applyKnownModuleFixups (loadName, source) {
+/** Resolve CDN import metadata before either transpiler substitutes the virtual module ID. */
+export function resolveEsmImportMeta (moduleId, source) {
+  if (!moduleId.startsWith('esm://') || !source.includes('import') || !source.includes('meta')) return source;
+  const moduleResource = resource(moduleId);
+  const url = new URL(moduleResource.path(), moduleResource.getEsmURL()).href;
+  let tokens;
+  try {
+    // Tokenization also handles newer grammar such as static blocks and import attributes.
+    tokens = Array.from(acorn.Parser.tokenizer(source, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }));
+  } catch (err) {
+    // Let the configured transpiler handle syntax the tokenizer does not recognize.
+    return source;
+  }
+  const replacements = [];
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i].type.label === 'import' && tokens[i + 1].type.label === '.' &&
+        tokens[i + 2].type.label === 'name' && tokens[i + 2].value === 'meta' &&
+        !['.', '?.'].includes(tokens[i - 1]?.type.label)) {
+      replacements.push({
+        target: { start: tokens[i].start, end: tokens[i + 2].end },
+        replacementFunc: () => `({url:${JSON.stringify(url)}})`
+      });
+    }
+  }
+  return transform.replaceNodes(replacements, source).source;
+}
+
+export function applyKnownModuleFixups (loadName, source) {
   // Whitelisted runtime fixups for known jspm transpilation/runtime issues.
   if (/^esm:\/\/ga\.jspm\.io\/npm:readable-stream@1\.1\.14\/_\/5d62078e\.js$/.test(loadName)) {
     const from = 'function chunkInvalid(e,t){var n=null;p.isBuffer(t)||p.isString(t)||p.isNullOrUndefined(t)||e.objectMode||(n=new TypeError("Invalid non-string/buffer chunk"));return n}';
     const to = 'function chunkInvalid(e,t){var n=null;if(!p.isBuffer(t)&&!p.isString(t)&&!p.isNullOrUndefined(t)&&!e.objectMode){if(t&&typeof t==="object"){e.objectMode=true;return null}n=new TypeError("Invalid non-string/buffer chunk")}return n}';
     if (source.includes(from)) return source.replace(from, to);
+  }
+  if (/^esm:\/\/ga\.jspm\.io\/npm:@jspm\/core@[^/]+\/nodelibs\/browser\/path\.js$/.test(loadName)) {
+    return source.replace(
+      /\bvar ([$\w]+)=([$\w]+)\.win32;/,
+      'var $1=$2.win32||Object.assign({},$2,{sep:"\\\\",delimiter:";"});if(!$2.win32&&Object.isExtensible($2))$2.win32=$1;'
+    );
   }
   return source;
 }
@@ -173,7 +207,7 @@ export async function customTranslate (load) {
     return load.source;
   }
 
-  load.source = applyKnownModuleFixups(load.name, String(load.source));
+  load.source = resolveEsmImportMeta(load.name, applyKnownModuleFixups(load.name, String(load.source)));
 
   const start = load.metadata.ts = Date.now();
 
@@ -251,7 +285,7 @@ export async function customTranslate (load) {
   mod.recorderName = '__lvVarRecorder';
   if (mod.recorder === System.global) { mod.unloadEnv(); }
   load.metadata['lively.modules instrumented'] = true;
-  if (isEsm) load.metadata.format = 'esm';
+  if (isEsm || format === 'cjs') load.metadata.format = format;
   load.metadata.module = mod;
 
   return load.source;

@@ -2,7 +2,13 @@ import { Morph, part, Range, Icon, morph, HTMLMorph, Text, ViewModel } from 'liv
 import { pt, Rectangle, Color } from 'lively.graphics';
 import { signal, connect, noUpdate } from 'lively.bindings';
 import { arr, obj, num } from 'lively.lang';
+import { JsonStore, PrefixStore, OptionalLocalStorageStore } from 'lively.resources';
 import { InputLineError } from './helpers.cp.js';
+
+const inputHistoryStore = new JsonStore(
+  new PrefixStore('lively.morphic-inputline-', new OptionalLocalStorageStore()),
+  { safe: true, defaultValue: null }
+);
 
 export class InputLine extends Text {
   /*
@@ -53,19 +59,12 @@ export class InputLine extends Text {
 */
 
   static getHistoryFromLocalSorage (id) {
-    if (typeof localStorage === 'undefined') return null;
-    try {
-      const hist = localStorage.getItem('lively.morphic-inputline-' + id);
-      return hist ? JSON.parse(hist) : null;
-    } catch (e) {
-      return null;
-    }
+    return inputHistoryStore.getSync(String(id)) ?? null;
   }
 
   static addHistoryToLocalStorage (id, hist) {
-    if (typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem('lively.morphic-inputline-' + id, JSON.stringify(hist));
+      inputHistoryStore.putSync(String(id), hist);
     } catch (e) { console.error(e); } // eslint-disable-line no-console
   }
 

@@ -63,27 +63,27 @@ function ensureFileFormat(url) {
 
 // The freezer calls resolution synchronously, including outside Rollup hooks.
 // Delegate package conditions to the maintained resolver rather than parsing exports.
-const browserResolve = createResolver.sync({
-  conditionNames: ['browser', 'import', 'default'],
-  mainFields: ['browser', 'module', 'main'],
-  aliasFields: ['browser'],
-  extensions: ['.js', '.mjs', '.cjs', '.json', '.node'],
-  symlinks: true
-});
-const nodeResolve = createResolver.sync({
-  conditionNames: ['node', 'import', 'default'],
-  mainFields: ['main'],
-  extensions: ['.js', '.mjs', '.cjs', '.json', '.node'],
-  symlinks: true
-});
+const packageResolvers = new Map();
 
-function resolveModuleId (moduleName, importer = __filename, context = 'systemjs-node') {
+function resolveModuleId (moduleName, importer, context = 'systemjs-node', isRequire = false) {
   if (moduleName.startsWith('file:')) return fileURLToPath(moduleName);
   if (isAlreadyResolved(moduleName) || path.isAbsolute(moduleName) || moduleName === '@empty') return moduleName;
-  if (moduleName.startsWith('./') || moduleName.startsWith('../')) return null;
+  if (!importer && (moduleName.startsWith('./') || moduleName.startsWith('../'))) return null;
   if (builtinModules.includes(moduleName) || moduleName.startsWith('node:')) return moduleName;
-  const parent = importer.startsWith('file:') ? fileURLToPath(importer) : importer;
-  const resolve = context === 'systemjs-browser' ? browserResolve : nodeResolve;
+  const parent = importer?.startsWith('file:') ? fileURLToPath(importer) : importer || __filename;
+  const key = `${context}:${isRequire}`;
+  let resolve = packageResolvers.get(key);
+  if (!resolve) {
+    const browser = context === 'systemjs-browser';
+    resolve = createResolver.sync({
+      conditionNames: [browser ? 'browser' : 'node', isRequire ? 'require' : 'import', 'default'],
+      mainFields: browser ? (isRequire ? ['browser', 'main'] : ['browser', 'module', 'main']) : ['main'],
+      aliasFields: browser ? ['browser'] : [],
+      extensions: ['.js', '.mjs', '.cjs', '.json', '.node'],
+      symlinks: true
+    });
+    packageResolvers.set(key, resolve);
+  }
   const basedir = path.isAbsolute(parent) ? path.dirname(parent) : process.cwd();
   const resolved = resolve(basedir, moduleName);
   return resolved === false ? '@empty' : resolved;
@@ -142,8 +142,9 @@ function dontTransform (moduleId, knownGlobals) {
 }
 
 function pathInPackageFor (moduleId) {
-  const pkgPath = findPackagePathForModule(moduleId);
-  return moduleId.replace(pkgPath, '.');
+  const location = moduleId.startsWith('file:') ? fileURLToPath(moduleId) : moduleId;
+  const pkgPath = findPackagePathForModule(location);
+  return (pkgPath ? location.replace(pkgPath, '.') : location).replace(/\\/g, '/');
 }
 
 function detectFormat (moduleId) {
@@ -252,30 +253,28 @@ function spawn ({ command, cwd }) {
   return res;
 }
 
-async function fetchFile (url) {  
-  const { resource } = await import('lively.resources');
-  let attempt = 0;
-  const maxAttempts = 3;
-  while (true) {
-    try {
-      const source = resource(ensureFileFormat(url));
-      if (source.isESMResource) source.getBaseURL = () => pathToFileURL(livelyRoot + path.sep).href;
-      return await source.read();
-    } catch (err) {
-      attempt++;
-      if (attempt < maxAttempts) {
-        setStatus({ status: `Error fetching ${url}. Retrying...`});
-        continue;
+let _nodeFetchStore;
+async function fetchFile (url) {
+  if (!_nodeFetchStore) {
+    const { resource, RetryStore } = await import('lively.resources');
+    _nodeFetchStore = new RetryStore({
+      maxAttempts: 3,
+      onRetry: (_, __, ref) => setStatus({ status: `Error fetching ${ref.url}. Retrying...` })
+    }, {
+      get: async ref => {
+        const source = resource(ensureFileFormat(ref.url));
+        if (source.isESMResource) source.getBaseURL = () => pathToFileURL(livelyRoot + path.sep).href;
+        return source.read();
       }
-      throw err;
-    }
+    });
   }
+  return _nodeFetchStore.get(ensureFileFormat(url));
 }
 
-async function load(url) {
+async function load (url) {
   if (url === '@empty') return '';
   if (url.endsWith('?commonjs-entry')) return null;
-  return  await fetchFile(url); 
+  return fetchFile(url);
 }
 
 function supportingPlugins(context = 'node', self) {
@@ -332,9 +331,10 @@ function supportingPlugins(context = 'node', self) {
     },
     {
        name: 'lively-resolve',
-       resolveId: (id, importer) => self.resolveId(id, importer)
+       resolveId (id, importer, options) {
+         return self.resolveId.call(this, id, importer, options);
+       }
     }, // but only do resolutions so that polyfills does not screw us up
-    context == 'browser' && nodePolyfills(), // only if we bundle for the browser
     commonjs({
       sourceMap: false,
       defaultIsModuleExports: true,
@@ -345,6 +345,9 @@ function supportingPlugins(context = 'node', self) {
          resolveModuleId('babel-plugin-transform-es2015-modules-systemjs')
       ]
     }),
+    // Convert CommonJS before polyfill injection adds ES imports.
+    // Bun dependencies can live outside the build working directory.
+    context == 'browser' && nodePolyfills({ include: /[/\\]node_modules[/\\].*\.[cm]?js$/ }),
     self,
   ].filter(Boolean);
 }

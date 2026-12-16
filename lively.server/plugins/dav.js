@@ -1,11 +1,14 @@
 /* global System, process, Buffer */
-import { resource } from 'lively.resources';
-import { string, promise } from 'lively.lang';
+import {
+  resource,
+  BufferSink,
+  MemoryStore,
+  InFlightCoalescingStore,
+  ChrootGuardStore
+} from 'lively.resources';
+import { string } from 'lively.lang';
 import * as child from 'node:child_process';
-const tar = System._nodeRequire('tar-fs');
-import stream from 'stream';
-import util from 'util';
-import zlib from 'zlib';
+import zlib from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -24,33 +27,16 @@ function staticContentType (filePath) {
   return contentType(/\.(js|css)\.(br|gz)$/.test(filePath) ? filePath.slice(0, -3) : filePath);
 }
 
-// use Node.js Writable, otherwise load polyfill
-let Writable = stream.Writable;
-
-let memStore = { };
-
-/* Writable memory stream */
-function WMStrm (key, options) {
-  // allow use without new operator
-  if (!(this instanceof WMStrm)) {
-    return new WMStrm(key, options);
+function loadLibrarySnapshotBuilder () {
+  const candidates = [
+    path.join(fileURLToPath(System.baseURL), 'lively.server/scripts/build-library-snapshot.cjs'),
+    path.join(fileURLToPath(System.baseURL), 'scripts/build-library-snapshot.cjs')
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return System._nodeRequire(candidate);
   }
-  Writable.call(this, options); // init super
-  this.key = key; // save key
-  memStore[key] = new Buffer(''); // empty
+  return System._nodeRequire(candidates[0]);
 }
-util.inherits(WMStrm, Writable);
-
-WMStrm.prototype._write = function (chunk, enc, cb) {
-  // our memory store stores things in buffers
-  let buffer = (Buffer.isBuffer(chunk))
-    ? chunk // already is Buffer use it
-    : new Buffer(chunk, enc); // string, convert
-
-  // concat to the buffer already there
-  memStore[this.key] = Buffer.concat([memStore[this.key], buffer]);
-  cb();
-};
 
 export default class LivelyDAVPlugin {
   constructor () {
@@ -60,6 +46,10 @@ export default class LivelyDAVPlugin {
       excludedFiles: ['.DS_Store'],
       includedFiles: undefined/* allow all */
     };
+    this._snapshotCache = new MemoryStore();
+    this._snapshotStore = new InFlightCoalescingStore({
+      get: async () => this._buildCompressedLibrary()
+    });
   }
 
   setOptions (opts) { Object.assign(this.options, opts); }
@@ -96,7 +86,7 @@ export default class LivelyDAVPlugin {
     if (prebuiltSnapshot && fs.existsSync(prebuiltSnapshot)) {
       try {
         console.log('[lively.server] loading pre-built library snapshot: ' + prebuiltSnapshot);
-        memStore.compressedLibrary = fs.readFileSync(prebuiltSnapshot);
+        await this._snapshotCache.put('/compressedLibrary', fs.readFileSync(prebuiltSnapshot));
         console.log('[lively.server] pre-built library snapshot loaded');
         return;
       } catch (err) {
@@ -109,37 +99,22 @@ export default class LivelyDAVPlugin {
     console.log('[lively.server] finished library snapshot');
   }
 
-  compressLibraryCode () {
-    if (this._curr) {
-      console.log('[lively.server] already compressing library code!');
-      return this._curr.promise;
+  async _buildCompressedLibrary () {
+    const { createLibraryTarStream } = loadLibrarySnapshotBuilder();
+    const { stream } = createLibraryTarStream(fileURLToPath(System.baseURL));
+    const compressed = stream.pipe(compression === 'brotli' ? zlib.createBrotliCompress() : zlib.createGzip());
+    const sink = new BufferSink();
+    for await (const chunk of compressed) {
+      await sink.writeBytes(chunk);
     }
-    const res = this._curr = promise.deferred();
-    let compressedLibrary = new WMStrm('compressedLibrary');
-    const cachedDirs = ['esm_cache', 'lively.morphic', 'lively.lang', 'lively.bindings', 'lively.ast', 'lively.source-transform', 'lively.classes', 'lively.vm', 'lively.resources', 'lively.storage', 'lively.notifications', 'lively.modules', 'lively-system-interface', 'lively.installer', 'lively.serializer2', 'lively.graphics', 'lively.2lively', 'lively.git', 'lively.components', 'lively.ide', 'lively.headless', 'lively.freezer', 'lively.project', 'lively.user'];
+    await sink.close();
+    const bytes = Buffer.from(sink.result());
+    await this._snapshotCache.put('/compressedLibrary', bytes);
+    return bytes;
+  }
 
-    const excludedDirs = [
-      'lively.morphic/objectdb',
-      'lively.morphic/assets',
-      'lively.classes/build',
-      'lively.headless/chrome-data-dir',
-      'lively.freezer/landing-page',
-      'lively.freezer/loading-screen',
-      'lively.freezer/.swc',
-      'lively.freezer/swc-plugin/target'
-    ];
-    tar.pack(fileURLToPath(System.baseURL), {
-      ignore (name) {
-        if (excludedDirs.find(path => name.includes(path))) return true;
-        else return false;
-      },
-      entries: cachedDirs
-    }).pipe(compression === 'brotli' ? zlib.BrotliCompress() : zlib.Gzip()).pipe(compressedLibrary);
-    console.log('waiting for result');
-    compressedLibrary.on('finish', () => {
-      res.resolve(compressedLibrary);
-    });
-    return res.promise;
+  compressLibraryCode () {
+    return this._snapshotStore.get('mem:///compressedLibrary');
   }
 
   /** A no-op; part of the plugin API that the DAV tests call. */
@@ -153,23 +128,22 @@ export default class LivelyDAVPlugin {
       return;
     }
 
-    let path = '';
+    let proxyPath = '';
     // Fix URL to allow non-root installations
     // In Apache config, set:
     //   RequestHeader set x-lively-proxy-path /[your-path]
     if (req.headers['x-lively-proxy-path']) {
-      path = req.headers['x-lively-proxy-path'];
-      if (path.endsWith('/')) path = path.slice(0, -1);
+      proxyPath = req.headers['x-lively-proxy-path'];
+      if (proxyPath.endsWith('/')) proxyPath = proxyPath.slice(0, -1);
     }
-    const baseURI = path + '/';
-    req.url = path + req.url;
+    const baseURI = proxyPath + '/';
+    req.url = proxyPath + req.url;
 
     if (req.url === '/compressed-sources') {
       res.setHeader('Content-Encoding', compression === 'brotli' ? 'br' : 'gzip');
-      if (!memStore.compressedLibrary) {
-        await this.compressLibraryCode();
-      }
-      res.write(memStore.compressedLibrary, 'binary');
+      let payload = await this._snapshotCache.get('/compressedLibrary');
+      if (!payload) payload = await this.compressLibraryCode();
+      res.write(payload, 'binary');
       res.end(null, 'binary');
       return;
     }
@@ -200,9 +174,8 @@ export default class LivelyDAVPlugin {
     if (req.method == 'GET' &&
         req.url.endsWith('.json') &&
         req.headers['accept-encoding']?.includes('br') &&
-        // fixme
         COMPRESSABLE_URLS.find(url => req.url.includes(url))) {
-      // check if there is a brotli compressed version persent and serve that instead
+      // check if there is a brotli compressed version present and serve that instead
       req.url = req.url.replace('.json', '.br.json');
       res.setHeader('content-encoding', 'br');
     }
@@ -252,12 +225,18 @@ export default class LivelyDAVPlugin {
     if (!pathname || pathname.includes('\0')) return false;
 
     const root = path.resolve(this.options.rootDirectory);
+    const rootURL = pathToFileURL(root + path.sep).href;
     const target = path.resolve(root, pathname.replace(/^[/\\]+/, ''));
-    const relative = path.relative(root, target);
-    if (relative.startsWith('..') || path.isAbsolute(relative)) {
-      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end('Forbidden');
-      return true;
+    if (target === root) return false;
+    try {
+      new ChrootGuardStore(rootURL, null)._guard(pathToFileURL(target).href);
+    } catch (err) {
+      if (err.statusCode === 403) {
+        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return true;
+      }
+      return false;
     }
 
     let stat;

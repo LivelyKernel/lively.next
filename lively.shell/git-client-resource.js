@@ -3,6 +3,22 @@
 import ShellClientResource from './client-resource.js';
 import { runCommand } from './client-command.js';
 import L2LClient from 'lively.2lively/client.js';
+import { HeaderStore, PrefixStore, JsonStore, defaultHttpStore } from 'lively.resources';
+
+function gitHubApiHeaders (token) {
+  return {
+    accept: 'application/vnd.github+json',
+    authorization: `Bearer ${token}`,
+    'X-GitHub-Api-Version': '2022-11-28'
+  };
+}
+
+function gitHubStore (token) {
+  return new PrefixStore(
+    'https://api.github.com/',
+    new HeaderStore(gitHubApiHeaders(token), new JsonStore(defaultHttpStore, { safe: true }))
+  );
+}
 
 export default class GitShellResource extends ShellClientResource {
   constructor (url) {
@@ -134,34 +150,16 @@ export default class GitShellResource extends ShellClientResource {
   }
 
   async createAndAddRemoteToGitRepository (token, repoName, repoUser, repoDescription, orgScope, priv) {
-    const url = orgScope
-      ? `https://api.github.com/orgs/${repoUser}/repos`
-      : 'https://api.github.com/user/repos';
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        accept: 'application/vnd.github+json',
-        authorization: `Bearer ${token}`,
-        'X-GitHub-Api-Version': '2022-11-28'
-      },
-      body: JSON.stringify({
+    const endpoint = orgScope ? `gh:///orgs/${repoUser}/repos` : 'gh:///user/repos';
+    try {
+      await gitHubStore(token).merge(endpoint, {
         name: repoName,
         description: repoDescription || '',
         private: !!priv
-      })
-    });
-
-    if (!response.ok) {
-      let details = '';
-      try {
-        const body = await response.json();
-        details = body.message || JSON.stringify(body);
-      } catch (err) {
-        details = await response.text().catch(() => '');
-      }
-      throw Error(`Error creating GitHub repository (${response.status} ${response.statusText})${details ? `: ${details}` : ''}`);
+      });
+    } catch (err) {
+      throw Error(`Error creating GitHub repository: ${err.message}`);
     }
-
     await this.addRemoteURLWithToken(token, repoUser, repoName);
   }
 
@@ -176,11 +174,7 @@ export default class GitShellResource extends ShellClientResource {
   async deleteRemoteRepository (token, repoName, repoUser) {
     const deleteRes = await fetch(`https://api.github.com/repos/${repoUser}/${repoName}`, {
       method: 'DELETE',
-      headers: {
-        accept: 'application/vnd.github+json',
-        authorization: `Bearer ${token}`,
-        'X-GitHub-Api-Version': '2022-11-28'
-      }
+      headers: gitHubApiHeaders(token)
     });
 
     if (deleteRes.status === 404) throw Error('Unexpected problem delete remote repository.');
@@ -198,16 +192,12 @@ export default class GitShellResource extends ShellClientResource {
   }
 
   async changeRemoteVisibility (token, repoName, repoUser, visibility) {
-    const changeVisbilityCommand = `curl -L \
-  -X PATCH \
-  -H "Accept: application/vnd.github+json" \
-  -H "Authorization: Bearer ${token}" \
-  -H "X-GitHub-Api-Version: 2022-11-28" \
-  https://api.github.com/repos/${repoUser}/${repoName} \
-  -d '{"private":${visibility === 'private'}}'`;
-    const cmd = this.runCommand(changeVisbilityCommand);
-    await cmd.whenDone();
-    if (cmd.exitCode !== 0) {
+    const res = await fetch(`https://api.github.com/repos/${repoUser}/${repoName}`, {
+      method: 'PATCH',
+      headers: { ...gitHubApiHeaders(token), 'content-type': 'application/json' },
+      body: JSON.stringify({ private: visibility === 'private' })
+    });
+    if (!res.ok) {
       console.error('Error updating repository settings.');
       return false;
     }
@@ -216,16 +206,13 @@ export default class GitShellResource extends ShellClientResource {
   }
 
   async activateGitHubPages (token, repoName, repoUser) {
-    const activateGitHubPagesEnvironmentCommand = `curl -L \
-      -X POST \
-      -H "Accept: application/vnd.github+json" \
-      -H "Authorization: Bearer ${token}" \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
-      https://api.github.com/repos/${repoUser}/${repoName}/pages \
-      -d '{"build_type": "workflow"}'`;
-    const cmd = this.runCommand(activateGitHubPagesEnvironmentCommand);
-    await cmd.whenDone();
-    if (cmd.exitCode !== 0) console.error(`Activating GitHub Pages for ${repoUser}/${repoName} was not successful. Proceeding.`);
+    try {
+      await gitHubStore(token).merge(`gh:///repos/${repoUser}/${repoName}/pages`, {
+        build_type: 'workflow'
+      });
+    } catch (err) {
+      console.error(`Activating GitHub Pages for ${repoUser}/${repoName} was not successful. Proceeding.`);
+    }
   }
 
   async commitRepo (message, tag = false, tagName, filesToCommit = '.') {
