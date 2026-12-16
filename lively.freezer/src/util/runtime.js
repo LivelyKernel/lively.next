@@ -225,28 +225,6 @@ export function runtimeDefinition () {
       if (!name.endsWith('.js') && !name.endsWith('/') && !name.endsWith('.svg') && !name.endsWith('.cjs')) // just import via package name
       { return name.split('/').concat(['index.js']).filter(Boolean).join('/'); }
       return name;
-      // this decanonicalize forces all modules to contain version numbers (if not provided)
-      // and to start with the local:// prefix.
-      // This only applies to modules, that is all .js file that are requested in this context.
-      // assets such as .css files etc, keep their usual decanonicalization
-      // is global id?
-      if (G.lively.FreezerRuntime.globalModules[name]) return name;
-      // check if this is a submodule of a global module, that can be
-      let localName = name.replace('lively-object-modules/', '').replace(G.System.baseURL, '');
-      // includes local prefix?
-      localName = localName.includes('local://') ? localName : 'local://' + localName;
-      // includes package version?
-      // this fucks up if there are packages wich share a prefix in their naming
-      if (!localName.match(/\@\S*\//)) {
-        let [packageName, ...rest] = localName.replace('local://', '').split('/');
-        let pkg = Object.keys(G.lively.FreezerRuntime.registry).find(k =>
-          k.replace('local://', '').split('@')[0] == packageName);
-        let version = pkg && pkg.match(/\@[\d|\.|\-|\~]*\//)[0];
-        // if (!pkg) return proceed(name, parent, isPlugin);
-        // return pkg;
-        localName = 'local://' + packageName + version + rest;
-      }
-      return localName;
     },
     fetchStandaloneFor (name) {
       for (let glob in this.globalModules) {
@@ -537,69 +515,7 @@ export function runtimeDefinition () {
       return lively.classes.runtime.initializeClass(constructorFunc, superclassSpec, instanceMethods, classMethods, classHolder, currentModule, sourceLoc);
     },
 
-    prepareGlobal (moduleName, exports, globals, encapsulate) {
-      // disable module detection
-      let curDefine = G.define;
-
-      G.define = undefined;
-
-      // set globals
-      let oldGlobals;
-      if (globals) {
-        oldGlobals = {};
-        for (let g in globals) {
-          oldGlobals[g] = G[g];
-          G[g] = globals[g];
-        }
-      }
-
-      // store a complete copy of the global object in order to detect changes
-      if (!exports) {
-        globalSnapshot = {};
-
-        forEachGlobalValue(function (name, value) {
-          globalSnapshot[name] = value;
-        });
-      }
-
-      // return function to retrieve global
-      return function () {
-        let globalValue = exports ? getGlobalValue(exports) : {};
-
-        let singleGlobal;
-        let multipleExports = !!exports;
-
-        if (!exports || encapsulate) {
-          forEachGlobalValue(function (name, value) {
-            if (globalSnapshot[name] === value) { return; }
-            if (typeof value === 'undefined') { return; }
-
-            // allow global encapsulation where globals are removed
-            if (encapsulate) { G[name] = undefined; }
-
-            if (!exports) {
-              globalValue[name] = value;
-
-              if (typeof singleGlobal !== 'undefined') {
-                if (!multipleExports && singleGlobal !== value) { multipleExports = true; }
-              } else {
-                singleGlobal = value;
-              }
-            }
-          });
-        }
-
-        globalValue = multipleExports ? globalValue : singleGlobal;
-
-        // revert globals
-        if (oldGlobals) {
-          for (let g in oldGlobals) { G[g] = oldGlobals[g]; }
-        }
-        G.define = curDefine;
-
-        return globalValue;
-      };
-    },
+    prepareGlobal,
 
     exportsOf (moduleId) {
       if (!this.registry[moduleId]) return;

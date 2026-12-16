@@ -480,8 +480,6 @@ class NameHolder extends Morph {
         this.target.name = newName;
       });
       signal(this, 'active', [false, this]);
-      const commentBrowser = $world.getSubmorphNamed('Comment Browser');
-      if (commentBrowser) commentBrowser.updateName(this.target);
     }
   }
 }
@@ -1389,7 +1387,7 @@ class CopyHaloItem extends RoundHaloItem {
     const origin = t.globalBounds().topLeft();
     // the original morphs are needed so we can refocus them with a halo after copying
     const morphsToCopy = isMultiSelection ? t.selectedMorphs : [t];
-    const modifiedMorphsToCopy = await Promise.all(morphsToCopy.filter(morph => !morph.isCommentIndicator).map(async morph => {
+    const modifiedMorphsToCopy = await Promise.all(morphsToCopy.map(async morph => {
       const cp = morph.copy(true);
       await Promise.all(cp.withAllSubmorphsDo(m => {
         if (m.master) {

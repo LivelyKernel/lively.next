@@ -234,17 +234,9 @@ let browserCommands = [
           return true;
         }
 
-        let res = browser.selectedFile;
-        let newRes = resource(newName);
-        if (res.isDirectory()) {
-          if (!newRes.isDirectory()) newRes = newRes.asDirectory();
-          await newRes.ensureExistance();
-        } else {
-          let content = await res.read();
-          if (newRes.isDirectory()) newRes = newRes.asFile();
-          await newRes.ensureExistance(content);
-        }
-        await res.remove();
+        const res = browser.selectedFile;
+        const target = resource(newName);
+        const newRes = await res.rename(res.isDirectory() ? target.asDirectory() : target.asFile());
         await browser.execCommand('refresh contents');
 
         // var location = resource("http://localhost:9001/node_modules/lively.lang/lib/")

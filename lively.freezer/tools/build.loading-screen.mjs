@@ -34,7 +34,6 @@ try {
           'mocha-es6', 'mocha', 'chai', 'picomatch', // references old lgtg that breaks the build
           'path-is-absolute', 'fs.realpath', // has a dist file that cant be parsed by rollup
           '@babel/preset-env',
-          '@babel/plugin-syntax-import-meta',
           '@rollup/plugin-json',
           '@rollup/plugin-commonjs',
           '@swc/core',

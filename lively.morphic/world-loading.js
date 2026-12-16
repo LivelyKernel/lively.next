@@ -1,5 +1,5 @@
 /* global System,fetch */
-import { resource, registerExtension as registerResourceExension } from 'lively.resources';
+import { resource, registerExtension as registerResourceExension, JsonWriteStream, StringSink, streamTo } from 'lively.resources';
 import { subscribe, subscribeOnce, emit } from 'lively.notifications';
 import { Path, obj, date, promise, string } from 'lively.lang';
 import { MorphicEnv } from './env.js';
@@ -12,12 +12,8 @@ import { part } from './components/core.js';
 async function reportWorldLoad (world, user) {
   if (globalThis.livelyNative) return;
   const { currentUsername } = await System.import('lively.user');
-  fetch(string.joinPath(System.baseURL, '/report-world-load'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message: `${currentUsername()} logged in at ${world.name} [${window._livelyLoadId}]`
-    })
+  resource(System.baseURL).join('report-world-load').post({
+    message: `${currentUsername()} logged in at ${world.name} [${window._livelyLoadId}]`
   }).catch(err => console.warn(`report-world-load failed: ${err}`));
 }
 
@@ -85,15 +81,10 @@ export async function loadWorld (newWorld, oldWorld, options = {}) {
 
   if (onRenderStart) env.onRenderStart = onRenderStart;
 
-  const doc = env.domEnv.document || document;
-  const nativeLoadingIndicator = doc.getElementById('dom-loading-indicator');
-
   try {
     const l2lClient = l2l && await setupLively2Lively(newWorld);
 
     if (l2lClient && shell) await setupLivelyShell({ l2lClient });
-
-    if (verbose && nativeLoadingIndicator) nativeLoadingIndicator.style.display = '';
 
     localconfig && await loadLocalConfig();
 
@@ -118,8 +109,6 @@ export async function loadWorld (newWorld, oldWorld, options = {}) {
       oldWorld.showError(e);
     }
     throw e;
-  } finally {
-    if (nativeLoadingIndicator) nativeLoadingIndicator.style.display = 'none';
   }
 }
 
@@ -218,13 +207,14 @@ export async function interactivelySaveWorld (world, options) {
     world.changeMetaData('file', jsonStoragePath, false, false);
 
     const snap = await createMorphSnapshot(world, { moduleManager });
-    await resourceHandle.writeJson(snap);
+    const snapJson = await streamTo(snap, new JsonWriteStream(new StringSink()));
+    await resourceHandle.write(snapJson);
     const { defaultDirectory } = await System.import('lively.ide/shell/shell-interface.js');
     const { default: ShellClientResource } = await System.import('lively.shell/client-resource.js');
     await resource((await defaultDirectory(ShellClientResource.defaultL2lClient)) + '/..')
       .join(jsonStoragePath.replace('.json', '.br.json'))
       .withRelativePartsResolved()
-      .brotli(JSON.stringify(snap));
+      .brotli(snapJson);
     i.remove();
     world.setStatusMessage(`saved world ${name} to file: ${resourceHandle.url}`);
     return;

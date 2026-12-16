@@ -10,24 +10,11 @@
   "license": "MIT",
   "main": "index.js",
   "lively": {
-    "main": "index.js",
-    "packageMap": {
-      "lively.resources": "./node_modules/lively.resources",
-      "lively.storage": "./node_modules/lively.storage"
-    }
-  },
-  "scripts": {},
-  "devDependencies": {
-    "browserify": "^13.0.1",
-    "minimist": "^1.2.0",
-    "bodec": "^1.1.0",
-    "js-git": "^0.7.7",
-    "js-github": "^1.0.0"
+    "main": "index.js"
   },
   "dependencies": {
-    "lively.resources": "workspace:*",
-    "lively.storage": "workspace:*",
     "libsodium-wrappers": "0.7.15",
+    "lively.resources": "workspace:*",
     "lively.user": "workspace:*"
   }
 }

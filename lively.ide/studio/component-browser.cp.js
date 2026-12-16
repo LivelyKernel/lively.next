@@ -6,7 +6,8 @@ import { InputLineDefault } from 'lively.components/inputs.cp.js';
 import { MullerColumnView, ColumnListDark, ColumnListDefault } from 'lively.components/muller-columns.cp.js';
 import { TreeData, LabeledCheckbox, LabeledCheckboxLight } from 'lively.components';
 import { arr, promise, num, date, string, fun } from 'lively.lang';
-import { resource } from 'lively.resources';
+import { resource, AliasStore } from 'lively.resources';
+const popularComponentsAliasStore = new AliasStore({}, null);
 import { renderMorphToDataURI } from 'lively.morphic/rendering/morph-to-image.js';
 import { localInterface } from 'lively-system-interface';
 import { once, noUpdate } from 'lively.bindings/index.js';
@@ -286,12 +287,14 @@ class MasterComponentTreeData extends TreeData {
    */
   async ensurePopularComponentsCollection () {
     const res = resource('local://VeryPopularComponents');
-    ['buttons', 'list', 'inputs'].map(async name => {
-      res.join(name + '.cp.js').write('redirect -> ' + await System.decanonicalize(`lively.components/${name}.cp.js`));
-    });
-    ['value-widgets', 'styling/color-picker'].map(async name => {
-      res.join(name + '.cp.js').write('redirect -> ' + await System.decanonicalize(`lively.ide/${name}.cp.js`));
-    });
+    await Promise.all([
+      ...['buttons', 'list', 'inputs'].map(n => [n, `lively.components/${n}.cp.js`]),
+      ...['value-widgets', 'styling/color-picker'].map(n => [n, `lively.ide/${n}.cp.js`])
+    ].map(async ([name, pkgPath]) => {
+      const aliasRes = res.join(name + '.cp.js');
+      popularComponentsAliasStore.setAlias(aliasRes.url, await System.decanonicalize(pkgPath));
+      await aliasRes.write('');
+    }));
   }
 
   async getComponentCollections () {
@@ -1017,10 +1020,8 @@ export class ComponentBrowserModel extends ViewModel {
   }
 
   async getComponentsInModule (moduleName) {
-    let source = await this.systemInterface.moduleRead(moduleName);
-    if (source.startsWith('redirect -> ')) {
-      moduleName = source.replace('redirect -> ', '');
-    }
+    moduleName = popularComponentsAliasStore.resolve(moduleName).url;
+    const source = await this.systemInterface.moduleRead(moduleName);
     if (source.includes('component-browser skip')) return [];
     const mod = localInterface.getModule(moduleName);
     if (!mod.isLoaded()) {
