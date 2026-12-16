@@ -34,6 +34,10 @@ describe('lively debugger', function () {
     const name = props => sourceNameForFrame({ func: { originalFunction: Object.assign(function initialize () {}, props), name: () => '' } });
     expect(name({ displayName: Symbol.for('custom') })).equals('Symbol(custom)');
     expect(name({ [Symbol.for('lively-debug-constructor')]: { name: 'Example' } })).equals('Example.constructor');
+    expect(sourceNameForFrame({ func: { managedAccessor: () => ({ owner: { name: 'Gauge' }, key: 'level', kind: 'get' }), name: () => 'get' } })).equals('Gauge.get level');
+    expect(sourceNameForFrame({ func: { managedAccessor: () => ({ owner: undefined, key: 'level', kind: 'set' }), name: () => 'set' } })).equals('set level');
+    expect(sourceNameForFrame({ func: { managedAccessor: () => ({ owner: { name: '__lively_class__' }, key: 'level', kind: 'get' }), name: () => 'get' } })).equals('get level');
+    expect(sourceNameForFrame({ func: { managedAccessor: () => ({ owner: { name: '__default_class_0__' }, key: 'level', kind: 'get' }), name: () => 'get' } })).equals('get level');
   });
 
   it('names the window of a frame without module source as soon as it opens', async () => {

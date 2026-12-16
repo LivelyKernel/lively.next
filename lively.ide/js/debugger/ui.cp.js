@@ -359,8 +359,11 @@ export class LivelyDebuggerModel extends ViewModel {
 
   editMethod () {
     const frame = this.selectedFrame, original = frame?.func.originalFunction;
-    const methodName = original && (original.methodName || original.displayName || original.name);
-    return this.view.world().execCommand('open object editor', { target: frame.getThis(), methodName });
+    const managed = frame?.func.managedAccessor?.();
+    const className = managed?.owner?.[Symbol.for('__LivelyClassName__')] || undefined;
+    const methodName = managed ? { name: 'properties', kind: 'get', static: true }
+      : original && (original.methodName || original.displayName || original.name);
+    return this.view.world().execCommand('open object editor', { target: frame.getThis(), ...(className && { className }), methodName });
   }
 
   stepInto () { return this.runAction('Step Into', () => this.continuation.stepInto({ frame: this.selectedFrame })); }

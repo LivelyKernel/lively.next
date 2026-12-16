@@ -2160,6 +2160,10 @@ export class Function {
       addFn('serializedModuleSource', sources.get(moduleSource));
     }
     if (this.capturedFrameState) addFn('lexicalScope', scopeOfFrameState(this.capturedFrameState, pool));
+    if (!this.managedPropertyAccessor) {
+      const managedAccessor = this._cachedFunction?.[Symbol.for('lively-managed-property-accessor')];
+      if (managedAccessor) addFn('managedPropertyAccessor', { ...managedAccessor });
+    }
     if (lexicalCaptures(this.node).this)
       addFn('lexicalThis', typeof this.lexicalThis === 'function' && this.lexicalThis.hasOwnProperty(Symbol.for('lively-instance-superclass'))
         ? pool.expressionSerializer.getExpressionForFunction(this.lexicalThis) : this.lexicalThis);
@@ -2169,11 +2173,13 @@ export class Function {
 
   constructor(node, scope, optFunc) {
     this.originalFunction = optFunc;
+    const managedAccessor = optFunc?.[Symbol.for('lively-managed-property-accessor')];
+    if (managedAccessor) this.managedPropertyAccessor = { ...managedAccessor };
     // The computation that creates the function (see savesClosure).
     this.computation = currentComputation();
     const parent = !optFunc && node._parentEntry != null && originalFunctions.get(__getClosure(node.sourceFile || '[runtime]', node._parentEntry));
     const meta = parent && parent[Symbol.for('lively-object-meta')];
-    this.runtimeObjectMeta = optFunc && optFunc[Symbol.for('lively-object-meta')] || meta && {...meta, start: meta.start + node.start, end: meta.start + node.end};
+    this.runtimeObjectMeta = optFunc && optFunc[Symbol.for('lively-object-meta')] || meta && {...meta, start: meta.start + (node.methodStart ?? node.start), end: meta.start + node.end};
     this.runtimeModuleMeta = (optFunc || parent)?.[Symbol.for('lively-module-meta')];
     if (lexicalCaptures(node).this) this.lexicalThis = optFunc && optFunc._lexicalThis;
     if (lexicalCaptures(node).arguments) this.lexicalArguments = optFunc && optFunc._lexicalArguments;
@@ -2297,6 +2303,11 @@ export class Function {
   name() {
     // The rewriter gives an anonymous function that it compiles an empty name.
     return this.node.id?.name || this.node.inferredName;
+  }
+
+  /** The `{owner, key, kind}` of a managed-property accessor of lively.classes, or undefined. */
+  managedAccessor() {
+    return this.managedPropertyAccessor || this._cachedFunction?.[Symbol.for('lively-managed-property-accessor')];
   }
 
   getAst() {
@@ -2501,6 +2512,8 @@ export class Frame {
 	copy() {
 	  var scope = this.scope.copy();
 	  var func = new Function(this.func.node, scope);
+    const managedAccessor = this.func.managedAccessor?.();
+    if (managedAccessor) func.managedPropertyAccessor = { ...managedAccessor };
     var copy = new this.constructor(func, scope);
     copy.returnTriggered = this.returnTriggered;
     copy.breakTriggered = this.breakTriggered;
@@ -2820,7 +2833,7 @@ export class Scope {
       addFn('serializedBindingCells', savedVariables(cells, Object.entries(cells)));
       const moduleNames = this.mapping[Symbol.for('lively-debug-module-bindings')] || [];
       const recorder = this.mapping.__lvVarRecorder, moduleId = recorder && recorderModule(recorder)?.shortName();
-      if (moduleId && moduleNames.length) {
+      if (moduleId) {
         addFn('serializedModuleId', moduleId);
         addFn('serializedModuleNames', moduleNames);
         for (const name of moduleNames) addFn('serializedModuleBinding_' + name, pool.expressionSerializer.exprStringEncode({
@@ -2863,9 +2876,10 @@ export class Scope {
       delete this.serializedExtraBindings;
       if (this.serializedModuleId) {
         const recorder = Global.System.get('@lively-env').moduleEnv(Global.System.decanonicalize(this.serializedModuleId)).recorder;
-        if (!this.mapping[Symbol.for('lively-debug-module-bindings')]) defineRecorderBindings(this.mapping, recorder, this.serializedModuleNames);
-        for (const name of this.serializedModuleNames) delete this['serializedModuleBinding_' + name];
-        Object.defineProperty(this.mapping, '__lvVarRecorder', {value: recorder});
+        const names = this.serializedModuleNames || [];
+        if (!this.mapping[Symbol.for('lively-debug-module-bindings')]) defineRecorderBindings(this.mapping, recorder, names);
+        for (const name of names) delete this['serializedModuleBinding_' + name];
+        if (!Object.prototype.hasOwnProperty.call(this.mapping, '__lvVarRecorder')) Object.defineProperty(this.mapping, '__lvVarRecorder', {value: recorder});
         delete this.serializedModuleId;
         delete this.serializedModuleNames;
       }

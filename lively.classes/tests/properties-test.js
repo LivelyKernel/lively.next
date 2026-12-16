@@ -330,5 +330,127 @@ describe('properties', function () {
       let obj = new Foo().initializeProperties();
       expect(obj).property('test', 3);
     });
+
+    it('tags user accessors with their declaring class and links constrained setters', () => {
+      const accessorSym = Symbol.for('lively-managed-property-accessor');
+      const originalSym = Symbol.for('lively-managed-property-original');
+      class Base {
+        static get properties () {
+          return {
+            level: {
+              defaultValue: 1,
+              get () { return this._state.level; },
+              set (v) { this._state.level = v; }
+            },
+            auto: { defaultValue: 2 },
+            clamped: {
+              enforceNumericConstraints: true,
+              min: 0,
+              max: 10,
+              set (v) { this._state.clamped = v; }
+            },
+            autoClamped: {
+              enforceNumericConstraints: true,
+              min: 0,
+              max: 10,
+              defaultValue: 0
+            }
+          };
+        }
+      }
+      class Sub extends Base {
+        static get properties () {
+          return {
+            level: { defaultValue: 5, enforceNumericConstraints: true, min: 0, max: 10 },
+            other: { get () { return 42; } }
+          };
+        }
+      }
+      class SubOverride extends Base {
+        static get properties () {
+          return {
+            level: { get () { return this._state.level * 2; } }
+          };
+        }
+      }
+
+      const descr = (klass, key) => Object.getOwnPropertyDescriptor(klass.prototype, key);
+      expect(descr(Base, 'level').get[accessorSym]).deep.equals({ owner: Base, key: 'level', kind: 'get' });
+      expect(descr(Base, 'level').set[accessorSym]).deep.equals({ owner: Base, key: 'level', kind: 'set' });
+      expect(descr(Base, 'auto').get[accessorSym]).equals(undefined);
+      expect(descr(Base, 'auto').set[accessorSym]).equals(undefined);
+
+      const clampedSet = descr(Base, 'clamped').set;
+      expect(clampedSet[originalSym]).a('function');
+      expect(clampedSet[originalSym][accessorSym]).deep.equals({ owner: Base, key: 'clamped', kind: 'set' });
+      expect(descr(Base, 'autoClamped').set[originalSym]).equals(undefined);
+
+      expect(descr(Sub, 'level').get[accessorSym]).deep.equals({ owner: Base, key: 'level', kind: 'get' });
+      expect(descr(Sub, 'level').set[originalSym][accessorSym]).deep.equals({ owner: Base, key: 'level', kind: 'set' });
+      expect(descr(Sub, 'other').get[accessorSym]).deep.equals({ owner: Sub, key: 'other', kind: 'get' });
+
+      expect(descr(SubOverride, 'level').get[accessorSym]).deep.equals({ owner: SubOverride, key: 'level', kind: 'get' });
+      expect(descr(SubOverride, 'level').set[accessorSym]).deep.equals({ owner: Base, key: 'level', kind: 'set' });
+    });
+
+    it('preserves ancestor owner when spreading super.properties with matching source metadata and delegates constrained setters dynamically', () => {
+      const accessorSym = Symbol.for('lively-managed-property-accessor');
+      const originalSym = Symbol.for('lively-managed-property-original');
+      const metaSym = Symbol.for('lively-object-meta');
+      const metaA = { moduleSource: 'src', start: 10, end: 40 };
+      const metaB = { moduleSource: 'src', start: 50, end: 80 };
+      const metaOverride = { moduleSource: 'src', start: 100, end: 130 };
+      const tag = (fn, meta) => Object.defineProperty(fn, metaSym, { value: meta, configurable: true });
+
+      class Base {
+        static get properties () {
+          return {
+            level: {
+              get: tag(function () { return this._state.level; }, metaA),
+              set: tag(function (v) { this._state.level = v; }, metaB)
+            },
+            clamped: {
+              enforceNumericConstraints: true, min: 0, max: 10,
+              set (v) { this._state.clamped = v; }
+            }
+          };
+        }
+      }
+      class SubSpread extends Base {
+        static get properties () {
+          return {
+            ...super.properties,
+            extra: { defaultValue: 1 }
+          };
+        }
+      }
+      class SubSpreadOverride extends Base {
+        static get properties () {
+          return {
+            ...super.properties,
+            level: {
+              ...super.properties.level,
+              set: tag(function (v) { this._state.level = v * 2; }, metaOverride)
+            }
+          };
+        }
+      }
+
+      const descr = (klass, key) => Object.getOwnPropertyDescriptor(klass.prototype, key);
+      expect(descr(SubSpread, 'level').get[accessorSym].owner).equals(Base);
+      expect(descr(SubSpread, 'level').set[accessorSym].owner).equals(Base);
+      expect(descr(SubSpreadOverride, 'level').get[accessorSym].owner).equals(Base);
+      expect(descr(SubSpreadOverride, 'level').set[accessorSym].owner).equals(SubSpreadOverride);
+
+      const clampedDesc = descr(Base, 'clamped');
+      const calls = [];
+      const prevSetter = clampedDesc.set[originalSym];
+      clampedDesc.set[originalSym] = function (v) { calls.push(v); return prevSetter.call(this, v); };
+      const inst = new Base();
+      inst._state = { clamped: 0 };
+      inst.clamped = 42;
+      expect(calls).deep.equals([10]);
+      expect(inst._state.clamped).equals(10);
+    });
   });
 });

@@ -831,6 +831,13 @@ export class RewrittenClosure extends Closure {
       this.ast = null;
   }
 
+  setFuncSource(src) {
+      try { return super.setFuncSource(src); } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          return this.source = String(src);
+      }
+  }
+
   /** The rewritten function; `nativeBoundary` false keeps it without the boundary of native callers. */
   getRewrittenFunc(nativeBoundary = true) {
       const original = this.getFunc();
@@ -1138,31 +1145,50 @@ function step(continuation, action, frame) {
   return throwToCaller(settleAndContinue(next, stopped => stopped[action]()));
 }
 
+const managedPropertyAccessorSym = Symbol.for('lively-managed-property-accessor');
+const managedPropertyOriginalSym = Symbol.for('lively-managed-property-original');
+
+/** Whether `a` and `b` are lively-object-meta records of the same source slice in the same module source. */
+function sameSourceMeta(a, b) {
+  return !!a && !!b && (a === b || typeof a.moduleSource === 'string' && a.moduleSource === b.moduleSource && a.start === b.start && a.end === b.end);
+}
+
 /**
  * The saved method that implements the frame's function on its receiver, or undefined when the receiver has
  * none besides the frame's own function or a function of the same definition (the same lively-object-meta), such as
- * the wrapper that intercepts the method of a debugged module. The lookup starts at the holder of the frame's method
- * (see methodHolderOfFrame). The method of a constructor frame is the initializer (`lively-instance-initialize`) of
- * the prototype, under which the class system (lively.classes) installs the constructor method of a class: the
- * `constructor` of the prototype is the class itself. The method of a getter or setter frame, which runtimeFunctionAst
- * names `get <key>` or `set <key>`, is the getter or setter of the property `<key>`. A frame of the getter or setter
- * of a property list (see runsListedAccessor) has no saved method: the receiver's method of that name is another
- * function. A frame without a receiver, or with the global object as receiver, runs a function rather than a method.
- * Rewritten, interpreted and restored functions are code that the debugger runs, not saved source.
+ * the wrapper that intercepts the method of a debugged module. For a managed-property accessor of lively.classes
+ * (`get ()` or `set (v)` in `static get properties ()`), the lookup reads the current accessor of that property on the
+ * declaring class's prototype (unwrapping any numeric-constraint wrapper, and ignoring auto-generated default accessors).
+ * Otherwise the lookup starts at the holder of the frame's method (see methodHolderOfFrame). The method of a
+ * constructor frame is the initializer (`lively-instance-initialize`) of the prototype, under which the class system
+ * (lively.classes) installs the constructor method of a class: the `constructor` of the prototype is the class itself.
+ * The method of a getter or setter frame, whose AST records `accessorKind` and `accessorKey`, is the getter or setter
+ * of that property. A frame without a receiver, or with the global object as receiver, runs a function rather than a
+ * method. Rewritten, interpreted and restored functions are code that the debugger runs, not saved source.
  */
 function savedMethodForFrame(frame) {
   const original = frame.func.originalFunction || frame.func.asFunction();
-  const [, kind = 'value', key] = /^([gs]et) (.+)$/.exec(frame.func.name() || '') || [];
-  const name = frame.constructorInvocation ? Symbol.for('lively-instance-initialize')
-    : key || original && (original.methodName || original.displayName || original.name);
   const meta = original?.[Symbol.for('lively-object-meta')];
-  if (runsListedAccessor(frame)) return;
+  const managed = frame.func.managedAccessor?.();
+  if (managed) {
+      const {owner, key, kind} = managed;
+      const descriptor = owner?.prototype && Object.getOwnPropertyDescriptor(owner.prototype, key);
+      const installed = descriptor?.[kind];
+      const method = installed?.[managedPropertyOriginalSym] || installed;
+      if (!method || method._wasGenerated && !method[managedPropertyAccessorSym]) return;
+      const unchanged = method === original || sameSourceMeta(meta, method[Symbol.for('lively-object-meta')]);
+      return typeof method === 'function' && !unchanged && !isDebuggerCode(method) ? method : undefined;
+  }
+  const ast = frame.func.getAst?.();
+  const kind = ast?.accessorKind || 'value';
+  const name = frame.constructorInvocation ? Symbol.for('lively-instance-initialize')
+    : ast?.accessorKey !== undefined ? ast.accessorKey : original && (original.methodName || original.displayName || original.name);
   let owner = methodHolderOfFrame(frame);
   while (owner && name) {
       const descriptor = Object.getOwnPropertyDescriptor(owner, name);
       if (descriptor) {
           const method = descriptor[kind];
-          const unchanged = method === original || !!meta && method?.[Symbol.for('lively-object-meta')] === meta;
+          const unchanged = method === original || sameSourceMeta(meta, method?.[Symbol.for('lively-object-meta')]);
           return typeof method === 'function' && !unchanged && !isDebuggerCode(method) ? method : undefined;
       }
       owner = Object.getPrototypeOf(owner);
@@ -1178,12 +1204,6 @@ function classOfFrame(frame) {
   const declaring = scope && Object.prototype.hasOwnProperty.call(scope, '__lively_class__') && scope.__lively_class__;
   return typeof declaring === 'function' ? declaring : undefined;
 }
-
-/**
- * Whether `frame` runs a `get ()` or `set ()` that no class defines: the getter or setter of a property list, such as
- * of a managed property of lively.classes (`get () {}` in `static get properties`).
- */
-function runsListedAccessor(frame) { return /^[gs]et$/.test(frame.func.name()) && !classOfFrame(frame); }
 
 /**
  * The object at which savedMethodForFrame looks up the method of `frame`: for a method of a class (see classOfFrame),
@@ -1236,18 +1256,20 @@ function evaluatedAgainWithout(frame, recorder) {
 function savedFunctionForFrame(frame) {
   const method = savedMethodForFrame(frame);
   if (method) return method;
+  const managed = frame.func.managedAccessor?.();
   const original = frame.func.originalFunction || frame.func.asFunction(), name = frame.func.name();
   const meta = Symbol.for('lively-object-meta'), outer = frame.func.outerScope(), recorder = outer?.getMapping().__lvVarRecorder;
   // A top-level function of a module is no local closure, and its scope is that of the module variables.
-  if (recorder && name && original && !original[Symbol.for('lively-local-closure')] && Object.prototype.hasOwnProperty.call(recorder, name)) {
+  if (!managed && !classOfFrame(frame) && recorder && name && original && !original[Symbol.for('lively-local-closure')] && Object.prototype.hasOwnProperty.call(recorder, name)) {
     const current = recorder[name];
-    if (current === original || typeof current === 'function' && current[meta] === original[meta]) return;
+    if (current === original || typeof current === 'function' && sameSourceMeta(current[meta], original[meta])) return;
     if (typeof current === 'function' && !isDebuggerCode(current)) return current;
   }
   if (evaluatedAgainWithout(frame, recorderOfScope(outer))) {
-    throw new DebuggerActionError(runsListedAccessor(frame)
-      ? 'The debugger cannot find the saved source of the selected frame, which runs the getter or setter of a property list,' +
-        ' such as of a managed property: restart the frame that reads or assigns the property.'
+    throw new DebuggerActionError(managed
+      ? 'The debugger cannot find the saved source of the selected frame, which runs the ' +
+        (managed.kind === 'get' ? 'getter' : 'setter') + ' of the managed property ' + managed.key +
+        ': restart the frame that reads or assigns the property.'
       : 'The debugger cannot find the saved source of the selected frame, which runs a closure or a function' +
         ' that its module does not hold by its name: restart the frame of the method or the top-level function that created it.');
   }
