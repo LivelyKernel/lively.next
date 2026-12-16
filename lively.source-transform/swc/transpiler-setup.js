@@ -217,10 +217,18 @@ export async function setupSwcTranspiler (System) {
 
   function translate (load, opts) {
     const shortName = (load.name || '').replace('http://localhost:9011/', '').replace('esm://ga.jspm.io/', 'esm:');
+    // When Babel compiles a module under the SWC loader (System Browser saves via esmLoad, debugger compiles,
+    // or SWC fallbacks), wrap top-level component definitions as SWC does in every module.
+    const babelOptsForSwcLoader = () => {
+      const mod = load.metadata?.module;
+      return mod && !opts?.noScopeCapture && mod.recorderName !== 'System.global'
+        ? { ...opts, topLevelComponentDescriptors: true }
+        : opts;
+    };
 
     if (opts?.esmLoad || opts?.depNames) {
       const t0 = performance.now();
-      const r = babelTranslate.call(this, load, opts);
+      const r = babelTranslate.call(this, load, babelOptsForSwcLoader());
       console.log(`[babel] ${shortName} (esmLoad) ${(performance.now() - t0).toFixed(1)}ms`);
       return r;
     }
@@ -257,11 +265,9 @@ export async function setupSwcTranspiler (System) {
     });
 
     if (!result) {
-      // SWC returned null — fall back to Babel. Where Babel compiles a module for the debugger, it wraps the
-      // component definitions as SWC does in every module, so that the module defines the same components.
+      // SWC returned null — fall back to Babel with SWC-equivalent component wrapping.
       const t1 = performance.now();
-      const forDebugger = compilesWithBabelForDebugger(load.metadata.module, load.source);
-      const r = babelTranslate.call(this, load, forDebugger ? { ...opts, topLevelComponentDescriptors: true } : opts);
+      const r = babelTranslate.call(this, load, babelOptsForSwcLoader());
       console.log(`[babel] ${shortName} (SWC returned null) ${(performance.now() - t1).toFixed(1)}ms`);
       return r;
     }
@@ -273,7 +279,7 @@ export async function setupSwcTranspiler (System) {
           console.log('[lively.swc] rejected array.js output', result.code);
         }
         const t1 = performance.now();
-        const r = babelTranslate.call(this, load, opts);
+        const r = babelTranslate.call(this, load, babelOptsForSwcLoader());
         console.log(`[babel] ${shortName} (SyntaxError: ${e.message}) ${(performance.now() - t1).toFixed(1)}ms`);
         return r;
       }

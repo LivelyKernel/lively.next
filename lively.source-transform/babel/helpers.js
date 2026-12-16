@@ -166,24 +166,20 @@ function transformObjectPattern (pattern, transformState) {
   const declaredNames = transformState.declaredNames;
   const p = annotationSym;
   const transformed = [];
+  const excludedKeyChecks = [];
 
   for (let i = 0; i < pattern.properties.length; i++) {
     const prop = pattern.properties[i];
 
     if (prop.type === 'RestElement') {
-      const knownKeys = pattern.properties.map(ea => ea.key && ea.key.name).filter(Boolean);
       let decl = varDecl(prop.argument.name, t.ObjectExpression([]));
       const captureDecl = varDecl(prop.argument.name, t.Identifier(prop.argument.name));
       const defCall = t.ExpressionStatement(t.CallExpression(t.FunctionExpression(null, [],
         t.BlockStatement([
           t.ForInStatement(varDecl('__key'), transformState.parent,
             t.BlockStatement(
-              [...(knownKeys.length
-                ? knownKeys.map(knownKey =>
-                  t.IfStatement(
-                    t.BinaryExpression('===', t.Identifier('__key'), t.StringLiteral(knownKey)),
-                    t.ContinueStatement(null), null))
-                : []),
+              [...excludedKeyChecks.map(check =>
+                t.IfStatement(check, t.ContinueStatement(null), null)),
               t.ExpressionStatement(
                 t.AssignmentExpression('=',
                   t.MemberExpression(t.Identifier(prop.argument.name), t.Identifier('__key'), true),
@@ -192,32 +188,55 @@ function transformObjectPattern (pattern, transformState) {
 
       captureDecl[p] = { capture: true };
       transformed.push(decl, captureDecl, defCall);
-    } else if (prop.value.type === 'Identifier') {
-      // like {x: y}
-      let decl = varDecl(prop.value, t.MemberExpression(transformState.parent, prop.key));
-      decl[p] = { capture: true };
-      transformed.push(decl);
-    } else if (prop.value.type === 'AssignmentPattern') {
-      // like {x = 23}
-      let decl = varDecl(
-        prop.value.left/* id */,
-        t.ConditionalExpression(
-          t.BinaryExpression('===', t.MemberExpression(transformState.parent, prop.key), t.Identifier('undefined')),
-          prop.value.right,
-          t.MemberExpression(transformState.parent, prop.key)));
-      decl[p] = { capture: true };
-      transformed.push(decl);
     } else {
-      // like {x: {z}} or {x: [a]}
-      const helperVarId = t.Identifier(generateUniqueName(
-        declaredNames,
-        transformState.parent.name + '$' + prop.key.name));
-      const helperVar = varDecl(helperVarId, t.MemberExpression(transformState.parent, prop.key));
-      helperVar[p] = { capture: false };
-      declaredNames.push(helperVarId.name);
-      transformed.push(
-        ...[helperVar].concat(
-          transformPattern(prop.value, { parent: helperVarId, declaredNames: declaredNames }))); // eslint-disable-line no-use-before-define
+      let accessKey = prop.key;
+      let isComputed = !!prop.computed || prop.key.type !== 'Identifier';
+      if (prop.computed) {
+        const keyVarId = t.Identifier(generateUniqueName(declaredNames, transformState.parent.name + '$key_' + i));
+        const keyVar = varDecl(keyVarId, prop.key);
+        keyVar[p] = { capture: false };
+        declaredNames.push(keyVarId.name);
+        transformed.push(keyVar);
+        accessKey = keyVarId;
+        isComputed = true;
+        excludedKeyChecks.push(
+          t.LogicalExpression(
+            '&&',
+            t.BinaryExpression('!==', t.UnaryExpression('typeof', t.Identifier(keyVarId.name), true), t.StringLiteral('symbol')),
+            t.BinaryExpression('===', t.Identifier('__key'), t.CallExpression(t.Identifier('String'), [t.Identifier(keyVarId.name)]))));
+      } else {
+        const keyStr = prop.key.type === 'Identifier' ? prop.key.name : String(prop.key.value);
+        excludedKeyChecks.push(t.BinaryExpression('===', t.Identifier('__key'), t.StringLiteral(keyStr)));
+      }
+
+      if (prop.value.type === 'Identifier') {
+        // like {x: y}
+        let decl = varDecl(prop.value, t.MemberExpression(transformState.parent, accessKey, isComputed));
+        decl[p] = { capture: true };
+        transformed.push(decl);
+      } else if (prop.value.type === 'AssignmentPattern') {
+        // like {x = 23}
+        let decl = varDecl(
+          prop.value.left/* id */,
+          t.ConditionalExpression(
+            t.BinaryExpression('===', t.MemberExpression(transformState.parent, accessKey, isComputed), t.Identifier('undefined')),
+            prop.value.right,
+            t.MemberExpression(transformState.parent, t.cloneNode(accessKey), isComputed)));
+        decl[p] = { capture: true };
+        transformed.push(decl);
+      } else {
+        // like {x: {z}} or {x: [a]}
+        const keySuffix = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : String(i);
+        const helperVarId = t.Identifier(generateUniqueName(
+          declaredNames,
+          transformState.parent.name + '$' + keySuffix));
+        const helperVar = varDecl(helperVarId, t.MemberExpression(transformState.parent, accessKey, isComputed));
+        helperVar[p] = { capture: false };
+        declaredNames.push(helperVarId.name);
+        transformed.push(
+          ...[helperVar].concat(
+            transformPattern(prop.value, { parent: helperVarId, declaredNames: declaredNames }))); // eslint-disable-line no-use-before-define
+      }
     }
   }
 

@@ -158,7 +158,7 @@ class TabModel extends ViewModel {
       hasMorphicContent: this.hasMorphicContent,
       selected: this.selected,
       closeable: this.closeable,
-      renamable: this.renameable
+      renameable: this.renameable
     };
   }
 
@@ -454,19 +454,21 @@ class TabsModel extends ViewModel {
    * @param {Object[]} config - An array of taconfigecs.
    */
   loadFromConfig (configs) {
-    for (let tab of this.tabs) {
+    for (let tab of [...this.tabs]) {
       tab.closeSilently();
     }
 
     for (let tabConfig of configs) {
-      this.addTab(tabConfig.caption,
+      this.addTab(
+        tabConfig.caption,
         tabConfig.content,
         tabConfig.selected,
         tabConfig.hasMorphicContent,
-        tabConfig.selected,
         tabConfig.closeable,
-        tabConfig.renameable);
+        tabConfig.renameable ?? tabConfig.renamable
+      );
     }
+    this._previouslySelectedTab = this.selectedTab;
   }
 
   addTab (caption,

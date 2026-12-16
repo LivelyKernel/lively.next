@@ -142,5 +142,6 @@ export function runScheduledExportChanges (System, moduleId) {
   let keysAndValues = pendingExportChanges[moduleId];
   if (!keysAndValues) return;
   clearPendingModuleExportChanges(System, moduleId);
+  if (!module(System, moduleId).record()) return;
   updateModuleExports(System, moduleId, keysAndValues);
 }

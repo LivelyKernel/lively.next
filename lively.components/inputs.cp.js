@@ -119,7 +119,15 @@ export class SearchFieldModel extends ViewModel {
               });
         }
       },
-      placeHolder: { defaultValue: 'Search' },
+      placeholder: {
+        defaultValue: 'Search',
+        set (val) {
+          this.setProperty('placeholder', val);
+          if (this.view && this.ui.placeholder && this.ui.placeholder.textString !== val) {
+            this.ui.placeholder.textString = val ?? '';
+          }
+        }
+      },
       expose: {
         get () {
           return ['matches'];
@@ -136,6 +144,15 @@ export class SearchFieldModel extends ViewModel {
         }
       }
     };
+  }
+
+  viewDidLoad () {
+    super.viewDidLoad();
+    if (this.placeholder !== this.defaultProperties.placeholder &&
+        this.ui.placeholder &&
+        this.ui.placeholder.textString !== this.placeholder) {
+      this.ui.placeholder.textString = this.placeholder ?? '';
+    }
   }
 
   parseInput () {

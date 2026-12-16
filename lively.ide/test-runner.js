@@ -1,5 +1,5 @@
 /* global System */
-import { arr, obj, chain, fun } from 'lively.lang';
+import { arr, obj, chain, fun, string } from 'lively.lang';
 import { query, parse, walk } from 'lively.ast';
 import { pt, rect, Color } from 'lively.graphics';
 
@@ -365,28 +365,33 @@ export default class TestRunner extends HTMLMorph {
     } catch (e) { this.world().logError(e); }
   }
 
-  async runSuite (suiteName) {
-    const test = this.state.loadedTests.find(ea =>
-      ea.tests.some(t => t.fullTitle === suiteName));
-    if (!test) throw new Error('Cannot find test file for test ' + suiteName);
+  async runSuite (suiteName, file, exact = false) {
+    const loadedTests = this.state.loadedTests || [];
+    const test = file
+      ? loadedTests.find(ea => ea.file === file)
+      : loadedTests.find(ea => ea.tests.some(t => t.fullTitle === suiteName));
+    const testFile = file || test?.file;
+    if (!testFile) throw new Error('Cannot find test file for test ' + suiteName);
 
-    const grep = new RegExp('^' + suiteName.replace(/\*/g, '\\*') + '.*');
-    await this.runTestFile(test.file, grep);
+    const prevTests = test?.tests?.slice();
+    const grep = new RegExp('^' + string.regExpEscape(suiteName) + (exact ? '$' : '(?: |$)'));
+    const result = await this.runTestFile(testFile, grep);
 
     // restore unchanged tests
-    const newTest = this.state.loadedTests.find(ea => ea.file === test.file);
-    if (newTest) {
+    const newTest = (this.state.loadedTests || []).find(ea => ea.file === testFile);
+    if (prevTests && newTest) {
       newTest.tests = newTest.tests.map(t =>
         t.fullTitle.match(grep)
           ? t
-          : test.tests.find(prevT => prevT.fullTitle === t.fullTitle) || t);
+          : prevTests.find(prevT => prevT.fullTitle === t.fullTitle) || t);
       this.update();
     }
 
     await this.scrollIntoView(suiteName);
+    return newTest || result;
   }
 
-  runTest (testName) { return this.runSuite(testName); }
+  runTest (testName, file) { return this.runSuite(testName, file, true); }
 
   async runTestFile (file, grep, options) {
     if (System._testsRunning) return;
@@ -638,7 +643,7 @@ export default class TestRunner extends HTMLMorph {
                 >${test.duration}ms</span>
               <input
                 type="button" class="run-button" value="run"
-                onmousedown="${this.htmlRef}.runTest('${id}')"></input>
+                onmousedown="${this.htmlRef}.runTest('${id}', '${file}')"></input>
               <div
                 onmousedown="${this.htmlRef}.onClickError(event, '${id}', '${file}', this);"
                 class="error ${test.error ? '' : 'hidden'}"
@@ -675,7 +680,7 @@ export default class TestRunner extends HTMLMorph {
               <span class="duration">${duration}ms</span>
               <input
                 type="button" class="run-button" value="run"
-                onmousedown="${this.htmlRef}.runSuite('${id}')"></input>
+                onmousedown="${this.htmlRef}.runSuite('${id}', '${file}')"></input>
             </div>`;
   }
 

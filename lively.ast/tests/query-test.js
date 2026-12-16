@@ -122,6 +122,11 @@ describe('query', function () {
 
       expect(result).to.containSubset(expected);
     });
+
+    it('treats globalThis as a known global', function () {
+      expect(query.knownGlobals).to.include('globalThis');
+      expect(query.findGlobalVarRefs('globalThis.foo + bar').map(n => n.name)).deep.equals(['bar']);
+    });
   });
 
   describe('finding stuff from a source location', () => {

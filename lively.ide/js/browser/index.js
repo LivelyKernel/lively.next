@@ -657,20 +657,38 @@ export class BrowserModel extends ViewModel {
 
   serializeBrowser ($serialize) {
     const browserSpec = this.browserSpec();
-    const scrollPlaceholder = '__LIVELY-SCROLL-PLACEHOLDER__';
     const interfacePlaceholder = '__LIVELY-INTERFACE-PLACEHOLDER__';
-    let stringifiedSpec = browserSpec.map((spec) => {
-      return JSON.stringify(spec, (key, value) => {
+    const stringifiedSpec = browserSpec.map((spec) => {
+      const scrollExprs = [];
+      let json = JSON.stringify(spec, (key, value) => {
         if (key === 'systemInterface') return interfacePlaceholder; // always resort to local...
-        if (key === 'scroll') return scrollPlaceholder;
-        if (key === 'module') return obj.select(value, ['pathInModule', 'packageName', 'name']);
+        if (key === 'navigationInProgress') return null;
+        if (key === 'scroll' && value && (value.isPoint || (typeof value.x === 'number' && typeof value.y === 'number'))) {
+          const placeholder = `__LIVELY-SCROLL-PLACEHOLDER-${scrollExprs.length}__`;
+          const x = Number.isFinite(value.x) ? value.x : 0;
+          const y = Number.isFinite(value.y) ? value.y : 0;
+          scrollExprs.push([placeholder, `pt(${x}, ${y})`]);
+          return placeholder;
+        }
+        if (key === 'module') {
+          return value && typeof value === 'object'
+            ? obj.select(value, ['url', 'name', 'nameInPackage', 'pathInModule', 'packageName'])
+            : value;
+        }
+        if (key === 'package') {
+          return value && typeof value === 'object'
+            ? obj.select(value, ['name', 'address', 'url'])
+            : value;
+        }
         return value;
-      }).replace(JSON.stringify(scrollPlaceholder), spec.content.spec.scroll.toString())
-        .replace(JSON.stringify(interfacePlaceholder), 'localInterface');
+      });
+      for (const [placeholder, expr] of scrollExprs) {
+        json = json.replace(JSON.stringify(placeholder), expr);
+      }
+      return json.replaceAll(JSON.stringify(interfacePlaceholder), 'localInterface');
     });
-    stringifiedSpec = '[' + stringifiedSpec.join(',') + ']';
     return {
-      __expr__: `let b = part(SystemBrowser); b.browserFromConfig(${stringifiedSpec}); b;`,
+      __expr__: `let b = part(SystemBrowser); b.browserFromConfig([${stringifiedSpec.join(',')}]); b;`,
       bindings: {
         'lively.morphic': ['part'],
         'lively.ide/js/browser/ui.cp.js': ['SystemBrowser'],
@@ -1022,10 +1040,12 @@ export class BrowserModel extends ViewModel {
   }
 
   browserSpec () {
-    this.ui.tabs.selectedTab.content = {
-      config: this.browseSpec(),
-      history: this.state.history
-    };
+    if (this.ui.tabs.selectedTab) {
+      this.ui.tabs.selectedTab.content = {
+        config: this.browseSpec(),
+        history: this.state.history
+      };
+    }
 
     let tabs = this.ui.tabs.tabs;
     let tabsConfig = tabs.map(tab => tab.config);
@@ -1037,9 +1057,14 @@ export class BrowserModel extends ViewModel {
       this.ui.tabs.loadFromConfig(tabConfigs);
     });
     const curr = this.ui.tabs.selectedTab;
-    this.state.history = curr.content.history;
+    if (curr?.content?.history) {
+      this.state.history = curr.content.history;
+    }
     this.refreshHistoryButtons();
-    this.browse(curr.content.config);
+    this.relayout();
+    if (curr?.content?.config) {
+      this._restorePromise = this.browse(curr.content.config);
+    }
     return this.view;
   }
 

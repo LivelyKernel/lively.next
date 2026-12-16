@@ -178,6 +178,57 @@ describe('code changes of esm format module', function () {
     const newContent = await resource(file2m).read();
     expect(newContent).to.deep.equal('export export export');
   });
+
+  it('recovers System.import after reloading a module whose top-level code throws', async () => {
+    const good = 'export function f (s) { return "f " + s; }\n';
+    const bad = good + 'const cfg = undefined;\nexport const port = cfg.port;\n';
+    await resource(file2m).write(good);
+    await S.import(file2m);
+
+    let err;
+    try { await module2.changeSource(bad); } catch (e) { err = e; }
+    expect(err).to.not.be.undefined;
+    expect(module2._evaluationsInProgress).equals(0);
+
+    err = undefined;
+    try { await module2.reload({ reloadDeps: false, resetEnv: false }); } catch (e) { err = e; }
+    expect(err).to.not.be.undefined;
+    expect(module2._evaluationsInProgress).equals(0);
+    expect(S.REGISTER_INTERNAL.records[file2m]).equals(undefined);
+
+    await module2.changeSource(good + '// fixed\n');
+    expect(module2._evaluationsInProgress).equals(0);
+    expect(S.get(file2m).f('x')).equals('f x');
+
+    const imported = await S.import(file2m);
+    expect(imported.f('y')).equals('f y');
+
+    // Also recover when reload throws and the next step is a direct System.import after fixing the file.
+    await resource(file2m).write(bad);
+    err = undefined;
+    try { await module2.reload({ reloadDeps: false, resetEnv: false }); } catch (e) { err = e; }
+    expect(err).to.not.be.undefined;
+    await resource(file2m).write(good + '// direct import after failed reload\n');
+    const reimported = await S.import(file2m);
+    expect(reimported.f('z')).equals('f z');
+  });
+
+  it('saving an unloaded module preserves its exports on the next System.import', async () => {
+    const src = 'export class C { m () { return 1; } }\nexport function helper (x) { return x * 2; }\n';
+    await resource(file2m).write(src);
+    const before = await S.import(file2m);
+    expect(Object.keys(before).sort()).deep.equals(['C', 'helper']);
+
+    await module(S, file2m).unload();
+    for (let i = 0; i < 3; i++) {
+      await module(S, file2m).changeSource(src + `// edit ${i}\n`, { doSave: false, doEval: true });
+    }
+
+    const after = await S.import(file2m);
+    expect(Object.keys(after).sort()).deep.equals(['C', 'helper']);
+    expect(new after.C().m()).equals(1);
+    expect(after.helper(21)).equals(42);
+  });
 });
 
 describe('code changes of global format module', () => {

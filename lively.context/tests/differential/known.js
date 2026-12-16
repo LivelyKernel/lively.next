@@ -37,7 +37,6 @@ const NO_MODULE_REFERENCE = readme('Limits / Classes', 'a debugger with a frame 
 const CLASS_EXPRESSION = readme('Limits / Classes', 'an anonymous class expression counts as a class without module reference, so a debugger stopped in its method cannot be saved');
 const SUPER_OPTIONAL = 'where m is missing, super.m?.() and super.m() of a debugged class method throw TypeError: Cannot read properties of ' +
   'undefined (reading \'call\'), while natively the first gives undefined and the second throws … is not a function';
-const COMPOUND_EXPORT = 'compiled module code exports the right-hand side of x += … to importers, debugged code the new value';
 const UNHELD_FUNCTIONS = readme('Limits / Saved values', 'functions that no module holds restore undefined with a warning');
 const PATTERN_CLOSE = 'Step Into an array-pattern assignment whose setter throws repeats the iterator\'s return() every step';
 const COMPOUND_STEP = 'after Step Into a call in x += f(), the assignment reads x again and sees what the call assigned';
@@ -136,7 +135,6 @@ export const known = {
   'natives@run/literalAccessors roundtrip': ACCESSOR_SAVE,
   'natives,natives@interpreted/literalAccessors,definedAccessor roundtrip rtStepInto': ACCESSOR_READS,
   'natives@run/promiseCallback,timerCallback stops': RUN_CALLBACKS,
-  'modules,modules@interpreted/exportUpdates *': COMPOUND_EXPORT,
   'modules,modules@interpreted/plainCallReceiver *': PLAIN_CALL_THIS,
   'modules*/importedFunction,builtinFunction,callbackParameter,boundParameter roundtrip rtStepInto': UNHELD_FUNCTIONS,
   'modules/ownNameOfExpression rtStepInto': UNHELD_FUNCTIONS,
@@ -183,7 +181,7 @@ export const known = {
   'tryfin5/stopThenThrowInCalleeForOf stepInto': STEP_ITERATORS,
   'tryfin5/stopThenGetterThrowsCaught roundtrip': ACCESSOR_SAVE,
   'tryfin5/stopThenBoundThrows roundtrip': UNHELD_FUNCTIONS,
-  'realbind/connectMethod,disconnectInHandler,onceConnection,handlerThrowsCaught,handlerThrowsCaughtNoLoop,langCallbacks stepInto': DESKTOP_READER,
+  'realbind/disconnectInHandler,onceConnection,handlerThrowsCaught,handlerThrowsCaughtNoLoop,langCallbacks stepInto': DESKTOP_READER,
   'realbind/connectMethod,disconnectInHandler,onceConnection,handlerThrowsCaught roundtrip': RESTORED_CONNECTIONS,
   'realbind@interpreted/connectMethod,onceConnection,handlerThrowsCaught roundtrip': RESTORED_CONNECTIONS,
   'realbind*/langDeferred roundtrip': PROMISES,

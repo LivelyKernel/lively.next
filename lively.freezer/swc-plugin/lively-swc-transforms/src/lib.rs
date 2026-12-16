@@ -679,4 +679,34 @@ export class Foo {}"#;
             output
         );
     }
+
+    #[test]
+    fn test_export_default_expression_evaluates_once() {
+        let config = LivelyTransformConfig {
+            capture_obj: "__lvVarRecorder".to_string(),
+            module_id: "http://localhost:9011/default-once.js".to_string(),
+            exclude: vec!["component".into(), "System".into()],
+            ..Default::default()
+        };
+        let output = transform_code(
+            "class Foo { constructor() {} }\nexport default new Foo();",
+            config,
+        );
+        assert_eq!(
+            output.matches("new __lvVarRecorder.Foo()").count(),
+            1,
+            "default export expression must only be evaluated once:\n{}",
+            output
+        );
+        assert!(
+            output.contains("__lvVarRecorder.default = new __lvVarRecorder.Foo();"),
+            "stores default export expression in recorder:\n{}",
+            output
+        );
+        assert!(
+            output.contains("export default __lvVarRecorder.default;"),
+            "exports the captured recorder default slot:\n{}",
+            output
+        );
+    }
 }

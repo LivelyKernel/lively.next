@@ -1,4 +1,4 @@
-/* global describe, it,xit */
+/* global System, describe, it, xit */
 import { expect } from 'mocha-es6';
 
 import {
@@ -13,6 +13,11 @@ import {
 import { module } from 'lively.modules/index.js';
 import { runEval } from 'lively.vm';
 import { asScript } from 'lively.lang/function.js';
+import { serialize, deserialize } from 'lively.serializer2';
+
+let moduleScale = 10;
+function moduleScaleHelper (v) { return v * moduleScale; }
+export function exportedScaleConverter (v) { return v * 3; }
 
 describe('connect', () => {
   it('attribute to attribute connection', function () {
@@ -324,6 +329,289 @@ describe('converter', () => {
     }
     expect(obj1.attributeConnections).to.be.undefined;
     expect(error).to.not.be.undefined;
+  });
+
+  it('converter and updater can access module variables and closures', () => {
+    const src = {};
+    const tgt = {};
+    const offset = 3;
+    const prevScale = moduleScale;
+    try {
+      connect(src, 'x', tgt, 'y', { converter: v => moduleScaleHelper(v) + offset });
+      src.x = 4;
+      expect(tgt.y).equals(43);
+
+      // Sees live module variable updates too.
+      moduleScale = 20;
+      src.x = 4;
+      expect(tgt.y).equals(83);
+
+      // Parameter named `target` or `source` does not trigger varMapping rebuild.
+      connect(src, 'p', tgt, 'q', { converter: (target, prev) => moduleScaleHelper(target) + (prev || 0) });
+      src.p = 2;
+      expect(tgt.q).equals(40);
+
+      // Updater can also access module variables and lexical closures.
+      connect(src, 'u', tgt, 'v', { updater: ($upd, v) => $upd(moduleScaleHelper(v) + offset) });
+      src.u = 5;
+      expect(tgt.v).equals(103);
+    } finally {
+      moduleScale = prevScale;
+    }
+  });
+
+  it('varMapping overrides take precedence and connections survive serializer2 roundtrip', () => {
+    const z = 3;
+    const obj = {};
+    connect(obj, 'x', obj, 'y', { converter: v => z + v, varMapping: { z: 100 } });
+    obj.x = 5;
+    expect(obj.y).equals(105);
+
+    const src = { val: 10 };
+    const tgt = { val: 20 };
+    connect(src, 'a', tgt, 'b', { converter: v => v + 1 });
+    connect(src, 'c', tgt, 'd', { converter: 'v => (source.val + target.val) + v' });
+    connect(src, 'e', tgt, 'f', { updater: ($upd, v) => $upd(v * 2) });
+    const copy = deserialize(JSON.parse(JSON.stringify(serialize({ src, tgt }))));
+    copy.src.a = 4;
+    copy.src.c = 5;
+    copy.src.e = 6;
+    expect(copy.tgt.b).equals(5);
+    expect(copy.tgt.d).equals(35);
+    expect(copy.tgt.f).equals(12);
+  });
+
+  it('free-identifier fallback matches lively.ast when lively.ast is unavailable', () => {
+    const runCases = () => {
+      const out = {};
+
+      // Non-shorthand object key named `source`
+      {
+        const s = { val: 99 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => ({ source: moduleScaleHelper(v) }) });
+        s.x = 3;
+        out.objKeySource = t.y;
+      }
+
+      // Shorthand object property `{ source }` uses varMapping
+      {
+        const s = { val: 77 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => ({ source, v }) });
+        s.x = 2;
+        out.shorthandSourceVal = t.y.source.val;
+      }
+
+      // Property access `obj.source` and optional chaining `obj?.source`
+      {
+        const obj = { source: 5 };
+        const s = { val: 99 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => obj.source + obj?.source + moduleScaleHelper(v) });
+        s.x = 3;
+        out.memberDotSource = t.y;
+      }
+
+      // Destructured param `{ a, source }` binds `source`
+      {
+        const s = { val: 99 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: ({ a, source }) => source + moduleScaleHelper(a) });
+        s.x = { a: 3, source: 7 };
+        out.destructuredParamSource = t.y;
+      }
+
+      // Destructured key `{ source: a }` does NOT bind `source`
+      {
+        const s = { val: 100 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: ({ source: a }) => source.val + a });
+        s.x = { source: 7 };
+        out.destructuredKeySource = t.y;
+      }
+
+      // Default parameter referencing varMapping `source`
+      {
+        const s = { val: 55 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: (x = source.val) => x });
+        s.x = undefined;
+        out.defaultParamSource = t.y;
+      }
+
+      // Default parameter with nested parens + body referencing `source`
+      {
+        const s = { val: 55 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: (x = (1 + 2)) => x + source.val });
+        s.x = undefined;
+        out.defaultParamParens = t.y;
+      }
+
+      // Left-to-right parameter defaults: `(a = k, b = a)` treats `k` as free and `a` as bound
+      {
+        const k = 1;
+        const s = {}; const t = {};
+        connect(s, 'x', t, 'y', { converter: (a = k, b = a) => a + b, varMapping: { k: 20, a: 999 } });
+        s.x = undefined;
+        out.leftToRightDefaults = t.y;
+      }
+
+      // Template literal interpolation referencing varMapping `source` and custom varMapping
+      {
+        const s = { val: 88 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => `${source.val}:${v}` });
+        s.x = 'hi';
+        out.templateLiteralSource = t.y;
+      }
+      {
+        const z = 1;
+        const s = {}; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => `${z}:${v}`, varMapping: { z: 99 } });
+        s.x = 'hi';
+        out.templateLiteralCustom = t.y;
+      }
+
+      // Nested template literal with object literal inside interpolation
+      {
+        const s = { val: 99 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => `${`v=${{ source: moduleScaleHelper(v) }.source}`}` });
+        s.x = 3;
+        out.nestedTemplateObjKey = t.y;
+      }
+
+      // Ternary and switch/case with `:` do not hide free identifier
+      {
+        const s = { val: 12 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => ({ res: v ? source.val : 0 }).res });
+        s.x = true;
+        out.ternaryInsideObj = t.y;
+      }
+      {
+        const s = {}; const t = {};
+        connect(s, 'x', t, 'y', {
+          converter: v => { switch (v) { case k: return 'hit'; default: return 'miss'; } },
+          varMapping: { k: 7 }
+        });
+        s.x = 7;
+        out.switchCaseVarMapping = t.y;
+      }
+
+      // Local declarations (`const`, `catch`, nested arrow) shadow varMapping keys
+      {
+        const s = { val: 999 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => { const source = moduleScaleHelper(v); return source + 1; } });
+        s.x = 4;
+        out.localConstShadow = t.y;
+      }
+      {
+        const s = { val: 999 }; const t = {};
+        connect(s, 'x', t, 'y', {
+          converter: v => {
+            const f = source => source + 1
+            return source.val + f(v)
+          }
+        });
+        s.x = 4;
+        out.nestedArrowThenOuterSource = t.y;
+      }
+
+      // Regex literal vs division
+      {
+        const s = { val: 99 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => /source/.test(v) ? moduleScaleHelper(2) : 0 });
+        s.x = 'source';
+        out.regexLiteralIgnored = t.y;
+      }
+      {
+        const s = { val: 5 }; const t = {};
+        connect(s, 'x', t, 'y', { converter: v => v / source.val });
+        s.x = 20;
+        out.divisionFreeRef = t.y;
+      }
+
+      return out;
+    };
+
+    const withAst = runCases();
+
+    const origLivelyAst = typeof lively !== 'undefined' ? lively.ast : undefined;
+    const origSystemGet = System.get;
+    const astId = System.decanonicalize('lively.ast');
+    if (typeof lively !== 'undefined') lively.ast = null;
+    System.get = function (id) {
+      if (id === astId) return null;
+      return origSystemGet.call(this, id);
+    };
+    let withoutAst;
+    let computedDestructuredKey;
+    try {
+      withoutAst = runCases();
+      // Computed property key in destructured parameter references varMapping.
+      const s = {}; const t = {};
+      connect(s, 'x', t, 'y', { converter: ({ [k]: a }) => a, varMapping: { k: 'key' } });
+      s.x = { key: 42 };
+      computedDestructuredKey = t.y;
+    } finally {
+      if (typeof lively !== 'undefined') lively.ast = origLivelyAst;
+      System.get = origSystemGet;
+    }
+
+    expect(computedDestructuredKey).equals(42);
+    expect(withoutAst).deep.equals(withAst);
+    expect(withoutAst).deep.equals({
+      objKeySource: { source: 30 },
+      shorthandSourceVal: 77,
+      memberDotSource: 40,
+      destructuredParamSource: 37,
+      destructuredKeySource: 107,
+      defaultParamSource: 55,
+      defaultParamParens: 58,
+      leftToRightDefaults: 40,
+      templateLiteralSource: '88:hi',
+      templateLiteralCustom: '99:hi',
+      nestedTemplateObjKey: 'v=30',
+      ternaryInsideObj: 12,
+      switchCaseVarMapping: 'hit',
+      localConstShadow: 41,
+      nestedArrowThenOuterSource: 1004,
+      regexLiteralIgnored: 20,
+      divisionFreeRef: 4
+    });
+  });
+
+  it('AttributeConnection excludes runtime functions from serializer2 snapshots via __dont_serialize__', () => {
+    const findConnSnap = snap => Object.values(snap.snapshot)
+      .find(e => e?.['lively.serializer-class-info']?.className === 'AttributeConnection');
+
+    // Lenient serialization with an exported function converter does not leak _converterFunc / converter.
+    const s1 = {}; const t1 = {};
+    const conn1 = connect(s1, 'x', t1, 'y', { converter: exportedScaleConverter });
+    expect(conn1.__dont_serialize__).deep.equals(['isActive', 'converter', 'updater', '_converterFunc', '_updaterFunc']);
+    const lenientSnap = serialize({ [Symbol.for('lively-serialize-leniently')]: true, s1, t1 });
+    const connSnap1 = findConnSnap(lenientSnap);
+    for (const key of ['isActive', 'converter', 'updater', '_converterFunc', '_updaterFunc', 'doNotSerialize']) {
+      expect(connSnap1.props).to.not.have.property(key);
+    }
+    expect(connSnap1.props).to.have.property('converterString');
+
+    // Non-lenient serialization with a custom closure serializer hook does not leak _converterFunc or _updaterFunc.
+    const s2 = {}; const t2 = {};
+    const closureConv = v => v + 10;
+    closureConv[Symbol.for('lively-serialize-closure')] = (pool, snapshots) => {
+      const ref = pool.add(closureConv);
+      snapshots[ref.id] = { rev: 0, __expr__: '__lv_expr__:(v => v + 999)' };
+      return ref.asRefForSerializedObjMap(0);
+    };
+    const closureUpd = ($upd, v) => $upd(v * 2);
+    closureUpd[Symbol.for('lively-serialize-closure')] = (pool, snapshots) => {
+      const ref = pool.add(closureUpd);
+      snapshots[ref.id] = { rev: 0, __expr__: '__lv_expr__:(($upd, v) => $upd(v * 999))' };
+      return ref.asRefForSerializedObjMap(0);
+    };
+    connect(s2, 'x', t2, 'y', { converter: closureConv, updater: closureUpd });
+    const snap2 = serialize({ s2, t2 });
+    const connSnap2 = findConnSnap(snap2);
+    for (const key of ['isActive', 'converter', 'updater', '_converterFunc', '_updaterFunc', 'doNotSerialize']) {
+      expect(connSnap2.props).to.not.have.property(key);
+    }
+    const restored2 = deserialize(JSON.parse(JSON.stringify(snap2)));
+    restored2.s2.x = 3;
+    expect(restored2.t2.y).equals(16);
   });
 });
 

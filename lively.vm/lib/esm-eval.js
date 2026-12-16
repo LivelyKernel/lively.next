@@ -219,13 +219,15 @@ export function runEval (System, code, options) {
 
   // delay eval to ensure SystemJS module record
   if (!module.record()) {
-    if (!options.sync && !options._moduleImported) {
+    if (targetModule.startsWith('lively://')) {
+      module.ensureRecord(true);
+    } else if (!options.sync && !options._moduleImported) {
       return System.import(targetModule)
         .catch(err => null)
         .then(() => runEval(System, originalSource, { ...options, _moduleImported: true }));
+    } else {
+      module.ensureRecord(); // so we can record dependent modules
     }
-
-    module.ensureRecord(); // so we can record dependent modules
   }
 
   // delay eval to ensure transpiler is loaded

@@ -786,6 +786,124 @@ describe('declarations', () => {
     expect(rewriteWithWrapper('x = 23;')).equals('_rec.x = _define("x", "assignment", 23, _rec);');
   });
 
+  it('compound, logical and update assignments notify with computed value', () => {
+    const wrapped = rewriteWithWrapper(
+      'let count = 0; function inc(k) { const a = count++; const b = ++count; const c = (count += k); const d = (count ||= 10); return [a, b, c, d]; }'
+    );
+    const _rec = {};
+    const events = [];
+    const _define = (name, kind, value) => { events.push([name, kind, value]); return value; };
+    new Function('_rec', '_define', wrapped)(_rec, _define);
+    const res = _rec.inc(3);
+    expect(res).deep.equals([0, 2, 5, 5]);
+    expect(_rec.count).equals(5);
+    expect(events.filter(([n]) => n === 'count')).deep.equals([
+      ['count', 'let', 0],
+      ['count', 'assignment', 1],
+      ['count', 'assignment', 2],
+      ['count', 'assignment', 5]
+    ]);
+  });
+
+  it('destructuring assignments keep defaults, member targets and await valid', async () => {
+    const wrapped = rewriteWithWrapper(
+      'let topA; async function run(o, g) { let a, b; const d = 1; ({ a, b = d } = o); const t = {}; ({ a: t.x, b: t.y = d } = o); let c; ({ a: c, b: topA = await g() } = o); return [a, b, t, c, topA]; }'
+    );
+    const _rec = {};
+    const events = [];
+    const _define = (name, kind, value) => { events.push([name, kind, value]); return value; };
+    new Function('_rec', '_define', wrapped)(_rec, _define);
+    const res = await _rec.run({ a: 5 }, async () => 9);
+    expect(res).deep.equals([5, 1, { x: 5, y: 1 }, 5, 9]);
+    expect(_rec.topA).equals(9);
+    expect(events.some(([n, k, v]) => n === 'topA' && k === 'assignment' && v === 9)).equals(true);
+  });
+
+  it('expression-position destructuring assignments return the RHS object and support yield/await', async () => {
+    const wrapped = rewriteWithWrapper(
+      'let a, b; const d = 42;' +
+      ' function sync(obj) { const r = ({ a, b = d } = obj); return [r === obj, a, b]; }' +
+      ' const arrow = obj => ({ a, b = 10 } = obj);' +
+      ' const asyncArrow = async (obj, g) => ({ a, b = await g() } = obj);' +
+      ' function* gen(obj) { const r = ({ a, b = yield "need" } = obj); return [r === obj, a, b]; }' +
+      ' function paramDef(obj, r = ({ a } = obj)) { return [r === obj, a]; }'
+    );
+    const _rec = {};
+    const _define = (name, kind, value) => value;
+    new Function('_rec', '_define', '"use strict";\n' + wrapped)(_rec, _define);
+    const obj1 = { a: 1 };
+    expect(_rec.sync(obj1)).deep.equals([true, 1, 42]);
+    const obj2 = { a: 3 };
+    expect(_rec.arrow(obj2)).equals(obj2);
+    expect([_rec.a, _rec.b]).deep.equals([3, 10]);
+    const obj3 = { a: 4 };
+    expect(await _rec.asyncArrow(obj3, async () => 55)).equals(obj3);
+    expect([_rec.a, _rec.b]).deep.equals([4, 55]);
+    const obj4 = { a: 5 };
+    const g = _rec.gen(obj4);
+    expect(g.next().value).equals('need');
+    expect(g.next(88).value).deep.equals([true, 5, 88]);
+    const obj5 = { a: 77 };
+    expect(_rec.paramDef(obj5)).deep.equals([true, 77]);
+  });
+
+  it('captures free variables in default parameters even when shadowed in function bodies', () => {
+    const wrapped = rewriteWithWrapper(
+      'const p = (a = k) => { let k = 100; return [a, k]; };' +
+      ' function q(a = k) { var k = 200; return [a, k]; }' +
+      ' const s = (a = k, b = a) => { let k = 300; return [a, b, k]; };' +
+      ' const c = ({ [k]: x = k } = obj) => { let k = 400; return [x, k]; };'
+    );
+    const _rec = { k: 'key7', obj: { key7: undefined } };
+    const _define = (name, kind, value) => value;
+    new Function('_rec', '_define', '"use strict";\n' + wrapped)(_rec, _define);
+    expect(_rec.p()).deep.equals(['key7', 100]);
+    expect(_rec.q()).deep.equals(['key7', 200]);
+    expect(_rec.s()).deep.equals(['key7', 'key7', 300]);
+    expect(_rec.c()).deep.equals(['key7', 400]);
+  });
+
+  it('rewrites and notifies non-declaring for-of and for-in heads', () => {
+    const wrapped = rewriteWithWrapper(
+      'let a = 0, b = 0;' +
+      ' function run(items, obj) {' +
+      '   const seen = [];' +
+      '   for (a of [1, 2]) seen.push(a);' +
+      '   for ({ a, b = 9 } of items) seen.push([a, b]);' +
+      '   for (a in obj) seen.push(a);' +
+      '   return seen;' +
+      ' }'
+    );
+    const _rec = {};
+    const events = [];
+    const _define = (name, kind, value) => { events.push([name, kind, value]); return value; };
+    new Function('_rec', '_define', '"use strict";\n' + wrapped)(_rec, _define);
+    expect(_rec.run([{ a: 3 }], { x: 1 })).deep.equals([1, 2, [3, 9], 'x']);
+    expect([_rec.a, _rec.b]).deep.equals(['x', 9]);
+    expect(events.filter(([n, k]) => n === 'a' && k === 'assignment').map(([, , v]) => v)).deep.equals([1, 2, 3, 'x']);
+  });
+
+  it('captures computed and numeric keys in destructured declarations', () => {
+    const wrapped = rewriteWithWrapper(
+      'let calls = 0; const getKey = () => { calls++; return "foo"; }; const def = 42;' +
+      ' const obj = { foo: undefined, 0: "zero", extra: 9 };' +
+      ' const { [getKey()]: val = def, 0: z, ...rest } = obj;'
+    );
+    const _rec = {};
+    const _define = (name, kind, value) => value;
+    new Function('_rec', '_define', '"use strict";\n' + wrapped)(_rec, _define);
+    expect([_rec.calls, _rec.val, _rec.z, _rec.rest]).deep.equals([1, 42, 'zero', { extra: 9 }]);
+  });
+
+  it('define call works for destructured exports', () => {
+    ignoreFormatCompare(
+      rewriteWithWrapper('export const { a, b: renamedB } = { a: 1, b: 2 };'),
+      'export const { a, b: renamedB } = { a: 1, b: 2 };\n' +
+      '_rec.a = _define("a", "assignment", a, _rec);\n' +
+      '_rec.renamedB = _define("renamedB", "assignment", renamedB, _rec);'
+    );
+  });
+
   it('define call works for exports', () => {
     ignoreFormatCompare(rewriteWithWrapper('export var x = 23;'),
       'export var x = 23;\n_rec.x = _define("x", "assignment", x, _rec);');

@@ -7,11 +7,9 @@ function isMarkdown (m) {
 }
 
 export default function browserCommands (browser) {
-  const world = browser.world();
-
   async function runTestsInModule (browser, moduleName, spec) {
     let runner = browser.get('test runner window');
-    if (!runner) { runner = await world.execCommand('open test runner'); }
+    if (!runner) { runner = await browser.world().execCommand('open test runner'); }
     if (runner.minimized) { runner.toggleMinimize(); }
     runner.bringToFront();
     runner = runner.getWindow().targetMorph;
@@ -19,13 +17,13 @@ export default function browserCommands (browser) {
     if (runner.systemInterface !== browser.systemInterface) { runner.systemInterface = browser.systemInterface; }
 
     return spec
-      ? runner[spec.type === 'suite' ? 'runSuite' : 'runTest'](spec.fullTitle)
+      ? runner[spec.type === 'suite' ? 'runSuite' : 'runTest'](spec.fullTitle, moduleName)
       : runner.runTestFile(moduleName);
   }
 
   async function runTestsInPackage (browser, packageURL) {
     let runner = browser.get('test runner window');
-    if (!runner) { runner = await world.execCommand('open test runner'); }
+    if (!runner) { runner = await browser.world().execCommand('open test runner'); }
     if (runner.minimized) { runner.toggleMinimize(); }
 
     runner = runner.getWindow().targetMorph;
@@ -404,7 +402,7 @@ export default function browserCommands (browser) {
         const m = browser.selectedModule;
         if (!m) return browser.world().inform('No module selected', { requester: browser });
 
-        const ed = browser.get('sourceEditor');
+        const ed = browser.ui?.sourceEditor || browser.get('source editor');
         const { extractTestDescriptors } = await System.import('mocha-es6/test-analysis.js');
         const testDescriptors = await extractTestDescriptors(
           ed.textString, ed.document.positionToIndex(ed.cursorPosition));
@@ -418,10 +416,10 @@ export default function browserCommands (browser) {
         const spec = {
           fullTitle: arr.pluck(testDescriptors, 'title').join(' '),
           type: arr.last(testDescriptors).type,
-          file: m.name
+          file: m.url
         };
 
-        const results = await runTestsInModule(browser, m.name, spec);
+        const results = await runTestsInModule(browser, m.url, spec);
         browser.focus();
         return results;
       }
@@ -433,7 +431,7 @@ export default function browserCommands (browser) {
         const m = browser.selectedModule;
         if (!m) return browser.world().inform('No module selected', { requester: browser });
 
-        const ed = browser.get('sourceEditor');
+        const ed = browser.ui?.sourceEditor || browser.get('source editor');
         const { extractTestDescriptors } = await System.import('mocha-es6/test-analysis.js');
         const testDescriptors = await extractTestDescriptors(
           ed.textString, ed.document.positionToIndex(ed.cursorPosition));

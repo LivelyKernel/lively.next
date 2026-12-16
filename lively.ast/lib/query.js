@@ -156,6 +156,7 @@ const knownGlobals = [
   'Intl',
   'navigator',
   'window',
+  'globalThis',
   'document',
   'Blob',
   'setTimeout',
@@ -173,8 +174,7 @@ const knownGlobals = [
   'System',
   'customElements',
   'performance',
-  'addEventListener',
-  'closed'
+  'addEventListener'
 ];
 
 function scopes (parsed) {

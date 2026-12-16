@@ -92,4 +92,22 @@ describe('eval', () => {
       targetModule: module1
     }]);
   });
+
+  it('does not import a lively:// workspace target module on the first doit', async () => {
+    const wsModule = 'lively://lively.next-workspace/first-doit-test.cp.js';
+    const importedIds = [];
+    const origImport = S.import;
+    S.import = function (id, parent) {
+      importedIds.push(id);
+      return origImport.call(this, id, parent);
+    };
+    try {
+      const result = await runEval('2 + 3', { System: S, targetModule: wsModule });
+      expect(result.isError).equals(false);
+      expect(result.value).equals(5);
+      expect(importedIds).not.include(wsModule);
+    } finally {
+      S.import = origImport;
+    }
+  });
 });

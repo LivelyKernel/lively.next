@@ -97,6 +97,8 @@ export const babelNodes = {
   sqncExpr: t.SequenceExpression,
   exprStmt: t.ExpressionStatement,
   unaryExpr: t.UnaryExpression,
+  updateExpr: t.UpdateExpression,
+  awaitExpr: t.AwaitExpression,
   conditional: t.ConditionalExpression,
   binaryExpr: t.BinaryExpression,
   funcCall: t.CallExpression,
@@ -199,7 +201,16 @@ function wrapInStartEndCall (path, options, parsed) {
 }
 
 function analyzeParsed (path, options, footer, header) {
-  const undeclaredNames = Object.keys(path.scope.globals);
+  const undeclaredSet = new Set(Object.keys(path.scope.globals));
+  path.scope.traverse(path.scope.block, {
+    'ForInStatement|ForOfStatement' (loopPath) {
+      if (loopPath.node.left.type === 'VariableDeclaration') return;
+      for (const target of extractAssignedIdentifiers(loopPath.get('left'), p => !p.scope.getBinding(p.node.name))) {
+        undeclaredSet.add(target.node.name);
+      }
+    }
+  });
+  const undeclaredNames = Array.from(undeclaredSet);
   const varDecls = getVarDecls(path.scope);
   const catches = [];
 
@@ -234,38 +245,62 @@ function analyzeParsed (path, options, footer, header) {
   return options;
 }
 
+function extractAssignedIdentifiers (targetPath, predicate, result = []) {
+  if (!targetPath?.node) return result;
+  const { type } = targetPath.node;
+  if (type === 'Identifier') {
+    if (predicate(targetPath)) result.push(targetPath);
+  } else if (type === 'ObjectPattern') {
+    for (const prop of targetPath.get('properties')) {
+      if (prop.isRestElement()) extractAssignedIdentifiers(prop.get('argument'), predicate, result);
+      else extractAssignedIdentifiers(prop.get('value'), predicate, result);
+    }
+  } else if (type === 'ArrayPattern') {
+    for (const elem of targetPath.get('elements')) {
+      extractAssignedIdentifiers(elem, predicate, result);
+    }
+  } else if (type === 'AssignmentPattern') {
+    extractAssignedIdentifiers(targetPath.get('left'), predicate, result);
+  } else if (type === 'RestElement') {
+    extractAssignedIdentifiers(targetPath.get('argument'), predicate, result);
+  }
+  return result;
+}
+
 function getRefs (scope, options) {
   const bindings = Object.values(scope.bindings);
   const globalRefs = [];
   scope.traverse(scope.block, {
     AssignmentExpression (path) {
-      const name = path.node.left?.name;
-      if (name && scope.globals[name]) {
-        globalRefs.push(path.node.left);
+      for (const target of extractAssignedIdentifiers(path.get('left'), p => scope.globals[p.node.name] && !p.scope.getBinding(p.node.name))) {
+        globalRefs.push(target.node);
+      }
+    },
+    'ForInStatement|ForOfStatement' (path) {
+      if (path.node.left.type === 'VariableDeclaration') return;
+      for (const target of extractAssignedIdentifiers(path.get('left'), p => !p.scope.getBinding(p.node.name))) {
+        globalRefs.push(target.node);
       }
     },
     ReferencedIdentifier (path) {
-      if (scope.globals[path.node.name]) {
+      if (scope.globals[path.node.name] && !path.scope.getBinding(path.node.name)) {
         globalRefs.push(path.node);
       }
     }
   });
   const exportRe = /ExportDefaultDeclaration|ExportNamedDeclaration|ExportSpecifier/;
-  function extractRef (ref) {
-    if (ref.type === 'ObjectPattern') {
-      return ref.get('properties').map(prop => {
-        return prop.node?.value ? prop.get('value') : prop.get('key');
-      });
-    }
-    if (ref.type === 'ArrayPattern') {
-      return ref.get('elements').map(extractRef).flat();
-    }
-    return ref;
-  }
   return bindings.map(binding =>
     binding.referencePaths
       .filter(path => !path.parentPath.type.match(exportRe) && !path.type.match(exportRe))
-      .concat(binding.constantViolations.filter(path => path.type === 'AssignmentExpression').map(path => path.get('left')).map(extractRef)).flat())
+      .concat(
+        binding.constantViolations
+          .filter(path => path.type === 'AssignmentExpression' ||
+            ((path.type === 'ForInStatement' || path.type === 'ForOfStatement') && path.node.left.type !== 'VariableDeclaration'))
+          .flatMap(path => extractAssignedIdentifiers(
+            path.get('left'),
+            p => p.node.name === binding.identifier.name && p.scope.getBinding(p.node.name) === binding
+          ))
+      ))
     .flat().map(m => m.node).concat(globalRefs).filter(ref => !options?.excludeRefs.includes(ref.name));
 }
 
@@ -289,21 +324,41 @@ function es6ModuleTransforms (path, options) {
             exportCallStmt(options.moduleExportFunc, stmt.declaration.id.name, stmt.declaration.id)));
           path.remove();
         } else {
-          path.insertAfter(decls.map(decl => {
+          const newNodes = [];
+          const exportStmts = [];
+          for (const decl of decls) {
             options.excludeDecls.push(decl.id);
-            return varDecl(decl.id,
-              t.AssignmentExpression('=', t.MemberExpression(options.captureObj, decl.id, false), options.declarationWrapper
-                ? declarationWrapperCall(
-                  options.declarationWrapper,
-                  decl,
-                  t.StringLiteral(decl.id.name),
-                  t.StringLiteral(stmt.declaration.kind),
-                  decl.init, options.captureObj,
-                  options)
-                : decl.init),
-              stmt.declaration.kind);
-          })
-            .concat(decls.map(decl => exportCallStmt(options.moduleExportFunc, decl.id.name, decl.id))));
+            if (decl.id.type === 'Identifier') {
+              newNodes.push(varDecl(decl.id,
+                t.AssignmentExpression('=', t.MemberExpression(options.captureObj, decl.id, false), options.declarationWrapper
+                  ? declarationWrapperCall(
+                    options.declarationWrapper,
+                    decl,
+                    t.StringLiteral(decl.id.name),
+                    t.StringLiteral(stmt.declaration.kind),
+                    decl.init, options.captureObj,
+                    options)
+                  : decl.init),
+                stmt.declaration.kind));
+              exportStmts.push(exportCallStmt(options.moduleExportFunc, decl.id.name, decl.id));
+            } else {
+              newNodes.push(varDecl(decl.id, decl.init, stmt.declaration.kind));
+              for (const boundId of query.helpers.declIds([decl.id])) {
+                const value = options.declarationWrapper
+                  ? declarationWrapperCall(
+                    options.declarationWrapper,
+                    decl,
+                    t.StringLiteral(boundId.name),
+                    t.StringLiteral(stmt.declaration.kind),
+                    t.cloneNode(boundId), options.captureObj,
+                    options)
+                  : t.cloneNode(boundId);
+                newNodes.push(assignExpr(options.captureObj, t.cloneNode(boundId), value, false));
+                exportStmts.push(exportCallStmt(options.moduleExportFunc, boundId.name, t.cloneNode(boundId)));
+              }
+            }
+          }
+          path.insertAfter(newNodes.concat(exportStmts));
           path.remove();
         }
       } else {
@@ -410,7 +465,8 @@ function replaceVarDeclsAndRefs (path, options) {
   const declaredNames = Object.keys(path.scope.bindings);
   const currentModuleAccessor = options.classToFunction?.currentModuleAccessor;
   let globalDeclarationFound = false;
-  let intermediateCounter = 0;
+  const destructuringTargets = new WeakMap();
+  const forHeadTargets = new WeakMap();
 
   path.traverse({
     MetaProperty (path) {
@@ -438,6 +494,17 @@ function replaceVarDeclsAndRefs (path, options) {
     Identifier (path) {
       const { node } = path;
       if (refsToReplace.has(node)) {
+        if (path.parentPath.isObjectProperty() && path.key === 'value' && path.parent.shorthand) {
+          path.parent.shorthand = false;
+        } else if (
+          path.parentPath.isAssignmentPattern() &&
+          path.key === 'left' &&
+          path.parentPath.parentPath?.isObjectProperty() &&
+          path.parentPath.key === 'value' &&
+          path.parentPath.parent.shorthand
+        ) {
+          path.parentPath.parent.shorthand = false;
+        }
         const newNode = t.MemberExpression(options.captureObj, node);
         newNode.loc = node.loc;
         path.replaceWith(newNode);
@@ -467,44 +534,175 @@ function replaceVarDeclsAndRefs (path, options) {
         }
       }
     },
-    AssignmentExpression (path) {
-      // declaration wrapper function for assignments
-      // "a = 3" => "a = _define('a', 'assignment', 3, _rec)"
-      const { node } = path;
-      if (refsToReplace.has(node.left) && options.declarationWrapper) {
-        path.get('right').replaceWith(declarationWrapperCall(
-          options.declarationWrapper,
-          path.get('left').node,
-          t.StringLiteral(node.left.name),
-          t.StringLiteral('assignment'),
-          node.right,
-          options.captureObj,
-          options));
-        return;
+    AssignmentExpression: {
+      enter (path) {
+        // declaration wrapper function for assignments
+        // "a = 3" => "a = _define('a', 'assignment', 3, _rec)"
+        const { node } = path;
+        if (refsToReplace.has(node.left) && options.declarationWrapper) {
+          const leftIdent = node.left;
+          const name = leftIdent.name;
+          if (node.operator === '=') {
+            path.get('right').replaceWith(declarationWrapperCall(
+              options.declarationWrapper,
+              leftIdent,
+              t.StringLiteral(name),
+              t.StringLiteral('assignment'),
+              node.right,
+              options.captureObj,
+              options));
+            return;
+          }
+          const capturedLeft = () => t.MemberExpression(t.cloneNode(options.captureObj), t.Identifier(name));
+          if (node.operator === '&&=' || node.operator === '||=' || node.operator === '??=') {
+            const logicalOp = node.operator.slice(0, -1);
+            path.replaceWith(t.LogicalExpression(
+              logicalOp,
+              capturedLeft(),
+              t.AssignmentExpression(
+                '=',
+                capturedLeft(),
+                declarationWrapperCall(
+                  options.declarationWrapper,
+                  leftIdent,
+                  t.StringLiteral(name),
+                  t.StringLiteral('assignment'),
+                  node.right,
+                  options.captureObj,
+                  options))));
+            return;
+          }
+          path.replaceWith(t.AssignmentExpression(
+            '=',
+            capturedLeft(),
+            declarationWrapperCall(
+              options.declarationWrapper,
+              leftIdent,
+              t.StringLiteral(name),
+              t.StringLiteral('assignment'),
+              t.AssignmentExpression(node.operator, capturedLeft(), node.right),
+              options.captureObj,
+              options)));
+          return;
+        }
+        if ((node.left.type === 'ObjectPattern' || node.left.type === 'ArrayPattern') && options.declarationWrapper) {
+          const seen = new Set();
+          const targets = [];
+          for (const ident of query.helpers.declIds([node.left])) {
+            if (refsToReplace.has(ident) && !seen.has(ident.name)) {
+              seen.add(ident.name);
+              targets.push(ident);
+            }
+          }
+          if (targets.length) destructuringTargets.set(node, targets);
+        }
+      },
+      exit (path) {
+        const targets = destructuringTargets.get(path.node);
+        if (!targets) return;
+        destructuringTargets.delete(path.node);
+        const notifications = targets.map(target => t.AssignmentExpression(
+          '=',
+          t.MemberExpression(t.cloneNode(options.captureObj), t.Identifier(target.name)),
+          declarationWrapperCall(
+            options.declarationWrapper,
+            target,
+            t.StringLiteral(target.name),
+            t.StringLiteral('assignment'),
+            t.MemberExpression(t.cloneNode(options.captureObj), t.Identifier(target.name)),
+            options.captureObj,
+            options)));
+        if (path.parentPath.isExpressionStatement()) {
+          path.replaceWith(t.SequenceExpression([path.node, ...notifications]));
+        } else {
+          const tmp = path.scope.generateUidIdentifier('destr');
+          path.scope.push({ id: tmp });
+          path.replaceWith(t.SequenceExpression([
+            t.AssignmentExpression('=', t.cloneNode(tmp), path.node.right),
+            t.AssignmentExpression('=', path.node.left, t.cloneNode(tmp)),
+            ...notifications,
+            t.cloneNode(tmp)
+          ]));
+        }
+        path.skip();
       }
-      // declaration wrapper for destructuring assignments like
-      // ({ a: blub, b, c } = d); => (_inter = d, _rec.a = _inter.a, _rec.b = _inter.b, _rec.c = _inter.c);
-      if (node.left.type === 'ObjectPattern') {
-        const intermediate = t.Identifier(`__inter${intermediateCounter++}__`);
-        path.replaceWith(t.SequenceExpression(
-          [t.AssignmentExpression('=', t.MemberExpression(options.captureObj, intermediate), node.right),
-            ...node.left.properties.map(prop => {
-              if (prop.type === 'RestElement') {
-                return t.AssignmentExpression('=', prop.argument.name, t.MemberExpression(options.captureObj, intermediate));
-              }
-              let key = prop.value || prop.key;
-              // what if the key is itself an assignment? that will not end well.
-              // something like a = 1 = n; is not valid syntax.
-              let value = t.MemberExpression(t.MemberExpression(options.captureObj, intermediate), prop.key);
-              if (key.type === 'AssignmentPattern' && key.right?.type.includes('Literal')) {
-                // replace instead by a ternary expression that alternates between the default value
-                // and the actual value present inside the struct
-                const defaultValue = key.right;
-                key = refsToReplace.has(key) ? t.MemberExpression(options.captureObj, key.left) : key.left;
-                value = t.ConditionalExpression(t.BinaryExpression('===', t.UnaryExpression('typeof', value), t.StringLiteral('undefined')), defaultValue, value);
-              }
-              return t.AssignmentExpression('=', key, value);
-            }), t.MemberExpression(options.captureObj, intermediate)]));
+    },
+    'ForInStatement|ForOfStatement': {
+      enter (path) {
+        const { node } = path;
+        if (node.left.type === 'VariableDeclaration' || !options.declarationWrapper) return;
+        const seen = new Set();
+        const targets = [];
+        for (const ident of query.helpers.declIds([node.left])) {
+          if (refsToReplace.has(ident) && !seen.has(ident.name)) {
+            seen.add(ident.name);
+            targets.push(ident);
+          }
+        }
+        if (targets.length) forHeadTargets.set(node, targets);
+      },
+      exit (path) {
+        const targets = forHeadTargets.get(path.node);
+        if (!targets) return;
+        forHeadTargets.delete(path.node);
+        const notifications = targets.map(target => t.ExpressionStatement(t.AssignmentExpression(
+          '=',
+          t.MemberExpression(t.cloneNode(options.captureObj), t.Identifier(target.name)),
+          declarationWrapperCall(
+            options.declarationWrapper,
+            target,
+            t.StringLiteral(target.name),
+            t.StringLiteral('assignment'),
+            t.MemberExpression(t.cloneNode(options.captureObj), t.Identifier(target.name)),
+            options.captureObj,
+            options))));
+        if (path.node.body.type === 'BlockStatement') {
+          path.node.body.body.unshift(...notifications);
+        } else {
+          path.node.body = t.BlockStatement([...notifications, path.node.body]);
+        }
+      }
+    },
+    UpdateExpression (path) {
+      const { node } = path;
+      if (!refsToReplace.has(node.argument) || !options.declarationWrapper) return;
+      const argIdent = node.argument;
+      const name = argIdent.name;
+      const capturedArg = () => t.MemberExpression(t.cloneNode(options.captureObj), t.Identifier(name));
+      if (node.prefix) {
+        path.replaceWith(t.AssignmentExpression(
+          '=',
+          capturedArg(),
+          declarationWrapperCall(
+            options.declarationWrapper,
+            argIdent,
+            t.StringLiteral(name),
+            t.StringLiteral('assignment'),
+            t.UpdateExpression(node.operator, capturedArg(), true),
+            options.captureObj,
+            options)));
+        path.skip();
+      } else {
+        const oldVal = path.scope.generateUidIdentifier('old');
+        path.replaceWith(t.CallExpression(
+          t.ArrowFunctionExpression(
+            [oldVal],
+            t.SequenceExpression([
+              t.AssignmentExpression(
+                '=',
+                capturedArg(),
+                declarationWrapperCall(
+                  options.declarationWrapper,
+                  argIdent,
+                  t.StringLiteral(name),
+                  t.StringLiteral('assignment'),
+                  capturedArg(),
+                  options.captureObj,
+                  options)),
+              t.cloneNode(oldVal)
+            ])),
+          [t.UpdateExpression(node.operator, capturedArg(), false)]));
+        path.skip();
       }
     },
     VariableDeclarator (path) {
@@ -643,24 +841,27 @@ function insertCapturesForImportAndExportDeclarations (path, options) {
   const declaredNames = new Set(Object.keys(path.scope.bindings));
   function handleDeclarations (path) {
     const stmt = path.node;
-    path.insertAfter(stmt.declaration.declarations.map(decl => {
-      let assignVal = decl.id;
-      if (options.declarationWrapper) {
-        const alreadyWrapped = decl.init?.callee &&
-                            decl.init?.callee.name === options.declarationWrapper.name;
-        if (!alreadyWrapped) {
-          assignVal = declarationWrapperCall(
-            options.declarationWrapper,
-            decl,
-            t.StringLiteral(decl.id.name),
-            t.StringLiteral('assignment'),
-            decl.id,
-            options.captureObj,
-            options);
+    path.insertAfter(stmt.declaration.declarations.flatMap(decl =>
+      query.helpers.declIds([decl.id]).map(boundId => {
+        let assignVal = t.cloneNode(boundId);
+        if (options.declarationWrapper) {
+          const alreadyWrapped = decl.id.type === 'Identifier' &&
+                              decl.init?.callee &&
+                              decl.init?.callee.name === options.declarationWrapper.name;
+          if (!alreadyWrapped) {
+            assignVal = declarationWrapperCall(
+              options.declarationWrapper,
+              decl,
+              t.StringLiteral(boundId.name),
+              t.StringLiteral('assignment'),
+              t.cloneNode(boundId),
+              options.captureObj,
+              options);
+          }
         }
-      }
-      return assignExpr(options.captureObj, decl.id, assignVal, false);
-    }));
+        return assignExpr(options.captureObj, t.cloneNode(boundId), assignVal, false);
+      })
+    ));
   }
   return path.traverse({
     ExportNamedDeclaration (path) {
@@ -913,9 +1114,14 @@ export function replaceExportedVarDeclarations (path, moduleId, options) {
     ExportNamedDeclaration (path) {
       const variableDeclaration = path.get('declaration');
       if (variableDeclaration.type !== 'VariableDeclaration') return;
-      const [exportedVariable] = variableDeclaration.get('declarations');
-      if (!exportedVariable) return;
-      const exportExpression = babel.parse(`var ${exportedVariable.node.id.name}; export { ${exportedVariable.node.id.name} }`).program.body[1];
+      const exportedNames = variableDeclaration.node.declarations
+        .flatMap(decl => query.helpers.declIds([decl.id]))
+        .map(id => id.name);
+      if (!exportedNames.length) return;
+      const exportExpression = t.ExportNamedDeclaration(
+        null,
+        exportedNames.map(name => t.ExportSpecifier(t.Identifier(name), t.Identifier(name)))
+      );
       path.replaceWithMultiple([variableDeclaration.node, exportExpression]);
     }
   });
@@ -1243,7 +1449,7 @@ function evalCodeTransform (path, state, options) {
     options.scope.varDecls.forEach(({ node }) =>
       node.declarations.forEach(decl => {
         decl['x-lively-object-meta'] = { ...annotation, start: decl.start, end: decl.end };
-        if (Object.hasOwn(renamedExports,decl.id.name)) {
+        if (decl.id.name && Object.hasOwn(renamedExports, decl.id.name)) {
           decl['x-lively-object-meta'].exportConflict = renamedExports[decl.id.name];
         }
       }));

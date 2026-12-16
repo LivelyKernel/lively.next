@@ -249,20 +249,322 @@ function selfBindingClassDecls (parsed, options) {
     .filter(decl => decl?.type === 'ClassDeclaration' && decl.id && bindsClassNameInBody(decl.id.name));
 }
 
+function isDirective (stmt) {
+  return stmt?.type === 'ExpressionStatement' &&
+    stmt.expression?.type === 'Literal' &&
+    typeof stmt.expression.value === 'string';
+}
+
+function collectAllIdentifierNames (parsed) {
+  const names = [];
+  const seen = new Set();
+  const visit = node => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) visit(node[i]);
+      return;
+    }
+    if (typeof node.type !== 'string') return;
+    if (node.type === 'Identifier' && !seen.has(node.name)) {
+      seen.add(node.name);
+      names.push(node.name);
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range') continue;
+      visit(node[key]);
+    }
+  };
+  visit(parsed);
+  return names;
+}
+
+function collectFunctionHoistedNames (stmts, names = new Set()) {
+  const visit = node => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) visit(node[i]);
+      return;
+    }
+    if (typeof node.type !== 'string') return;
+    if (node.type === 'FunctionDeclaration') {
+      if (node.id) names.add(node.id.name);
+      return;
+    }
+    if (node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression' ||
+        node.type === 'ClassDeclaration' || node.type === 'ClassExpression') {
+      return;
+    }
+    if (node.type === 'VariableDeclaration' && node.kind === 'var') {
+      for (const decl of node.declarations) {
+        for (const ident of queryHelpers.declIds([decl.id])) names.add(ident.name);
+      }
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'range') continue;
+      visit(node[key]);
+    }
+  };
+  visit(stmts);
+  return names;
+}
+
+function collectLexicalNames (stmts, names = new Set()) {
+  if (!Array.isArray(stmts)) return names;
+  for (const stmt of stmts) {
+    if (!stmt) continue;
+    if (stmt.type === 'VariableDeclaration' && stmt.kind !== 'var') {
+      for (const decl of stmt.declarations) {
+        for (const ident of queryHelpers.declIds([decl.id])) names.add(ident.name);
+      }
+    } else if ((stmt.type === 'ClassDeclaration' || stmt.type === 'FunctionDeclaration') && stmt.id) {
+      names.add(stmt.id.name);
+    }
+  }
+  return names;
+}
+
+/**
+ * Collects identifier references inside function parameter expressions (defaults and computed
+ * destructuring keys) and top-level declarator patterns that resolve outside local scopes.
+ * Parameter expressions evaluate in the parameter scope, before body declarations take effect.
+ */
+function collectPatternExpressionRefs (parsed) {
+  const refs = [];
+  const localScopes = [];
+  const isLocal = name => localScopes.some(scope => scope.has(name));
+
+  const walkNode = (node, recordRefs) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) walkNode(node[i], recordRefs);
+      return;
+    }
+    if (typeof node.type !== 'string') return;
+
+    switch (node.type) {
+      case 'Identifier':
+        if (recordRefs && !isLocal(node.name)) refs.push(node);
+        return;
+      case 'MetaProperty':
+      case 'BreakStatement':
+      case 'ContinueStatement':
+        return;
+      case 'LabeledStatement':
+        walkNode(node.body, recordRefs);
+        return;
+      case 'MemberExpression':
+        walkNode(node.object, recordRefs);
+        if (node.computed) walkNode(node.property, recordRefs);
+        return;
+      case 'Property':
+        if (node.computed) walkNode(node.key, recordRefs);
+        walkNode(node.value, recordRefs);
+        return;
+      case 'MethodDefinition':
+      case 'PropertyDefinition':
+        if (node.computed) walkNode(node.key, recordRefs);
+        walkNode(node.value, recordRefs);
+        return;
+      case 'AssignmentExpression':
+        walkAssignTarget(node.left, recordRefs);
+        walkNode(node.right, recordRefs);
+        return;
+      case 'FunctionDeclaration':
+      case 'FunctionExpression':
+      case 'ArrowFunctionExpression': {
+        const hasNamedFnExpr = node.type === 'FunctionExpression' && !!node.id;
+        if (hasNamedFnExpr) localScopes.push(new Set([node.id.name]));
+        const paramScope = new Set(queryHelpers.declIds(node.params).map(ident => ident.name));
+        localScopes.push(paramScope);
+        for (const param of node.params) walkBindingPattern(param, true);
+        if (node.body.type === 'BlockStatement') {
+          const bodyScope = collectFunctionHoistedNames(node.body.body);
+          collectLexicalNames(node.body.body, bodyScope);
+          localScopes.push(bodyScope);
+          walkNode(node.body.body, recordRefs);
+          localScopes.pop();
+        } else {
+          walkNode(node.body, recordRefs);
+        }
+        localScopes.pop();
+        if (hasNamedFnExpr) localScopes.pop();
+        return;
+      }
+      case 'ClassDeclaration':
+      case 'ClassExpression': {
+        if (node.superClass) walkNode(node.superClass, recordRefs);
+        const hasNamedClassExpr = node.type === 'ClassExpression' && !!node.id;
+        if (hasNamedClassExpr) localScopes.push(new Set([node.id.name]));
+        walkNode(node.body, recordRefs);
+        if (hasNamedClassExpr) localScopes.pop();
+        return;
+      }
+      case 'BlockStatement':
+      case 'StaticBlock': {
+        const blockScope = collectLexicalNames(node.body);
+        if (node.type === 'StaticBlock') collectFunctionHoistedNames(node.body, blockScope);
+        localScopes.push(blockScope);
+        walkNode(node.body, recordRefs);
+        localScopes.pop();
+        return;
+      }
+      case 'ForStatement': {
+        const loopScope = new Set();
+        if (node.init?.type === 'VariableDeclaration' && node.init.kind !== 'var') {
+          for (const decl of node.init.declarations) {
+            for (const ident of queryHelpers.declIds([decl.id])) loopScope.add(ident.name);
+          }
+        }
+        localScopes.push(loopScope);
+        walkNode(node.init, recordRefs);
+        walkNode(node.test, recordRefs);
+        walkNode(node.update, recordRefs);
+        walkNode(node.body, recordRefs);
+        localScopes.pop();
+        return;
+      }
+      case 'ForInStatement':
+      case 'ForOfStatement': {
+        const loopScope = new Set();
+        if (node.left?.type === 'VariableDeclaration' && node.left.kind !== 'var') {
+          for (const decl of node.left.declarations) {
+            for (const ident of queryHelpers.declIds([decl.id])) loopScope.add(ident.name);
+          }
+        }
+        localScopes.push(loopScope);
+        if (node.left?.type === 'VariableDeclaration') walkNode(node.left, recordRefs);
+        else walkAssignTarget(node.left, recordRefs);
+        walkNode(node.right, recordRefs);
+        walkNode(node.body, recordRefs);
+        localScopes.pop();
+        return;
+      }
+      case 'CatchClause': {
+        const catchScope = new Set(node.param ? queryHelpers.declIds([node.param]).map(ident => ident.name) : []);
+        localScopes.push(catchScope);
+        if (node.param) walkBindingPattern(node.param, recordRefs);
+        walkNode(node.body, recordRefs);
+        localScopes.pop();
+        return;
+      }
+      case 'VariableDeclarator': {
+        const isTopLevelDecl = localScopes.length === 0;
+        walkBindingPattern(node.id, recordRefs || isTopLevelDecl);
+        walkNode(node.init, recordRefs);
+        return;
+      }
+      default:
+        for (const key of Object.keys(node)) {
+          if (key === 'loc' || key === 'range') continue;
+          walkNode(node[key], recordRefs);
+        }
+    }
+  };
+
+  const walkBindingPattern = (pat, recordRefs) => {
+    if (!pat || typeof pat !== 'object') return;
+    switch (pat.type) {
+      case 'Identifier':
+        return;
+      case 'AssignmentPattern':
+        walkBindingPattern(pat.left, recordRefs);
+        walkNode(pat.right, recordRefs);
+        return;
+      case 'ObjectPattern':
+        for (const prop of pat.properties) {
+          if (prop.type === 'RestElement') walkBindingPattern(prop.argument, recordRefs);
+          else {
+            if (prop.computed) walkNode(prop.key, recordRefs);
+            walkBindingPattern(prop.value, recordRefs);
+          }
+        }
+        return;
+      case 'ArrayPattern':
+        for (const elem of pat.elements) walkBindingPattern(elem, recordRefs);
+        return;
+      case 'RestElement':
+        walkBindingPattern(pat.argument, recordRefs);
+        return;
+    }
+  };
+
+  const walkAssignTarget = (target, recordRefs) => {
+    if (!target || typeof target !== 'object') return;
+    switch (target.type) {
+      case 'Identifier':
+        if (recordRefs && !isLocal(target.name)) refs.push(target);
+        return;
+      case 'AssignmentPattern':
+        walkAssignTarget(target.left, recordRefs);
+        walkNode(target.right, recordRefs);
+        return;
+      case 'ObjectPattern':
+        for (const prop of target.properties) {
+          if (prop.type === 'RestElement') walkAssignTarget(prop.argument, recordRefs);
+          else {
+            if (prop.computed) walkNode(prop.key, recordRefs);
+            walkAssignTarget(prop.value, recordRefs);
+          }
+        }
+        return;
+      case 'ArrayPattern':
+        for (const elem of target.elements) walkAssignTarget(elem, recordRefs);
+        return;
+      case 'RestElement':
+        walkAssignTarget(target.argument, recordRefs);
+        return;
+      default:
+        walkNode(target, recordRefs);
+    }
+  };
+
+  walkNode(parsed, false);
+  return refs;
+}
+
+function findTempScopeOwner (root, path) {
+  let curr = root;
+  let owner = root;
+  for (let i = 0; i < path.length; i++) {
+    const key = path[i];
+    if (
+      (curr.type === 'FunctionDeclaration' ||
+       curr.type === 'FunctionExpression' ||
+       curr.type === 'ArrowFunctionExpression') &&
+      key === 'body'
+    ) {
+      owner = curr;
+    } else if (curr.type === 'StaticBlock' && key === 'body') {
+      owner = curr;
+    }
+    curr = curr[key];
+    if (!curr) break;
+  }
+  return owner;
+}
+
 function replaceRefs (parsed, options) {
   const topLevel = topLevelDeclsAndRefs(parsed);
+  const extraRefs = collectPatternExpressionRefs(parsed);
+  const allRefs = arr.uniq([...topLevel.refs, ...extraRefs]);
   const classDecls = selfBindingClassDecls(parsed, options);
-  const refsToReplace = topLevel.refs.filter(ref => shouldRefBeCaptured(ref, topLevel, options) &&
+  const refsToReplace = allRefs.filter(ref => shouldRefBeCaptured(ref, topLevel, options) &&
     !classDecls.some(({ id, body }) => ref.name === id.name && ref.start >= body.start && ref.end <= body.end));
   const locallyIgnored = [];
-  let intermediateCounter = 0;
+  const usedNames = collectAllIdentifierNames(parsed);
+  const hoistedTemps = new Map();
 
-  const replaced = ReplaceVisitor.run(parsed, (node) => {
+  const replaced = ReplaceVisitor.run(parsed, (node, path) => {
     // cs 2016/06/27, 1a4661
     // ensure keys of shorthand properties are not renamed while capturing
     if (node.type === 'Property' &&
-     refsToReplace.includes(node.key) &&
-     node.shorthand) { return prop(id(node.key.name), node.value); }
+     node.shorthand &&
+     (refsToReplace.includes(node.key) ||
+      refsToReplace.includes(node.value) ||
+      (node.value.type === 'AssignmentPattern' && refsToReplace.includes(node.value.left)))) {
+      return { ...node, shorthand: false };
+    }
 
     if (node.type === 'MethodDefinition' && node.computed) {
       const { key } = node;
@@ -297,40 +599,181 @@ function replaceRefs (parsed, options) {
     if (node.type === 'AssignmentExpression' &&
      refsToReplace.includes(node.left) &&
      options.declarationWrapper) {
-      return {
-        ...node,
-        right: declarationWrapperCall(
+      const name = node.left.name;
+      if (node.operator === '=') {
+        return {
+          ...node,
+          right: declarationWrapperCall(
+            options.declarationWrapper,
+            null,
+            literal(name),
+            literal('assignment'),
+            node.right,
+            options.captureObj,
+            options)
+        };
+      }
+      const capturedLeft = () => member(options.captureObj, id(name));
+      if (node.operator === '&&=' || node.operator === '||=' || node.operator === '??=') {
+        return {
+          type: 'LogicalExpression',
+          operator: node.operator.slice(0, -1),
+          left: capturedLeft(),
+          right: assign(
+            capturedLeft(),
+            declarationWrapperCall(
+              options.declarationWrapper,
+              null,
+              literal(name),
+              literal('assignment'),
+              node.right,
+              options.captureObj,
+              options))
+        };
+      }
+      return assign(
+        capturedLeft(),
+        declarationWrapperCall(
           options.declarationWrapper,
           null,
-          literal(node.left.name),
+          literal(name),
           literal('assignment'),
-          node.right,
+          { ...node, left: capturedLeft() },
           options.captureObj,
-          options)
-      };
+          options));
     }
 
-    // declaration wrapper for destructuring assignments like ({ a: blub, b, c } = d); => (_inter = d, _rec.a = _inter.a, _rec.b = _inter.b, _rec.c = _inter.c);
-    if (node.type === 'AssignmentExpression' && node.left.type === 'ObjectPattern') {
-      const intermediate = id(`__inter${intermediateCounter++}__`);
-      return nodes.sqncExpr(
-        assign(member(options.captureObj, intermediate), node.right),
-        ...node.left.properties.map(prop => {
-          if (prop.type === 'RestElement') {
-            return assign(prop.argument.name, member(options.captureObj, intermediate));
-          }
-          const key = prop.value || prop.key;
-          return assign(key, member(member(options.captureObj, intermediate), prop.key));
-        }), member(options.captureObj, intermediate));
+    if (node.type === 'AssignmentExpression' &&
+     (node.left.type === 'ObjectPattern' || node.left.type === 'ArrayPattern') &&
+     options.declarationWrapper) {
+      const seen = new Set();
+      const targets = [];
+      for (const ident of queryHelpers.declIds([node.left])) {
+        if (refsToReplace.includes(ident) && !seen.has(ident.name)) {
+          seen.add(ident.name);
+          targets.push(ident);
+        }
+      }
+      if (targets.length) {
+        const tmpName = generateUniqueName(usedNames, '__destr_1');
+        usedNames.push(tmpName);
+        const owner = findTempScopeOwner(parsed, path);
+        if (!hoistedTemps.has(owner)) hoistedTemps.set(owner, []);
+        hoistedTemps.get(owner).push(tmpName);
+        if (owner === parsed) {
+          options.excludeDecls.push(tmpName);
+          options.excludeRefs.push(tmpName);
+        }
+        return nodes.sqncExpr(
+          assign(id(tmpName), node.right),
+          { ...node, right: id(tmpName) },
+          ...targets.map(target => assign(
+            member(options.captureObj, id(target.name)),
+            declarationWrapperCall(
+              options.declarationWrapper,
+              null,
+              literal(target.name),
+              literal('assignment'),
+              member(options.captureObj, id(target.name)),
+              options.captureObj,
+              options))),
+          id(tmpName));
+      }
+    }
+
+    if ((node.type === 'ForInStatement' || node.type === 'ForOfStatement') &&
+     node.left.type !== 'VariableDeclaration' &&
+     options.declarationWrapper) {
+      const seen = new Set();
+      const targets = [];
+      for (const ident of queryHelpers.declIds([node.left])) {
+        if (refsToReplace.includes(ident) && !seen.has(ident.name)) {
+          seen.add(ident.name);
+          targets.push(ident);
+        }
+      }
+      if (targets.length) {
+        const notifications = targets.map(target => exprStmt(assign(
+          member(options.captureObj, id(target.name)),
+          declarationWrapperCall(
+            options.declarationWrapper,
+            null,
+            literal(target.name),
+            literal('assignment'),
+            member(options.captureObj, id(target.name)),
+            options.captureObj,
+            options))));
+        if (node.body.type === 'BlockStatement') {
+          node.body.body.unshift(...notifications);
+        } else {
+          node.body = nodes.block(...notifications, node.body);
+        }
+        return node;
+      }
+    }
+
+    if (node.type === 'UpdateExpression' &&
+     refsToReplace.includes(node.argument) &&
+     options.declarationWrapper) {
+      const name = node.argument.name;
+      const capturedArg = () => member(options.captureObj, id(name));
+      if (node.prefix) {
+        return assign(
+          capturedArg(),
+          declarationWrapperCall(
+            options.declarationWrapper,
+            null,
+            literal(name),
+            literal('assignment'),
+            { ...node, argument: capturedArg() },
+            options.captureObj,
+            options));
+      }
+      return funcCall(
+        nodes.funcExpr(
+          { arrow: true, expression: true },
+          ['__old'],
+          nodes.sqncExpr(
+            assign(
+              capturedArg(),
+              declarationWrapperCall(
+                options.declarationWrapper,
+                null,
+                literal(name),
+                literal('assignment'),
+                capturedArg(),
+                options.captureObj,
+                options)),
+            id('__old'))),
+        { ...node, argument: capturedArg() });
     }
 
     return node;
   });
 
-  return ReplaceVisitor.run(replaced, (node) =>
+  const result = ReplaceVisitor.run(replaced, (node) =>
     refsToReplace.includes(node) && !locallyIgnored.includes(node)
       ? member(options.captureObj, node)
       : node);
+
+  for (const [owner, tempNames] of hoistedTemps) {
+    const decl = {
+      type: 'VariableDeclaration',
+      kind: 'var',
+      declarations: tempNames.map(name => ({ type: 'VariableDeclarator', id: id(name), init: null }))
+    };
+    if (owner.type === 'ArrowFunctionExpression' && owner.body.type !== 'BlockStatement') {
+      owner.body = nodes.block(decl, nodes.returnStmt(owner.body));
+      owner.expression = false;
+    } else {
+      const stmts = owner.type === 'Program' || owner.type === 'StaticBlock' ? owner.body : owner.body.body;
+      let insertIdx = 0;
+      while (insertIdx < stmts.length && isDirective(stmts[insertIdx])) insertIdx++;
+      stmts.splice(insertIdx, 0, decl);
+    }
+  }
+
+  return result;
 }
 
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -463,23 +906,19 @@ function transformObjectPattern (pattern, transformState) {
   const declaredNames = transformState.declaredNames;
   const p = annotationSym;
   const transformed = [];
+  const excludedKeyChecks = [];
 
   for (let i = 0; i < pattern.properties.length; i++) {
     const prop = pattern.properties[i];
 
     if (prop.type === 'RestElement') {
-      const knownKeys = pattern.properties.map(ea => ea.key && ea.key.name).filter(Boolean);
       let decl = nodes.varDecl(prop.argument.name, nodes.objectLiteral([]));
       const captureDecl = nodes.varDecl(prop.argument.name, id(prop.argument.name));
       const defCall = nodes.exprStmt(nodes.funcCall(nodes.funcExpr({}, [],
         nodes.forIn('__key', transformState.parent,
           nodes.block(
-            ...(knownKeys.length
-              ? knownKeys.map(knownKey =>
-                nodes.ifStmt(
-                  nodes.binaryExpr(nodes.id('__key'), '===', nodes.literal(knownKey)),
-                  { type: 'ContinueStatement', label: null }, null))
-              : []),
+            ...excludedKeyChecks.map(check =>
+              nodes.ifStmt(check, { type: 'ContinueStatement', label: null }, null)),
             nodes.exprStmt(
               nodes.assign(
                 nodes.member(prop.argument.name, nodes.id('__key'), true),
@@ -488,32 +927,55 @@ function transformObjectPattern (pattern, transformState) {
 
       captureDecl[p] = { capture: true };
       transformed.push(decl, captureDecl, defCall);
-    } else if (prop.value.type === 'Identifier') {
-      // like {x: y}
-      let decl = varDecl(prop.value, member(transformState.parent, prop.key));
-      decl[p] = { capture: true };
-      transformed.push(decl);
-    } else if (prop.value.type === 'AssignmentPattern') {
-      // like {x = 23}
-      let decl = varDecl(
-        prop.value.left/* id */,
-        conditional(
-          binaryExpr(member(transformState.parent, prop.key), '===', id('undefined')),
-          prop.value.right,
-          member(transformState.parent, prop.key)));
-      decl[p] = { capture: true };
-      transformed.push(decl);
     } else {
-      // like {x: {z}} or {x: [a]}
-      const helperVarId = id(generateUniqueName(
-        declaredNames,
-        transformState.parent.name + '$' + prop.key.name));
-      const helperVar = varDecl(helperVarId, member(transformState.parent, prop.key));
-      helperVar[p] = { capture: false };
-      declaredNames.push(helperVarId.name);
-      transformed.push(
-        ...[helperVar].concat(
-          transformPattern(prop.value, { parent: helperVarId, declaredNames: declaredNames }))); // eslint-disable-line no-use-before-define
+      let accessKey = prop.key;
+      let isComputed = !!prop.computed || prop.key.type !== 'Identifier';
+      if (prop.computed) {
+        const keyVarId = id(generateUniqueName(declaredNames, transformState.parent.name + '$key_' + i));
+        const keyVar = varDecl(keyVarId, prop.key);
+        keyVar[p] = { capture: false };
+        declaredNames.push(keyVarId.name);
+        transformed.push(keyVar);
+        accessKey = keyVarId;
+        isComputed = true;
+        excludedKeyChecks.push(
+          nodes.logical(
+            '&&',
+            binaryExpr({ type: 'UnaryExpression', operator: 'typeof', argument: id(keyVarId.name), prefix: true }, '!==', literal('symbol')),
+            binaryExpr(id('__key'), '===', funcCall(id('String'), id(keyVarId.name)))));
+      } else {
+        const keyStr = prop.key.type === 'Identifier' ? prop.key.name : String(prop.key.value);
+        excludedKeyChecks.push(binaryExpr(id('__key'), '===', literal(keyStr)));
+      }
+
+      if (prop.value.type === 'Identifier') {
+        // like {x: y}
+        let decl = varDecl(prop.value, member(transformState.parent, accessKey, isComputed));
+        decl[p] = { capture: true };
+        transformed.push(decl);
+      } else if (prop.value.type === 'AssignmentPattern') {
+        // like {x = 23}
+        let decl = varDecl(
+          prop.value.left/* id */,
+          conditional(
+            binaryExpr(member(transformState.parent, accessKey, isComputed), '===', id('undefined')),
+            prop.value.right,
+            member(transformState.parent, accessKey, isComputed)));
+        decl[p] = { capture: true };
+        transformed.push(decl);
+      } else {
+        // like {x: {z}} or {x: [a]}
+        const keySuffix = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : String(i);
+        const helperVarId = id(generateUniqueName(
+          declaredNames,
+          transformState.parent.name + '$' + keySuffix));
+        const helperVar = varDecl(helperVarId, member(transformState.parent, accessKey, isComputed));
+        helperVar[p] = { capture: false };
+        declaredNames.push(helperVarId.name);
+        transformed.push(
+          ...[helperVar].concat(
+            transformPattern(prop.value, { parent: helperVarId, declaredNames: declaredNames }))); // eslint-disable-line no-use-before-define
+      }
     }
   }
 
@@ -728,9 +1190,8 @@ export function insertCapturesForExportedImports (parsed, options) {
         sourceExport = `export { ${decls.map(([local, imp]) => imp).join(',')} };\n`;
       } else if (stmt.declaration) {
         decls = stmt.declaration.declarations || [];
-        decls = decls.map(decl => {
-          return [decl.id.name, decl.id.name];
-        });
+        decls = decls.flatMap(decl =>
+          queryHelpers.declIds([decl.id]).map(boundId => [boundId.name, boundId.name]));
       } else {
         decls = stmt.specifiers.map(specifier => [specifier.exported.name, specifier.local.name]);
       }
@@ -778,24 +1239,27 @@ function insertCapturesForExportDeclarations (parsed, options) {
       stmt.declaration = id(refId);
       arr.pushAt(body, assignExpr(options.captureObj, refId, decl.raw, false), body.indexOf(stmt));
     } else if (stmt.declaration.declarations) {
-      body.push(...stmt.declaration.declarations.map(decl => {
-        let assignVal = decl.id;
-        if (options.declarationWrapper) {
-          const alreadyWrapped = decl.init.callee &&
-                            decl.init.callee.name === options.declarationWrapper.name;
-          if (!alreadyWrapped) {
-            assignVal = declarationWrapperCall(
-              options.declarationWrapper,
-              decl,
-              literal(decl.id.name),
-              literal('assignment'),
-              decl.id,
-              options.captureObj,
-              options);
+      body.push(...stmt.declaration.declarations.flatMap(decl =>
+        queryHelpers.declIds([decl.id]).map(boundId => {
+          let assignVal = id(boundId.name);
+          if (options.declarationWrapper) {
+            const alreadyWrapped = decl.id.type === 'Identifier' &&
+                              decl.init?.callee &&
+                              decl.init.callee.name === options.declarationWrapper.name;
+            if (!alreadyWrapped) {
+              assignVal = declarationWrapperCall(
+                options.declarationWrapper,
+                decl,
+                literal(boundId.name),
+                literal('assignment'),
+                id(boundId.name),
+                options.captureObj,
+                options);
+            }
           }
-        }
-        return assignExpr(options.captureObj, decl.id, assignVal, false);
-      }));
+          return assignExpr(options.captureObj, id(boundId.name), assignVal, false);
+        })
+      ));
     } else if (stmt.declaration.type === 'FunctionDeclaration') {
       /* handled by function rewriter as last step */
 
@@ -911,24 +1375,44 @@ function es6ModuleTransforms (parsed, options) {
           nodes = [stmt.declaration].concat(
             exportCallStmt(options.moduleExportFunc, stmt.declaration.id.name, stmt.declaration.id));
         } else {
-          nodes = decls.map(decl => {
+          const newNodes = [];
+          const exportStmts = [];
+          for (const decl of decls) {
             options.excludeDecls.push(decl.id);
-            return varDecl(decl.id,
-              assignExpr(
-                options.captureObj, decl.id,
-                options.declarationWrapper
+            if (decl.id.type === 'Identifier') {
+              newNodes.push(varDecl(decl.id,
+                assignExpr(
+                  options.captureObj, decl.id,
+                  options.declarationWrapper
+                    ? declarationWrapperCall(
+                      options.declarationWrapper,
+                      null,
+                      literal(decl.id.name),
+                      literal(stmt.declaration.kind),
+                      decl.init, options.captureObj,
+                      options)
+                    : decl.init,
+                  false).expression,
+                stmt.declaration.kind));
+              exportStmts.push(exportCallStmt(options.moduleExportFunc, decl.id.name, decl.id));
+            } else {
+              newNodes.push(varDecl(decl.id, decl.init, stmt.declaration.kind));
+              for (const boundId of queryHelpers.declIds([decl.id])) {
+                const value = options.declarationWrapper
                   ? declarationWrapperCall(
                     options.declarationWrapper,
                     null,
-                    literal(decl.id.name),
+                    literal(boundId.name),
                     literal(stmt.declaration.kind),
-                    decl.init, options.captureObj,
+                    id(boundId.name), options.captureObj,
                     options)
-                  : decl.init,
-                false).expression,
-              stmt.declaration.kind);
-          })
-            .concat(decls.map(decl => exportCallStmt(options.moduleExportFunc, decl.id.name, decl.id)));
+                  : id(boundId.name);
+                newNodes.push(assignExpr(options.captureObj, id(boundId.name), value, false));
+                exportStmts.push(exportCallStmt(options.moduleExportFunc, boundId.name, id(boundId.name)));
+              }
+            }
+          }
+          nodes = newNodes.concat(exportStmts);
         }
       } else {
         nodes = stmt.specifiers.map(specifier =>
@@ -1071,8 +1555,12 @@ export function rewriteToCaptureTopLevelVariables (parsed, assignToObj, options)
   // if it is a list of names we will capture all refs with those names
   if (options.ignoreUndeclaredExcept) {
     const topLevel = topLevelDeclsAndRefs(parsed);
-    options.excludeRefs = arr.withoutAll(topLevel.undeclaredNames, options.ignoreUndeclaredExcept).concat(options.excludeRefs);
-    options.excludeDecls = arr.withoutAll(topLevel.undeclaredNames, options.ignoreUndeclaredExcept).concat(options.excludeDecls);
+    const extraUndeclared = arr.withoutAll(
+      collectPatternExpressionRefs(parsed).map(ref => ref.name),
+      topLevel.declaredNames);
+    const undeclaredNames = arr.uniq([...topLevel.undeclaredNames, ...extraUndeclared]);
+    options.excludeRefs = arr.withoutAll(undeclaredNames, options.ignoreUndeclaredExcept).concat(options.excludeRefs);
+    options.excludeDecls = arr.withoutAll(undeclaredNames, options.ignoreUndeclaredExcept).concat(options.excludeDecls);
   }
 
   options.excludeRefs = options.excludeRefs.concat(options.captureObj.name);

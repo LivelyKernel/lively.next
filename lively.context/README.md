@@ -302,12 +302,10 @@ of the bundle (`_object_spread$v`), or their module.
   classes, and fails after any saved edit otherwise. The source pane marks no current line, and Run
   to Cursor refuses, while it shows a draft, a saved edit before Apply Saved Method or Restart
   Frame, or a reloaded module's changed file.
-- **Workspaces.** The first doit of a JavaScript workspace imports the workspace module and so runs
-  the whole workspace text (#1841): that run stops at a `debugger;` of the text, which intercepts
-  the module, and in the functions that the text calls, whose stops the doit runs past. A
-  `debugger;` of a doit stops only in the function declarations and class methods that it defines,
-  and a doit that calls one prints the pending promise of its result; in the function expressions,
-  object methods and arrow functions that it defines and at its top level it does not stop.
+- **Workspaces.** A `debugger;` of a doit stops only in the function declarations and class methods
+  that it defines, and a doit that calls one prints the pending promise of its result; in the
+  function expressions, object methods and arrow functions that it defines and at its top level it
+  does not stop.
 - **Stepping and resuming.** Resuming adds microtasks, so the interleaving with unrelated promise
   chains can differ from native execution; the effects of each chain keep their order. Closures that
   an interpreted (resumed or stepped) frame creates stay interpreted, also generators and functions
@@ -463,7 +461,7 @@ cases that show them, the rarest only there. In brief, with rare cases that it d
   see. Dates, regular expressions (with `lastIndex`), Number, String and Boolean objects,
   ArrayBuffers, DataViews and typed arrays are saved by value in every snapshot, without their own
   properties; references to one instance share it, while views of one ArrayBuffer restore with
-  buffers of their own; instances of subclasses of Map and Set do not restore. A restored loop over
+  buffers of their own. A restored loop over
   a Map or Set continues after the last entry it visited that the collection still holds, so one
   that deleted and re-added that entry skips the rest. A frame saves only the computed values of the
   statements that contain its position; a stop deep in a recursion saves completely, but data nested

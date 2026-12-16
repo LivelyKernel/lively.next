@@ -15,6 +15,15 @@ function writeFile (fn, content) {
   }
 }
 
+function removeFile (fn) {
+  if (isNode) {
+    try { fs.unlinkSync(fn); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    return Promise.resolve();
+  } else {
+    return lively.shell.rm(fn);
+  }
+}
+
 function exec (cmdString, opts) {
   opts = Object.assign({ cwd: undefined }, opts);
 
@@ -31,9 +40,18 @@ function exec (cmdString, opts) {
       get stdout () { return stdout; },
       isRunning () { return typeof exit === 'undefined'; },
       kill (sig = 'SIGTERM') {
-        const pid = Number.parseInt(stdout.match(/PID\=([0-9]*)/)[1]);
-        process.kill(pid); // somehow the server is running in a separate process, so we need to directly parse the pid from the process output
-        return new Promise((resolve, reject) => !this.isRunning());
+        const match = stdout.match(/PID=([0-9]+)/);
+        if (match) {
+          const pid = Number.parseInt(match[1], 10);
+          try {
+            process.kill(pid, sig);
+          } catch (err) {
+            if (err.code !== 'ESRCH') throw err;
+          }
+        } else if (proc && this.isRunning()) {
+          proc.kill(sig);
+        }
+        return promise.waitFor(5000, () => !this.isRunning());
       }
     };
     cmd = deferred.promise;
@@ -135,6 +153,14 @@ export async function startServer (path = '/lively', port = 3011, timeout = 30 *
 
   // 2. start server process and wait until lively-system-interface is ready
   let cmd = exec(`node --inspect --experimental-import-meta-resolve ${JSON.stringify(fn)}`, { cwd: WORKSPACE_LK });
+  const origKill = cmd.kill;
+  cmd.kill = async (sig = 'SIGTERM') => {
+    try {
+      if (cmd.isRunning()) await origKill(sig);
+    } finally {
+      await removeFile(fn);
+    }
+  };
   let start = Date.now(); let outputSeen = '';
   return new Promise(function waitForServerStart (resolve, reject) {
     if (cmd.output !== outputSeen) { // for debugging
@@ -142,9 +168,16 @@ export async function startServer (path = '/lively', port = 3011, timeout = 30 *
       outputSeen = cmd.output;
     }
 
-    if (!cmd.isRunning()) reject(new Error(`server crashed: ${cmd.output}`));
-    else if (string.include(cmd.output, 'lively-system-interface imported')) resolve({ server: cmd });
-    else if (Date.now() - start > timeout) reject(new Error('server start timout'));
-    else setTimeout(() => waitForServerStart(resolve, reject), 10);
+    if (!cmd.isRunning()) {
+      removeFile(fn).then(
+        () => reject(new Error(`server crashed: ${cmd.output}`)),
+        () => reject(new Error(`server crashed: ${cmd.output}`)));
+    } else if (string.include(cmd.output, 'lively-system-interface imported')) {
+      resolve({ server: cmd, serverFile: fn });
+    } else if (Date.now() - start > timeout) {
+      cmd.kill().then(
+        () => reject(new Error('server start timout')),
+        () => reject(new Error('server start timout')));
+    } else setTimeout(() => waitForServerStart(resolve, reject), 10);
   });
 }

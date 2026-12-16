@@ -24,7 +24,7 @@ export const detectModuleFormat = (function () {
   const esmFormatCommentRegExp = /['"]format (esm|es6)['"];/;
   const cjsFormatCommentRegExp = /['"]format cjs['"];/;
   // Stolen from SystemJS
-  const esmRegEx = /(^\s*|[}\);\n]\s*)(import\s*(['"]|(\*\s*as\s+)?[^"'\(\)\n;]+\s+from\s*['"]|\{)|export\s*\*\s*from\s*["']|export\s*(\{|default|function|class|var|const|let|async\s+function))/;
+  const esmRegEx = /(^\s*|[}\);\n]\s*)(import\s*(['"]|(\*\s*as\s+)?[^"'\(\)\n;]+\s+from\s*['"]|\{)|export\s*\*\s*(?:as\s+(?:[^"'\(\)\n;]+|["'][^"'\n]+["'])\s+)?from\s*["']|export\s*(\{|default|function|class|var|const|let|async\s+function))/;
 
   return (source, metadata) => {
     if (metadata && metadata.format) {
@@ -512,11 +512,11 @@ class ModuleInterface {
     return System.meta[id];
   }
 
-  format () {
+  format (source = this._source) {
     // assume esm by default
     const meta = this.metadata();
-    if (meta && meta.load.format) return meta.load.format;
-    if (this._source) return detectModuleFormat(this._source);
+    if (meta && meta.load && meta.load.format) return meta.load.format;
+    if (source) return detectModuleFormat(source);
     return this._frozenModule ? 'esm' : 'global';
   }
 
@@ -589,6 +589,8 @@ class ModuleInterface {
       delete System.loads[id];
     }
     if (System.meta) { delete System.meta[id]; }
+    const pending = System.get('@lively-env')?.pendingExportChanges;
+    if (pending) delete pending[id];
     if (opts.forgetEnv) { this.unloadEnv(); }
 
     const cache = System._livelyModulesTranslationCache;
@@ -714,7 +716,7 @@ class ModuleInterface {
   changeSource (newSource, options) {
     options = { doSave: true, doEval: true, ...options };
     if (options.doEval) this.assertEnvironment();
-    const { System, id } = this; const format = this.format(); let result;
+    const { System, id } = this; const format = this.format(newSource); let result;
     this.reset();
     this.lastModifiedAt = new Date();
     this.System._livelyModulesTranslationCache?.deleteCachedData(this.id);
@@ -1651,11 +1653,27 @@ class ModuleInterface {
   evaluateOwnSource (execute) {
     this._evaluatedSource = this._source;
     this._ownEvaluationsRunning++;
+    const evalsBefore = this._evaluationsInProgress;
     let result;
-    try { result = execute(); } finally { this._ownEvaluationsRunning--; }
+    try {
+      result = execute();
+    } catch (err) {
+      this._evaluationsInProgress = evalsBefore;
+      throw err;
+    } finally {
+      this._ownEvaluationsRunning--;
+    }
     if (typeof result?.then !== 'function') return result;
+    const entered = Math.max(0, this._evaluationsInProgress - evalsBefore);
     this._ownEvaluationsAwaiting++;
-    return Promise.resolve(result).finally(() => this._ownEvaluationsAwaiting--);
+    return Promise.resolve(result).then(
+      val => { this._ownEvaluationsAwaiting--; return val; },
+      err => {
+        this._ownEvaluationsAwaiting--;
+        this._evaluationsInProgress = Math.max(0, this._evaluationsInProgress - entered);
+        throw err;
+      }
+    );
   }
 
   /**
@@ -1875,8 +1893,26 @@ class ModuleInterface {
     return rec;
   }
 
-  ensureRecord () {
-    return this.record();
+  ensureRecord (create = false) {
+    const existing = this.record();
+    if (existing) {
+      if (create && !this.System.get(this.id)) {
+        this.System.set(this.id, this.System.newModule(existing.exports));
+      }
+      return existing;
+    }
+    if (!create) return null;
+    const { System, id } = this;
+    const loads = System.loads || (System.loads = {});
+    const rec = loads[id] = {
+      key: id,
+      deps: [],
+      dynamicDeps: [],
+      depMap: {}
+    };
+    ModuleInterface.sanitizeRecord(rec, System);
+    if (!System.get(id)) System.set(id, System.newModule(rec.exports));
+    return rec;
   }
 
   record () {

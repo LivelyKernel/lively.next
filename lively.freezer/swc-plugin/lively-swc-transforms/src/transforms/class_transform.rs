@@ -69,6 +69,50 @@ struct SuperRewriter {
     lowers_object_method_super: bool,
     /// The number of object literal methods around the visited node whose `super` stays native.
     native_super_depth: u32,
+    temp_counter: usize,
+    /// Stack of temporary variable names to hoist into each enclosing function body.
+    scope_temps: Vec<Vec<String>>,
+    /// Temporaries allocated outside any method body (for example in a method's own parameter defaults).
+    outer_temps: Vec<String>,
+}
+
+fn is_directive_stmt(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::Expr(ExprStmt { expr, .. }) if matches!(&**expr, Expr::Lit(Lit::Str(_)))
+    )
+}
+
+fn build_hoisted_var_decl(names: &[String]) -> Stmt {
+    Stmt::Decl(Decl::Var(Box::new(VarDecl {
+        span: DUMMY_SP,
+        ctxt: SyntaxContext::empty(),
+        kind: VarDeclKind::Var,
+        declare: false,
+        decls: names
+            .iter()
+            .map(|name| VarDeclarator {
+                span: DUMMY_SP,
+                name: Pat::Ident(BindingIdent {
+                    id: Ident::new(name.as_str().into(), DUMMY_SP, SyntaxContext::empty()),
+                    type_ann: None,
+                }),
+                init: None,
+                definite: false,
+            })
+            .collect(),
+    })))
+}
+
+fn prepend_hoisted_vars(stmts: &mut Vec<Stmt>, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let insert_idx = stmts
+        .iter()
+        .take_while(|stmt| is_directive_stmt(stmt))
+        .count();
+    stmts.insert(insert_idx, build_hoisted_var_decl(names));
 }
 
 fn parse_config_expr(source: &str) -> Expr {
@@ -94,7 +138,21 @@ impl SuperRewriter {
             saw_direct_super_call: false,
             lowers_object_method_super: false,
             native_super_depth: 0,
+            temp_counter: 0,
+            scope_temps: Vec::new(),
+            outer_temps: Vec::new(),
         }
+    }
+
+    fn allocate_temp(&mut self, prefix: &str) -> String {
+        let name = format!("__{}_{}__", prefix, self.temp_counter);
+        self.temp_counter += 1;
+        if let Some(frame) = self.scope_temps.last_mut() {
+            frame.push(name.clone());
+        } else {
+            self.outer_temps.push(name.clone());
+        }
+        name
     }
 
     fn super_holder_expr(&self) -> Expr {
@@ -118,6 +176,45 @@ impl SuperRewriter {
         match prop {
             SuperProp::Ident(ident) => Some(create_string_expr(ident.sym.as_ref())),
             SuperProp::Computed(computed) => Some(*computed.expr.clone()),
+        }
+    }
+
+    fn super_static_key(&self, prop: &SuperProp) -> Option<Expr> {
+        match prop {
+            SuperProp::Ident(ident) => Some(create_string_expr(ident.sym.as_ref())),
+            SuperProp::Computed(computed) => match &*computed.expr {
+                Expr::Lit(Lit::Str(s)) => Some(Expr::Lit(Lit::Str(s.clone()))),
+                Expr::Lit(Lit::Num(n)) => Some(Expr::Lit(Lit::Num(n.clone()))),
+                _ => None,
+            },
+        }
+    }
+
+    fn property_key_call(&self, expr: Expr) -> Expr {
+        create_call_expr(
+            create_member_expr(self.function_node_expr(), "_propertyKey"),
+            vec![to_expr_or_spread(expr)],
+        )
+    }
+
+    fn assign_op_to_binary_op(op: AssignOp) -> Option<(BinaryOp, bool)> {
+        match op {
+            AssignOp::AddAssign => Some((BinaryOp::Add, false)),
+            AssignOp::SubAssign => Some((BinaryOp::Sub, false)),
+            AssignOp::MulAssign => Some((BinaryOp::Mul, false)),
+            AssignOp::DivAssign => Some((BinaryOp::Div, false)),
+            AssignOp::ModAssign => Some((BinaryOp::Mod, false)),
+            AssignOp::ExpAssign => Some((BinaryOp::Exp, false)),
+            AssignOp::LShiftAssign => Some((BinaryOp::LShift, false)),
+            AssignOp::RShiftAssign => Some((BinaryOp::RShift, false)),
+            AssignOp::ZeroFillRShiftAssign => Some((BinaryOp::ZeroFillRShift, false)),
+            AssignOp::BitAndAssign => Some((BinaryOp::BitAnd, false)),
+            AssignOp::BitXorAssign => Some((BinaryOp::BitXor, false)),
+            AssignOp::BitOrAssign => Some((BinaryOp::BitOr, false)),
+            AssignOp::AndAssign => Some((BinaryOp::LogicalAnd, true)),
+            AssignOp::OrAssign => Some((BinaryOp::LogicalOr, true)),
+            AssignOp::NullishAssign => Some((BinaryOp::NullishCoalescing, true)),
+            AssignOp::Assign => None,
         }
     }
 
@@ -146,6 +243,153 @@ impl SuperRewriter {
                 to_expr_or_spread(create_this_expr()),
             ],
         )
+    }
+
+    fn replace_super_assign(&mut self, prop: &SuperProp, op: AssignOp, right: Expr) -> Option<Expr> {
+        let Some((bin_op, is_logical)) = Self::assign_op_to_binary_op(op) else {
+            return self
+                .super_prop_expr(prop)
+                .map(|prop_expr| self.replace_super_set(prop_expr, right));
+        };
+        let build_op = |this: &Self, key_expr: Expr, rhs: Expr| {
+            if is_logical {
+                Expr::Bin(BinExpr {
+                    span: DUMMY_SP,
+                    op: bin_op,
+                    left: Box::new(this.replace_super_get(key_expr.clone())),
+                    right: Box::new(this.replace_super_set(key_expr, rhs)),
+                })
+            } else {
+                let computed = Expr::Bin(BinExpr {
+                    span: DUMMY_SP,
+                    op: bin_op,
+                    left: Box::new(this.replace_super_get(key_expr.clone())),
+                    right: Box::new(rhs),
+                });
+                this.replace_super_set(key_expr, computed)
+            }
+        };
+        if let Some(static_key) = self.super_static_key(prop) {
+            return Some(build_op(self, static_key, right));
+        }
+        let SuperProp::Computed(computed) = prop else {
+            return None;
+        };
+        let key_var = self.allocate_temp("lively_super_key");
+        let assign_key = create_assign_expr(
+            expr_to_assign_target(create_ident_expr(&key_var)),
+            self.property_key_call(*computed.expr.clone()),
+        );
+        let body_expr = build_op(self, create_ident_expr(&key_var), right);
+        Some(Expr::Paren(ParenExpr {
+            span: DUMMY_SP,
+            expr: Box::new(Expr::Seq(SeqExpr {
+                span: DUMMY_SP,
+                exprs: vec![Box::new(assign_key), Box::new(body_expr)],
+            })),
+        }))
+    }
+
+    fn replace_super_update(&mut self, prop: &SuperProp, op: UpdateOp, prefix: bool) -> Option<Expr> {
+        if let Some(static_key) = self.super_static_key(prop) {
+            let val_var = self.allocate_temp("lively_super_val");
+            let init_val = create_assign_expr(
+                expr_to_assign_target(create_ident_expr(&val_var)),
+                self.replace_super_get(static_key.clone()),
+            );
+            let exprs = if prefix {
+                vec![
+                    Box::new(init_val),
+                    Box::new(self.replace_super_set(
+                        static_key,
+                        Expr::Update(UpdateExpr {
+                            span: DUMMY_SP,
+                            op,
+                            prefix: true,
+                            arg: Box::new(create_ident_expr(&val_var)),
+                        }),
+                    )),
+                ]
+            } else {
+                let res_var = self.allocate_temp("lively_super_res");
+                vec![
+                    Box::new(init_val),
+                    Box::new(create_assign_expr(
+                        expr_to_assign_target(create_ident_expr(&res_var)),
+                        Expr::Update(UpdateExpr {
+                            span: DUMMY_SP,
+                            op,
+                            prefix: false,
+                            arg: Box::new(create_ident_expr(&val_var)),
+                        }),
+                    )),
+                    Box::new(self.replace_super_set(static_key, create_ident_expr(&val_var))),
+                    Box::new(create_ident_expr(&res_var)),
+                ]
+            };
+            return Some(Expr::Paren(ParenExpr {
+                span: DUMMY_SP,
+                expr: Box::new(Expr::Seq(SeqExpr {
+                    span: DUMMY_SP,
+                    exprs,
+                })),
+            }));
+        }
+        let SuperProp::Computed(computed) = prop else {
+            return None;
+        };
+        let key_var = self.allocate_temp("lively_super_key");
+        let val_var = self.allocate_temp("lively_super_val");
+        let init_key = create_assign_expr(
+            expr_to_assign_target(create_ident_expr(&key_var)),
+            self.property_key_call(*computed.expr.clone()),
+        );
+        let init_val = create_assign_expr(
+            expr_to_assign_target(create_ident_expr(&val_var)),
+            self.replace_super_get(create_ident_expr(&key_var)),
+        );
+        let exprs = if prefix {
+            vec![
+                Box::new(init_key),
+                Box::new(init_val),
+                Box::new(self.replace_super_set(
+                    create_ident_expr(&key_var),
+                    Expr::Update(UpdateExpr {
+                        span: DUMMY_SP,
+                        op,
+                        prefix: true,
+                        arg: Box::new(create_ident_expr(&val_var)),
+                    }),
+                )),
+            ]
+        } else {
+            let res_var = self.allocate_temp("lively_super_res");
+            vec![
+                Box::new(init_key),
+                Box::new(init_val),
+                Box::new(create_assign_expr(
+                    expr_to_assign_target(create_ident_expr(&res_var)),
+                    Expr::Update(UpdateExpr {
+                        span: DUMMY_SP,
+                        op,
+                        prefix: false,
+                        arg: Box::new(create_ident_expr(&val_var)),
+                    }),
+                )),
+                Box::new(self.replace_super_set(
+                    create_ident_expr(&key_var),
+                    create_ident_expr(&val_var),
+                )),
+                Box::new(create_ident_expr(&res_var)),
+            ]
+        };
+        Some(Expr::Paren(ParenExpr {
+            span: DUMMY_SP,
+            expr: Box::new(Expr::Seq(SeqExpr {
+                span: DUMMY_SP,
+                exprs,
+            })),
+        }))
     }
 
     fn replace_super_method_call(&self, prop: Expr, args: Vec<ExprOrSpread>) -> Expr {
@@ -187,15 +431,90 @@ impl SuperRewriter {
 }
 
 impl VisitMut for SuperRewriter {
+    fn visit_mut_function(&mut self, func: &mut Function) {
+        func.params.visit_mut_with(self);
+        func.decorators.visit_mut_with(self);
+        self.scope_temps.push(Vec::new());
+        if let Some(body) = &mut func.body {
+            body.visit_mut_with(self);
+        }
+        let temps = self.scope_temps.pop().unwrap_or_default();
+        if !temps.is_empty() {
+            if let Some(body) = &mut func.body {
+                prepend_hoisted_vars(&mut body.stmts, &temps);
+            }
+        }
+    }
+
+    fn visit_mut_arrow_expr(&mut self, arrow: &mut ArrowExpr) {
+        arrow.params.visit_mut_with(self);
+        self.scope_temps.push(Vec::new());
+        arrow.body.visit_mut_with(self);
+        let temps = self.scope_temps.pop().unwrap_or_default();
+        if !temps.is_empty() {
+            match &mut *arrow.body {
+                BlockStmtOrExpr::BlockStmt(block) => {
+                    prepend_hoisted_vars(&mut block.stmts, &temps);
+                }
+                BlockStmtOrExpr::Expr(expr) => {
+                    let ret_expr = std::mem::replace(
+                        &mut **expr,
+                        Expr::Invalid(Invalid { span: DUMMY_SP }),
+                    );
+                    *arrow.body = BlockStmtOrExpr::BlockStmt(BlockStmt {
+                        span: DUMMY_SP,
+                        ctxt: SyntaxContext::empty(),
+                        stmts: vec![
+                            build_hoisted_var_decl(&temps),
+                            Stmt::Return(ReturnStmt {
+                                span: DUMMY_SP,
+                                arg: Some(Box::new(ret_expr)),
+                            }),
+                        ],
+                    });
+                }
+            }
+        }
+    }
+
     fn visit_mut_prop(&mut self, prop: &mut Prop) {
         let native_super = !self.lowers_object_method_super
             && matches!(prop, Prop::Method(_) | Prop::Getter(_) | Prop::Setter(_));
         if native_super {
             self.native_super_depth += 1;
-        }
-        prop.visit_mut_children_with(self);
-        if native_super {
+            prop.visit_mut_children_with(self);
             self.native_super_depth -= 1;
+            return;
+        }
+        match prop {
+            Prop::Getter(getter) => {
+                getter.key.visit_mut_with(self);
+                self.scope_temps.push(Vec::new());
+                if let Some(body) = &mut getter.body {
+                    body.visit_mut_with(self);
+                }
+                let temps = self.scope_temps.pop().unwrap_or_default();
+                if !temps.is_empty() {
+                    if let Some(body) = &mut getter.body {
+                        prepend_hoisted_vars(&mut body.stmts, &temps);
+                    }
+                }
+            }
+            Prop::Setter(setter) => {
+                setter.key.visit_mut_with(self);
+                setter.param.visit_mut_with(self);
+                self.scope_temps.push(Vec::new());
+                if let Some(body) = &mut setter.body {
+                    body.visit_mut_with(self);
+                }
+                let temps = self.scope_temps.pop().unwrap_or_default();
+                if !temps.is_empty() {
+                    if let Some(body) = &mut setter.body {
+                        prepend_hoisted_vars(&mut body.stmts, &temps);
+                    }
+                }
+            }
+            _ => prop.visit_mut_children_with(self),
         }
     }
 
@@ -204,12 +523,15 @@ impl VisitMut for SuperRewriter {
         match expr {
             Expr::Call(call) if lowers_super => match &mut call.callee {
                 Callee::Super(_) => {
+                    call.args.visit_mut_with(self);
                     let new_expr = self.replace_direct_super_call(call.args.clone());
                     *expr = new_expr;
                     return;
                 }
                 Callee::Expr(callee_expr) => {
                     if let Expr::SuperProp(super_prop) = &mut **callee_expr {
+                        super_prop.prop.visit_mut_with(self);
+                        call.args.visit_mut_with(self);
                         if let Some(prop_expr) = self.super_prop_expr(&super_prop.prop) {
                             let new_expr =
                                 self.replace_super_method_call(prop_expr, call.args.clone());
@@ -221,6 +543,7 @@ impl VisitMut for SuperRewriter {
                 Callee::Import(_) => {}
             },
             Expr::SuperProp(super_prop) if lowers_super => {
+                super_prop.prop.visit_mut_with(self);
                 if let Some(prop_expr) = self.super_prop_expr(&super_prop.prop) {
                     *expr = self.replace_super_get(prop_expr);
                     return;
@@ -228,10 +551,24 @@ impl VisitMut for SuperRewriter {
             }
             Expr::Assign(assign) if lowers_super => {
                 if let AssignTarget::Simple(SimpleAssignTarget::SuperProp(super_prop)) =
-                    &assign.left
+                    &mut assign.left
                 {
-                    if let Some(prop_expr) = self.super_prop_expr(&super_prop.prop) {
-                        let new_expr = self.replace_super_set(prop_expr, *assign.right.clone());
+                    super_prop.prop.visit_mut_with(self);
+                    assign.right.visit_mut_with(self);
+                    if let Some(new_expr) =
+                        self.replace_super_assign(&super_prop.prop, assign.op, *assign.right.clone())
+                    {
+                        *expr = new_expr;
+                        return;
+                    }
+                }
+            }
+            Expr::Update(update) if lowers_super => {
+                if let Expr::SuperProp(super_prop) = &mut *update.arg {
+                    super_prop.prop.visit_mut_with(self);
+                    if let Some(new_expr) =
+                        self.replace_super_update(&super_prop.prop, update.op, update.prefix)
+                    {
                         *expr = new_expr;
                         return;
                     }
@@ -324,7 +661,7 @@ impl ClassTransform {
         };
 
         // 4. Extract method descriptors
-        let (instance_methods, class_methods) =
+        let (instance_methods, class_methods, outer_super_temps) =
             self.extract_method_descriptors(class_name_for_methods, class);
 
         let init_fn = parse_expr_or_ident(&self.config.function_node);
@@ -500,6 +837,9 @@ impl ClassTransform {
                             class_holder_ident,
                             Some(class_holder_expr),
                         ))];
+                        if !outer_super_temps.is_empty() {
+                            stmts.push(build_hoisted_var_decl(&outer_super_temps));
+                        }
                         stmts.extend(class_init_stmts);
                         stmts.push(Stmt::If(IfStmt {
                             span: DUMMY_SP,
@@ -642,28 +982,46 @@ impl ClassTransform {
         &self,
         class_name: &str,
         class: &Class,
+        temp_counter: &mut usize,
+        outer_temps: &mut Vec<String>,
     ) -> Option<Option<ExprOrSpread>> {
         for member in &class.body {
             if let ClassMember::Constructor(ctor) = member {
-                let mut body = ctor.body.clone().unwrap_or(BlockStmt {
+                let body = ctor.body.clone().unwrap_or(BlockStmt {
                     span: DUMMY_SP,
                     ctxt: SyntaxContext::empty(),
                     stmts: vec![],
                 });
-                // Legacy transform rewrites super accesses against the synthetic
-                // `__lively_class__` binding created inside the class IIFE.
+                let mut function = Box::new(Function {
+                    params: self.map_constructor_params(ctor),
+                    decorators: vec![],
+                    span: DUMMY_SP,
+                    ctxt: SyntaxContext::empty(),
+                    body: Some(body),
+                    is_generator: false,
+                    is_async: false,
+                    type_params: None,
+                    return_type: None,
+                });
+                // Rewrite super accesses against the synthetic `__lively_class__`
+                // binding created inside the class IIFE.
                 let mut rewriter =
                     SuperRewriter::new("__lively_class__", &self.config.function_node, false);
-                body.visit_mut_with(&mut rewriter);
+                rewriter.temp_counter = *temp_counter;
+                function.visit_mut_with(&mut rewriter);
+                *temp_counter = rewriter.temp_counter;
+                outer_temps.extend(rewriter.outer_temps);
                 if rewriter.saw_direct_super_call {
-                    body.stmts.insert(
-                        0,
-                        Stmt::Decl(create_var_decl(VarDeclKind::Var, "_this", None)),
-                    );
-                    body.stmts.push(Stmt::Return(ReturnStmt {
-                        span: DUMMY_SP,
-                        arg: Some(Box::new(create_ident_expr("_this"))),
-                    }));
+                    if let Some(body) = &mut function.body {
+                        body.stmts.insert(
+                            0,
+                            Stmt::Decl(create_var_decl(VarDeclKind::Var, "_this", None)),
+                        );
+                        body.stmts.push(Stmt::Return(ReturnStmt {
+                            span: DUMMY_SP,
+                            arg: Some(Box::new(create_ident_expr("_this"))),
+                        }));
+                    }
                 }
 
                 let init_name = format!("{}_initialize_", class_name);
@@ -673,17 +1031,7 @@ impl ClassTransform {
                         DUMMY_SP,
                         SyntaxContext::empty(),
                     )),
-                    function: Box::new(Function {
-                        params: self.map_constructor_params(ctor),
-                        decorators: vec![],
-                        span: DUMMY_SP,
-                        ctxt: SyntaxContext::empty(),
-                        body: Some(body),
-                        is_generator: false,
-                        is_async: false,
-                        type_params: None,
-                        return_type: None,
-                    }),
+                    function,
                 });
 
                 let descriptor = create_object_lit(vec![
@@ -795,10 +1143,17 @@ impl ClassTransform {
         }
     }
 
-    /// Extract method descriptors as [instanceMethods, classMethods]
-    fn extract_method_descriptors(&self, class_name: &str, class: &Class) -> (Expr, Expr) {
+    /// Extract method descriptors as [instanceMethods, classMethods] and any parameter-default temps.
+    fn extract_method_descriptors(&self, class_name: &str, class: &Class) -> (Expr, Expr, Vec<String>) {
+        let mut temp_counter = 0usize;
+        let mut outer_temps = Vec::new();
         let mut instance_methods = Vec::new();
-        if let Some(initializer) = self.constructor_initializer_descriptor(class_name, class) {
+        if let Some(initializer) = self.constructor_initializer_descriptor(
+            class_name,
+            class,
+            &mut temp_counter,
+            &mut outer_temps,
+        ) {
             instance_methods.push(initializer);
         }
         let mut class_methods = vec![Some(to_expr_or_spread(
@@ -821,6 +1176,7 @@ impl ClassTransform {
                             &self.config.function_node,
                             method.is_static,
                         );
+                        rewriter.temp_counter = temp_counter;
                         rewriter.lowers_object_method_super = method.is_static
                             && method.kind == MethodKind::Getter
                             && match &method.key {
@@ -829,6 +1185,8 @@ impl ClassTransform {
                                 _ => false,
                             };
                         function.visit_mut_with(&mut rewriter);
+                        temp_counter = rewriter.temp_counter;
+                        outer_temps.extend(rewriter.outer_temps);
 
                         let mut props = vec![create_prop("key", key_expr)];
                         let fn_expr = Expr::Fn(FnExpr {
@@ -857,7 +1215,10 @@ impl ClassTransform {
                         &self.config.function_node,
                         method.is_static,
                     );
+                    rewriter.temp_counter = temp_counter;
                     function.visit_mut_with(&mut rewriter);
+                    temp_counter = rewriter.temp_counter;
+                    outer_temps.extend(rewriter.outer_temps);
 
                     let fn_expr = Expr::Fn(FnExpr {
                         ident: None,
@@ -884,6 +1245,7 @@ impl ClassTransform {
         (
             create_array_lit(instance_methods),
             create_array_lit(class_methods),
+            outer_temps,
         )
     }
 }
@@ -1153,5 +1515,59 @@ mod tests {
         assert!(output.contains("var NodePath = function NodePath"));
         assert!(output.contains("new NodePath(h, p)"));
         assert!(!output.contains("new NodePath1(h, p)"));
+    }
+
+    #[test]
+    fn test_super_compound_logical_and_update_assignments() {
+        let output = transform_code(
+            "class Child extends Base { m(k) { super.x += 3; super.x++; ++super.x; super.y ||= 5; super[k] += 2; super[k]++; super.x += super.y; } }",
+        );
+        assert!(
+            output.contains("initializeES6ClassForLively._set(Object.getPrototypeOf(__lively_class__.prototype), \"x\", initializeES6ClassForLively._get(Object.getPrototypeOf(__lively_class__.prototype), \"x\", this) + 3, this)"),
+            "compound assignment should read super then write computed value: {}",
+            output
+        );
+        assert!(
+            !output.contains("._get(Object.getPrototypeOf(__lively_class__.prototype), \"x\", this)++"),
+            "update expression must not emit invalid _get(...)++: {}",
+            output
+        );
+        assert!(
+            output.contains("initializeES6ClassForLively._get(Object.getPrototypeOf(__lively_class__.prototype), \"y\", this) || initializeES6ClassForLively._set(Object.getPrototypeOf(__lively_class__.prototype), \"y\", 5, this)"),
+            "logical assignment should short-circuit before calling _set: {}",
+            output
+        );
+        assert!(
+            output.contains("initializeES6ClassForLively._propertyKey(k)"),
+            "computed super key should be converted once via _propertyKey: {}",
+            output
+        );
+        assert!(
+            !output.contains("super."),
+            "nested super expressions must also be lowered: {}",
+            output
+        );
+    }
+
+    #[test]
+    fn test_super_computed_compound_in_generator_avoids_arrow_iife() {
+        let output = transform_code(
+            "class Child extends Base { *gen(k) { super[k()] += yield 'a'; super[k()] ||= yield 'b'; super[yield 'c']++; ++super[yield 'd']; } }",
+        );
+        assert!(
+            !output.contains("=>"),
+            "computed super assignments in generators must not wrap yield in arrow functions: {}",
+            output
+        );
+        assert!(
+            output.contains("var __lively_super_key_"),
+            "computed super key temporaries should be hoisted into the generator body: {}",
+            output
+        );
+        assert!(
+            output.contains("yield 'a'") && output.contains("yield 'b'"),
+            "yield expressions must remain directly inside the generator body: {}",
+            output
+        );
     }
 }

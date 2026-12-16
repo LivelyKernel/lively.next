@@ -325,6 +325,40 @@ describe('component definitions of modules that Babel compiles for the debugger'
     }
   });
 
+  it('keeps component descriptors of a non-.cp.js module after a source save under the SWC loader', async () => {
+    const swc = await definitions('SWC');
+    const saved = await withLoader('saved-components-SWC', { baseURL: dir }, async S => {
+      const mod = module(S, id);
+      S.useModuleTranslationCache = false;
+      await setupSwcTranspiler(S);
+      await S.import(id);
+      const stubMod = await S.import(dir + 'stub.js');
+      stubMod.descriptors.length = 0;
+      await mod.changeSource(source, { doSave: false });
+      const { A, make } = await S.import(id);
+      return { A, inner: make(), descriptors: stubMod.descriptors.slice() };
+    });
+    expect([saved.descriptors, saved.A === saved.descriptors[0], saved.inner])
+      .deep.equals([swc.descriptors, true, swc.inner]);
+  });
+
+  it('evaluates export default expressions once under SWC and matches the recorder slot', async () => {
+    const defaultId = dir + 'default-expr.js';
+    await resource(defaultId).write('export let calls = 0;\nclass Box { constructor() { calls++; } }\nexport default new Box();\n');
+    try {
+      const res = await withLoader('default-expr-SWC', { baseURL: dir }, async S => {
+        S.useModuleTranslationCache = false;
+        await setupSwcTranspiler(S);
+        const mod = await S.import(defaultId);
+        const rec = module(S, defaultId).recorder;
+        return { calls: mod.calls, sameRef: mod.default === rec.default };
+      });
+      expect(res).deep.equals({ calls: 1, sameRef: true });
+    } finally {
+      await resource(defaultId).remove();
+    }
+  });
+
   it('keeps the component definitions of a module that is no component module where Babel compiles it as the loader\'s transpiler', async () => {
     const { A, descriptors } = await definitions('Babel');
     expect([A, descriptors]).deep.equals([{ spec: { name: 'a' } }, []]);

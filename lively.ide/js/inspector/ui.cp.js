@@ -335,7 +335,8 @@ function openInWindow (modelAttributes) {
   const w = inspector.openInWindow();
   inspector.env.forceUpdate();
   inspector.relayout();
-  w.title = `Inspector for ${inspector.targetObject.name}`;
+  const targetName = inspector.targetObject?.name ?? modelAttributes?.remoteTarget?.code;
+  w.title = targetName ? `Inspector for ${targetName}` : 'Inspector';
   return inspector;
 }
 
