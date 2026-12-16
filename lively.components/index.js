@@ -3,7 +3,6 @@ export * from './buttons.js';
 export * from './menus.js';
 export * from './resizers.js';
 export * from './tree.js';
-export * from './iframe.js';
 export * from './checkbox.cp.js';
 import Window from './window.js';
 

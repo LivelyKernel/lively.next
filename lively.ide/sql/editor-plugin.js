@@ -1,7 +1,12 @@
 import { CodeMirrorEnabledEditorPlugin } from "../editor-plugin.js";
 import "./mode.js";
 import { obj, arr, string, grid } from "lively.lang";
-import { resource } from "lively.resources";
+import { resource, DefaultValueStore, JsonStore, OptionalLocalStorageStore } from 'lively.resources';
+
+const sqlConnectionsStore = new DefaultValueStore(
+  () => [],
+  new JsonStore(new OptionalLocalStorageStore(), { safe: true, defaultValue: [] })
+);
 import { SQLEvaluator } from "./eval.js";
 import { Snippet } from "../text/snippets.js";
 import { snippets as sqlSnippets } from "./snippets.js";
@@ -25,41 +30,39 @@ class SQLConnect {
   static current() { return new this().lastConnection(); }
   static connections() { return new this().knownConnections(); }
 
-  knownConnections() {
-    try {
-      return JSON.parse(localStorage["lively.ide-sql-connections"]);
-    } catch (err) { return []; }
+  knownConnections () {
+    return sqlConnectionsStore.getSync('lively.ide-sql-connections') || [];
   }
 
-  addConnection(connection) {
-    let connections = [
+  addConnection (connection) {
+    const connections = [
       connection,
-      ...this.knownConnections().filter(ea => !obj.equals(connection))
+      ...this.knownConnections().filter(ea => !obj.equals(ea, connection))
     ];
-    localStorage["lively.ide-sql-connections"] = JSON.stringify(connections);
+    sqlConnectionsStore.putSync('lively.ide-sql-connections', connections);
     return connection;
   }
 
-  lastConnection() { return this.knownConnections()[0]; }
+  lastConnection () { return this.knownConnections()[0]; }
 
-  async interactivelyAddConnection() {
-    let connectionString = await $world.prompt("connection string", {
-      historyId: "lively-ide-sql-add-connection"
+  async interactivelyAddConnection () {
+    const connectionString = await $world.prompt('connection string', {
+      historyId: 'lively-ide-sql-add-connection'
     });
     return connectionString ? this.addConnection(connectionString) : null;
   }
 
-  async interactivelyPromptForConnection(additionalKnownConnections = []) {
-    let connections = arr.uniq([...additionalKnownConnections, ...this.knownConnections()]),
-        items = connections.map(ea => ({isListItem: true, string: ea, value: ea}));
+  async interactivelyPromptForConnection (additionalKnownConnections = []) {
+    const connections = arr.uniq([...additionalKnownConnections, ...this.knownConnections()]);
+    const items = connections.map(ea => ({ isListItem: true, string: ea, value: ea }));
     let preselect = connections.indexOf(this.lastConnection()) + 1;
     if (preselect === -1) preselect = 0;
-    let {list, status, selections: [choice]} = await $world.editListPrompt("select SQL connections", items, {
+    const { list, status, selections: [choice] } = await $world.editListPrompt('select SQL connections', items, {
       preselect,
-      historyId: "lively-ide-sql-connections",
+      historyId: 'lively-ide-sql-connections'
     });
-    if (status === "canceled") return;
-    localStorage["lively.ide-sql-connections"] = JSON.stringify(list);
+    if (status === 'canceled') return;
+    sqlConnectionsStore.putSync('lively.ide-sql-connections', list);
     return choice;
   }
 

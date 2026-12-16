@@ -65,33 +65,40 @@ module.exports = function createNativeBackendClient (rootDir, { createWorker, lo
     initialize () { return ready ||= call('initialize'); },
     fileExtension () {
       return files ||= (async () => {
-        const { resourceExtension } = await import(pathToFileURL(rootDir + '/lively.resources/src/fs-resource.js').href);
+        const { resourceExtension, defaultFileStore } = await import(pathToFileURL(rootDir + '/lively.resources/src/fs-resource.js').href);
+        const { VirtualStore } = await import(pathToFileURL(rootDir + '/lively.resources/src/stores.js').href);
+        const { FallbackStore, ChrootGuardStore } = await import(pathToFileURL(rootDir + '/lively.resources/src/combinators.js').href);
         const baseURL = pathToFileURL(rootDir + '/').href;
+        const readVirtual = async ref => {
+          const r = await call('fileRead', [ref.url]);
+          return typeof r === 'string' ? r : Buffer.from(r.buffer, r.byteOffset, r.byteLength);
+        };
         const virtualFiles = ['package-registry.json', '__JS_FILE_HASHES__', 'compressed-sources', 'import-map.json'];
-        const isVirtual = url => url.startsWith(baseURL) && virtualFiles.includes(url.slice(baseURL.length).split('?')[0]);
+        const virtualStore = new VirtualStore(Object.fromEntries(virtualFiles.map(n => [baseURL + n, readVirtual])));
+        const virtualExists = new Set(virtualFiles.slice(0, 3).map(n => baseURL + n));
+        const readFallback = new FallbackStore([virtualStore, defaultFileStore], {
+          shouldFallback: (_, store, ref) => store !== virtualStore || !virtualStore._lookup(ref).found
+        });
+        const desktopStore = Object.assign(Object.create(defaultFileStore), {
+          get: (ref, opts) => readFallback.get(ref, opts),
+          exists: (ref, opts) => virtualExists.has(ref.url) ? Promise.resolve(true) : defaultFileStore.exists(ref, opts)
+        });
+        const uploadGuard = new ChrootGuardStore(baseURL, defaultFileStore);
         class DesktopFileResource extends resourceExtension.resourceClass {
           constructor (url, options = {}) {
-            super(url, options);
+            super(url, { ...options, store: desktopStore });
             this.onLoad = options.onLoad;
             this.onProgress = options.onProgress;
           }
           newResource (url) { return new this.constructor(url, this); }
-          async exists () {
-            if (virtualFiles.slice(0, 3).some(name => this.url === baseURL + name)) return true;
-            return super.exists();
-          }
-          async read () {
-            if (!isVirtual(this.url)) return super.read();
-            const result = await call('fileRead', [this.url]);
-            return typeof result === 'string' ? result : Buffer.from(result.buffer, result.byteOffset, result.byteLength);
-          }
           async write (content) {
             if (this.url.split('?')[0] !== baseURL + 'upload') {
               if (content?.arrayBuffer) content = Buffer.from(await content.arrayBuffer());
               return super.write(content);
             }
             const files = content.getAll('file');
-            const directory = new this.constructor(baseURL).join(this.query().uploadPath || 'uploads/').asDirectory();
+            const rawDir = new this.constructor(baseURL).join(this.query().uploadPath || 'uploads/').asDirectory();
+            const directory = new this.constructor(uploadGuard._guard(rawDir.ref).url).asDirectory();
             await directory.ensureExistance();
             const report = { status: 'done', uploadedFiles: [] };
             const total = files.reduce((sum, file) => sum + file.size, 0);
@@ -110,8 +117,11 @@ module.exports = function createNativeBackendClient (rootDir, { createWorker, lo
                   destination = directory.join(encodeURIComponent(name + '-' + suffix + ext));
                 }
               }
-              report.uploadedFiles.push({ path: destination.relativePathFrom(new this.constructor(baseURL)), type: file.type,
-                hash: require('node:crypto').createHash('sha1').update(data).digest('hex') });
+              report.uploadedFiles.push({
+                path: destination.relativePathFrom(new this.constructor(baseURL)),
+                type: file.type,
+                hash: require('node:crypto').createHash('sha1').update(data).digest('hex')
+              });
               this.onProgress?.({ loaded: loaded += data.length, total });
             }
             this.onLoad?.(report);

@@ -30,7 +30,6 @@
     "esutils": "2.0.3",
     "@javascript-obfuscator/estraverse": "5.4.0",
     "astq": "2.7.5",
-    "escodegen": "2.0.0",
     "acorn-class-fields": "1.0.0",
     "acorn-loose": "8.0.2",
     "acorn-private-methods": "1.0.0",
@@ -39,8 +38,6 @@
     "acorn": "8.0.4"
   },
   "devDependencies": {
-    "acorn": "8.0.4",
-    "estree-to-js": "^0.4.0",
     "mocha-es6": "workspace:*"
   },
   "systemjs": {
@@ -48,14 +45,6 @@
     "map": {
       "astq": {
         "node": "@empty"
-      },
-      "util": {
-        "node": "@node/util",
-        "~node": "@empty"
-      },
-      "child_process": {
-        "node": "@node/child_process",
-        "~node": "@empty"
       }
     }
   }

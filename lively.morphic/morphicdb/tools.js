@@ -3,15 +3,20 @@ import { connect, noUpdate, signal } from 'lively.bindings';
 import { ConstraintLayout, Icon, TilingLayout, Morph, part } from 'lively.morphic';
 import { Checkbox } from 'lively.components';
 
+import { DefaultValueStore, PrefixStore, OptionalLocalStorageStore } from 'lively.resources';
 import MorphicDB from './db.js';
 
+const morphicDBChoiceStore = new DefaultValueStore(
+  'default',
+  new PrefixStore('lively.morphic-morphicdb/', new OptionalLocalStorageStore())
+);
+
 function lastChoiceFromLocalStorage () {
-  if (typeof localStorage === 'undefined') return null;
-  try { return localStorage['lively.morphic-morphicdb/current']; } catch (e) { return null; }
+  return morphicDBChoiceStore.getSync('current');
 }
 
 function currentMorphicDBConsideringLocalStorage (wellKnownMorphicDBs) {
-  let alias = lastChoiceFromLocalStorage();
+  const alias = lastChoiceFromLocalStorage();
   return (alias && wellKnownMorphicDBs[alias]) || wellKnownMorphicDBs.default;
 }
 
@@ -20,17 +25,17 @@ export async function interactivelyChosenCurrentMorphicDB () {
 }
 
 export async function interactivelyChooseMorphicDB () {
-  let dbs = await MorphicDB.wellKnownMorphicDBs();
-  let lastDBAlias = lastChoiceFromLocalStorage() || 'default';
-  let dbList = Object.keys(dbs).map(alias => {
-    let { name, serverURL, snapshotLocation } = dbs[alias];
-    return { alias: alias, name, serverURL, snapshotLocation, selected: alias === lastDBAlias };
+  const dbs = await MorphicDB.wellKnownMorphicDBs();
+  const lastDBAlias = lastChoiceFromLocalStorage() || 'default';
+  const dbList = Object.keys(dbs).map(alias => {
+    const { name, serverURL, snapshotLocation } = dbs[alias];
+    return { alias, name, serverURL, snapshotLocation, selected: alias === lastDBAlias };
   });
-  let { selectedDBs: [db] } = await MorphicDBSelectionPrompt.open(dbList, {});
-  if (db) {
-    if (db.alias === 'default') { delete localStorage['lively.morphic-morphicdb/current']; } else { localStorage['lively.morphic-morphicdb/current'] = db.alias; }
+  const { selectedDBs: [db] } = await MorphicDBSelectionPrompt.open(dbList, {});
+  if (db && db.alias !== 'default') {
+    morphicDBChoiceStore.putSync('current', db.alias);
   } else {
-    delete localStorage['lively.morphic-morphicdb/current'];
+    morphicDBChoiceStore.deleteSync('current');
   }
   return { db, dbs };
 }

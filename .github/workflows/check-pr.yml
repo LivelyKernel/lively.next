@@ -45,6 +45,8 @@ jobs:
         run: node lively.freezer/tests/browser-relative-import-test.mjs
       - name: Check CommonJS package conditions
         run: node lively.freezer/tests/commonjs-conditions-test.mjs
+      - name: Check native project asset collection
+        run: node lively.freezer/tests/project-assets-test.mjs
       - name: Check project bundles
         run: node lively.freezer/tests/project-bundle-test.mjs
       - name: Check native resolver
@@ -159,6 +161,7 @@ jobs:
           node --experimental-import-meta-resolve lively.freezer/tests/node-builtins-test.mjs
           node --experimental-import-meta-resolve lively.freezer/tests/browser-relative-import-test.mjs
           node --experimental-import-meta-resolve lively.freezer/tests/commonjs-conditions-test.mjs
+          node --experimental-import-meta-resolve lively.freezer/tests/project-assets-test.mjs
           node --experimental-import-meta-resolve lively.server/tests/browser-import-map-cache-test.mjs
           node --experimental-import-meta-resolve lively.server/tests/source-hashes-test.mjs
           node lively.app/scripts/test-startup-parallelism.mjs
@@ -171,7 +174,7 @@ jobs:
           node lively.app/scripts/test-desktop-resources.mjs
       - name: Run CI Test Script for Changed Folders
         run:  ./scripts/test.sh $(./scripts/tests_for_branch.sh)
-      - name: Check project startup preflight
+      - name: Check project startup preflight and asset regressions
         run: ./scripts/test.sh lively.project
       - name: Start the lively server
         run: |

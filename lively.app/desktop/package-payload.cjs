@@ -9,6 +9,20 @@ const { execFileSync } = require('node:child_process');
 const manifestName = '.lively-package-payload.json';
 const archiveName = '.lively-package-payload.tar';
 
+function desktopDataDir () {
+  if (process.env.LIVELY_APP_DATA_DIR) return process.env.LIVELY_APP_DATA_DIR;
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support', 'lively.next');
+  if (process.platform === 'win32') {
+    return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'lively.next');
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'lively.next');
+}
+
+function pathIsInside (root, candidate) {
+  const rel = path.relative(path.resolve(root), path.resolve(candidate));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
 function desktopCacheDir () {
   if (process.env.LIVELY_APP_CACHE_DIR) return process.env.LIVELY_APP_CACHE_DIR;
   if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Caches', 'lively.next');
@@ -110,4 +124,4 @@ function seedPackagedPartsbin (sourceRoot, runtimeRoot) {
   }
 }
 
-module.exports = { desktopCacheDir, manifestName, preparePackagedSources, stagePackagedSources, seedPackagedPartsbin };
+module.exports = { desktopCacheDir, desktopDataDir, pathIsInside, manifestName, preparePackagedSources, stagePackagedSources, seedPackagedPartsbin };

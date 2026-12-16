@@ -492,7 +492,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Windows native resolver fixture failed" }
             & $packagedNode lively.modules/tests/native-system-live-test.mjs
             if ($LASTEXITCODE -ne 0) { throw "Windows live SystemJS fixture failed" }
-            & $packagedNode --input-type=module -e "import {createRequire} from 'node:module'; import path from 'node:path'; import {pathToFileURL} from 'node:url'; for (const [owner,name] of [['lively.freezer','@swc/core'],['lively.morphic','yoga-layout'],['lively.modules','brotli'],['lively.storage','pouchdb']]) { const r=createRequire(path.resolve(owner,'package.json')); await import(pathToFileURL(r.resolve(name)).href); console.log(owner+' -> '+name+' native load passed'); }"
+            & $packagedNode --input-type=module -e "import {createRequire} from 'node:module'; import path from 'node:path'; import {pathToFileURL} from 'node:url'; for (const [owner,name] of [['lively.freezer','@swc/core'],['lively.morphic','yoga-layout'],['lively.storage','pouchdb']]) { const r=createRequire(path.resolve(owner,'package.json')); await import(pathToFileURL(r.resolve(name)).href); console.log(owner+' -> '+name+' native load passed'); }"
             if ($LASTEXITCODE -ne 0) { throw "Windows native dependency load failed" }
             & $packagedNode lively.server/scripts/build-package-registry-cache.cjs
             if ($LASTEXITCODE -ne 0) { throw "Windows package registry seed build failed" }

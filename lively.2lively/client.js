@@ -10,7 +10,7 @@ const isNode = typeof System !== 'undefined'
 // FIXME!!
 // import ioClient from "socket.io-client";
 import _ioClient from 'socket.io-client';
-import { resource } from 'lively.resources';
+import { resource, CachingStore, MemoryStore } from 'lively.resources';
 let ioClient;
 if (isNode) {
   const moduleURL = System.decanonicalize('lively.2lively/client.js');
@@ -440,28 +440,21 @@ export default class L2LClient extends L2LConnection {
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
   // user network related
   async listPeers (force = false) {
-    const { _peersCached } = this;
-    const t = Date.now();
-    const timeout = 1000;
-
-    if (!force && _peersCached && t - _peersCached.timestamp < timeout) { return this._peersCached.sessions; }
-
     if (!this.isRegistered()) return [];
-
-    const { data } = await this.sendToAndWait(this.trackerId, 'getClients', {});
-    const sessions = data.map(([id, record]) => {
-      let { userRealm, userToken, l2lUserToken, location, type, world } = record.info || {};
-      const peer = { ...obj.dissoc(record, ['info']), id, world, location, type };
-      userToken = userToken || l2lUserToken;
-      if (userToken && userToken !== 'null') {
-        peer.userToken = userToken;
-        peer.userRealm = userRealm;
+    this.__peerStore ||= new CachingStore(new MemoryStore(), {
+      get: async () => {
+        const { data } = await this.sendToAndWait(this.trackerId, 'getClients', {});
+        return data.map(([id, record]) => {
+          let { userRealm, userToken, l2lUserToken, location, type, world } = record.info || {};
+          const peer = { ...obj.dissoc(record, ['info']), id, world, location, type };
+          userToken = userToken || l2lUserToken;
+          if (userToken && userToken !== 'null') Object.assign(peer, { userToken, userRealm });
+          return peer;
+        });
       }
-      return peer;
-    });
-
-    this._peersCached = { timestamp: t, sessions };
-    return sessions;
+    }, { ttlMs: 1000 });
+    if (force) await this.__peerStore.invalidate('l2l:///peers');
+    return this.__peerStore.get('l2l:///peers');
   }
 
   // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-

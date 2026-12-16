@@ -59,7 +59,6 @@ const CLASS_INSTRUMENTATION_MODULES = [
   'lively.bindings',
   'lively-system-interface', // required to make inspector serializable
   'typeshift.components',
-  'lively.collab',
   'https://jspm.dev/npm:rollup@2.28.2' // this contains a bunch of class definitions which right now screws up the closure compiler
 ];
 
@@ -71,7 +70,9 @@ const CLASS_INSTRUMENTATION_MODULES_EXCLUSION = ['lively.lang'];
 // rsm 30.7.24: There are packages which when bundled will crash any build reliably. We exclude these from any build by default.
 const ALWAYS_EXCLUDED_MODULES = ['mermaid-it-markdown'];
 
-const baseURL = typeof System !== 'undefined' ? System.baseURL : ensureFolder(process.env.lv_next_dir || resource(new URL('../../', import.meta.url).href).path());
+const baseURL = typeof System !== 'undefined'
+  ? System.baseURL.replace(/\\/g, '/')
+  : ensureFolder((process.env.lv_next_dir || resource(new URL('../../', import.meta.url).href).path()).replace(/\\/g, '/'));
 
 export function bulletProofNamespaces (code, chunkFileName, isResurrectionBuild, sourceMap = false) {
   if (sourceMap) {
@@ -90,7 +91,7 @@ export function bulletProofNamespaces (code, chunkFileName, isResurrectionBuild,
             }
             if (isResurrectionBuild) {
               path.get('body.0.expression.callee.object').replaceWith(t.Identifier('BootstrapSystem'));
-              path.unshiftContainer('body', babel.parse(`BootstrapSystem._currentFile = "${chunkFileName}";`).program.body[0]);
+              path.unshiftContainer('body', babel.parse(`BootstrapSystem._currentFile = ${JSON.stringify(chunkFileName)};`).program.body[0]);
             }
           },
           VariableDeclaration (path) {
@@ -150,7 +151,7 @@ export function bulletProofNamespaces (code, chunkFileName, isResurrectionBuild,
   }
   if (isResurrectionBuild) {
     // this messes up the source map
-    code = code.replace('System.register', `BootstrapSystem._currentFile = "${chunkFileName}";\nBootstrapSystem.register`);
+    code = code.replace('System.register', `BootstrapSystem._currentFile = ${JSON.stringify(chunkFileName)};\nBootstrapSystem.register`);
   }
   code = code.replace("'use strict';", "var __contextModule__ = typeof module !== 'undefined' ? module : arguments[1];\n");
   return { code };
@@ -398,7 +399,7 @@ export default class LivelyRollup {
    * @param { string } id - The id of the module.
    */
   normalizedId (id) {
-    return id.replace(baseURL, '').replace('local://lively-object-modules/', '').replace('local_projects/', '');
+    return id.replace(/\\/g, '/').replace(baseURL, '').replace('local://lively-object-modules/', '').replace('local_projects/', '');
   }
 
   /**
@@ -424,8 +425,10 @@ export default class LivelyRollup {
       version = modId.split('@')[1];
       name = modId.split('npm:')[1].split('@')[0];
     }
+    const normalizedId = this.normalizedId(modId);
+    const pathInPackage = this.resolver.pathInPackageFor(modId);
     const classToFunction = this.sourceMap ? {
-        classHolder: babel.parse(`((lively.FreezerRuntime || lively.frozenModules).recorderFor("${this.normalizedId(modId)}", __contextModule__))`).program.body[0].expression,
+        classHolder: babel.parse(`((lively.FreezerRuntime || lively.frozenModules).recorderFor(${JSON.stringify(normalizedId)}, __contextModule__))`).program.body[0].expression,
         functionNode: t.Identifier('initializeES6ClassForLively'),
         transform: (path, options) => {
           classes.classToFunctionTransformBabel(path, {}, options);
@@ -433,31 +436,31 @@ export default class LivelyRollup {
         nodes: babelNodes,
         currentModuleAccessor: babel.parse(`({
           pathInPackage: () => {
-             return "${this.resolver.pathInPackageFor(modId)}"
+             return ${JSON.stringify(pathInPackage)}
           },
           unsubscribeFromToplevelDefinitionChanges: () => () => {},
           subscribeToToplevelDefinitionChanges: () => () => {},
           package: () => { 
             return {
-              name: "${name}",
-              version: "${version}"
+              name: ${JSON.stringify(name)},
+              version: ${JSON.stringify(version)}
             } 
           } 
         })`).program.body[0].expression
       } : {
-        classHolder: ast.parse(`((lively.FreezerRuntime || lively.frozenModules).recorderFor("${this.normalizedId(modId)}", __contextModule__))`).body[0].expression,
+        classHolder: ast.parse(`((lively.FreezerRuntime || lively.frozenModules).recorderFor(${JSON.stringify(normalizedId)}, __contextModule__))`).body[0].expression,
         functionNode: { type: 'Identifier', name: 'initializeES6ClassForLively' },
         transform: classes.classToFunctionTransform,
         currentModuleAccessor: ast.parse(`({
           pathInPackage: () => {
-             return "${this.resolver.pathInPackageFor(modId)}"
+             return ${JSON.stringify(pathInPackage)}
           },
           unsubscribeFromToplevelDefinitionChanges: () => () => {},
           subscribeToToplevelDefinitionChanges: () => () => {},
           package: () => { 
             return {
-              name: "${name}",
-              version: "${version}"
+              name: ${JSON.stringify(name)},
+              version: ${JSON.stringify(version)}
             } 
           } 
         })`).body[0].expression
@@ -538,7 +541,7 @@ export default class LivelyRollup {
       enableDynamicImportTransform,
       resurrection: this.isResurrectionBuild,
       // For resurrection builds, wrap function declarations through __define__
-      ...(this.isResurrectionBuild ? { declarationWrapper: `__varRecorder__["${normalizedId}__define__"]` } : {}),
+      ...(this.isResurrectionBuild ? { declarationWrapper: `__varRecorder__[${JSON.stringify(normalizedId + '__define__')}]` } : {}),
       resolvedImports,
       classToFunction: instrumentClasses ? {
         classHolder,
@@ -565,7 +568,7 @@ export default class LivelyRollup {
   async getRootModule () {
     if (this.rootModuleId) {
       if (!this.autoRun) { // if there is no main function specified, we just export the entire module in the root module
-        return `export * from "${this.rootModuleId}";`;
+        return `export * from ${JSON.stringify(this.rootModuleId)};`;
       }
       return await this.synthesizeMainModule();
     }
@@ -575,7 +578,7 @@ export default class LivelyRollup {
     // Generate a synthetic root module for a specific entry point
     // This is used in multi-entry builds where each entry needs its own wrapper
     if (!this.autoRun) {
-      return `export * from "${entryPath}";`;
+      return `export * from ${JSON.stringify(entryPath)};`;
     }
     return await this.synthesizeMainModuleForEntry(entryPath);
   }
@@ -878,7 +881,7 @@ export default class LivelyRollup {
     // We use the string 'projectAsset' there in regular code to enable correct reconciliation.
     const modulePath = id.replace(/\\/g, '/');
     if (!modulePath.includes('lively.ide/components/helpers.js')) {
-      const projectAssetRegex = /projectAsset\('(?<assetName>.*)'\)/g;
+      const projectAssetRegex = /projectAsset\('(?<assetName>[^']*)'(?:,\s*import\.meta\.url)?\)/g;
       const projectPath = modulePath.match(/^(.*\/local_projects\/([^/]+)\/)/);
       const currentlyTransformedProject = projectPath?.[2];
 
@@ -1159,9 +1162,10 @@ export default class LivelyRollup {
       }
       exports.push(JSON.stringify(exp.exported));
     }
+    const normalizedId = this.normalizedId(id);
     const localLivelyVar = declsAndRefs.declaredNames.includes('lively');
     const recorderString = this.captureModuleScope
-      ? `${localLivelyVar ? GLOBAL_FETCH : ''} const ${recorderName} = (${localLivelyVar ? 'G.' : ''}lively.FreezerRuntime || ${localLivelyVar ? 'G.' : ''}lively.frozenModules).recorderFor("${this.normalizedId(id)}", __contextModule__);\n`
+      ? `${localLivelyVar ? GLOBAL_FETCH : ''} const ${recorderName} = (${localLivelyVar ? 'G.' : ''}lively.FreezerRuntime || ${localLivelyVar ? 'G.' : ''}lively.frozenModules).recorderFor(${JSON.stringify(normalizedId)}, __contextModule__);\n`
       : '';
     const moduleHash = `${recorderName}.__module_hash__ = ${hashCode};\n`;
     const moduleExports = `${recorderName}.__module_exports__ = ${recorderName}.__module_exports__ || [${exports.join(',')}];\n`;
@@ -1177,7 +1181,6 @@ export default class LivelyRollup {
     }
 
     let instrumented = parsed;
-    const normalizedId = this.normalizedId(id);
     if (this.isComponentModule(id)) {
       instrumented = ensureComponentDescriptors(parsed, normalizedId, recorderName);
     }
@@ -1292,9 +1295,10 @@ export default class LivelyRollup {
       }
     })
     
+    const normalizedId = this.normalizedId(id);
     const localLivelyVar = Object.keys(path.scope.references).includes('lively');
     const recorderString = this.captureModuleScope
-      ? `${localLivelyVar ? GLOBAL_FETCH : ''} const ${recorderName} = (${localLivelyVar ? 'G.' : ''}lively.FreezerRuntime || ${localLivelyVar ? 'G.' : ''}lively.frozenModules).recorderFor("${this.normalizedId(id)}", __contextModule__);\n`
+      ? `${localLivelyVar ? GLOBAL_FETCH : ''} const ${recorderName} = (${localLivelyVar ? 'G.' : ''}lively.FreezerRuntime || ${localLivelyVar ? 'G.' : ''}lively.frozenModules).recorderFor(${JSON.stringify(normalizedId)}, __contextModule__);\n`
       : '';
     const moduleHash = `${recorderName}.__module_hash__ = ${hashCode};\n`;
     const moduleExports = `${recorderName}.__module_exports__ = ${recorderName}.__module_exports__ || [${exports.join(',')}];\n`;
@@ -1308,7 +1312,6 @@ export default class LivelyRollup {
       opts.classToFunction = false;
     }
 
-    const normalizedId = this.normalizedId(id);
     if (this.isComponentModule(id)) {
       babel_ensureComponentDescriptors(path, normalizedId, { recorderName });
     }
@@ -1392,7 +1395,7 @@ export default class LivelyRollup {
    * in the bundle source code.
    * @returns { string } The variable name.
    */
-  deriveVarName (moduleId) { return string.camelize(arr.last(moduleId.split('/')).replace(/\.js|\.min/g, '').split('.').join('')); }
+  deriveVarName (moduleId) { return string.camelize(arr.last(moduleId.replace(/\\/g, '/').split('/')).replace(/\.js|\.min/g, '').split('.').join('')); }
 
   /**
    * Generates the source code of a module that should be loaded as a global module.
@@ -1408,7 +1411,7 @@ export default class LivelyRollup {
     let code;
     if (this.resolver.detectFormat(moduleId) === 'global') {
       code = `var ${globalVarName} = (function() {
-         var fetchGlobals = prepareGlobal("${moduleId}");
+         var fetchGlobals = prepareGlobal(${JSON.stringify(moduleId)});
          ${source};
          return fetchGlobals();
       })();\n`;
@@ -1465,14 +1468,14 @@ export default class LivelyRollup {
 
       if (this.needsOldSystem) { // for the time being and where we are still tied to old SystemJS
         for (const id of this.excludedModules.concat(this.asBrowserModule ? ['fs', 'events'] : [])) {
-          code += `System.set("${id}", System.newModule({ default: {} }));\n`;
+          code += `System.set(${JSON.stringify(id)}, System.newModule({ default: {} }));\n`;
         }
       } else {
         // generate a import map
         importMap = '<script type="systemjs-importmap">\n{\n"imports": {\n';
         importMap += this.excludedModules
           .concat(this.asBrowserModule ? ['fs', 'events'] : [])
-          .map(id => `"${id}": "./@empty.js"`).join(',\n');
+          .map(id => `${JSON.stringify(id)}: "./@empty.js"`).join(',\n');
         importMap += '\n  }\n}\n</script>';
       }
     } else {

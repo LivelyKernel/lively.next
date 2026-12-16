@@ -1,20 +1,17 @@
-import { obj, num, arr, properties } from 'lively.lang';
+import { obj, arr, properties } from 'lively.lang';
 import { pt, Color, Rectangle } from 'lively.graphics';
 import { signal, connect, disconnect } from 'lively.bindings';
 import {
   Morph,
-  ShadowObject,
   TilingLayout,
   Path,
   Ellipse,
   Label,
-  Icon,
-  part
+  Icon
 } from 'lively.morphic';
 
 import kld from 'kld-intersections';
 import { Menu } from 'lively.components';
-import { SystemTooltip } from 'lively.morphic/tooltips.cp.js';
 
 const { Shapes, Intersection } = kld;
 
@@ -244,84 +241,6 @@ export class Leash extends Path {
     if (change && !['vertices', 'position'].includes(change.prop)) return;
     this.startPoint.relayout(change);
     this.endPoint.relayout(change);
-  }
-}
-
-export class Slider extends Morph {
-  static get properties () {
-    return {
-      value: {},
-      min: {},
-      max: {},
-      height: { defaultValue: 20 },
-      fill: { defaultValue: Color.transparent },
-      draggable: { defaultValue: false },
-      submorphs: {
-        after: ['value', 'max', 'min'],
-        initialize () {
-          const handle = new SliderHandle({ slider: this, name: 'slideHandle' }); // eslint-disable-line no-use-before-define
-          this.submorphs = [
-            new Path({
-              borderColor: Color.gray.darker(),
-              borderWidth: 2,
-              vertices: [pt(0, 0), pt(this.width, 0)],
-              position: pt(0, this.height / 2)
-            }),
-            handle
-          ];
-          connect(this, 'extent', this, 'update');
-          this.update();
-        }
-      }
-    };
-  }
-
-  normalize (v) {
-    return Math.abs(v / (this.max - this.min));
-  }
-
-  update (v = this.value) {
-    const x = (this.width - 15) * this.normalize(v);
-    this.getSubmorphNamed('slideHandle').center = pt(x + 7.5, 10);
-  }
-
-  onSlide (slideHandle, delta) {
-    const oldValue = this.value;
-    const newValue = num.roundTo(oldValue + delta.x / this.width, 0.01);
-    const v = Math.max(this.min, Math.min(this.max, newValue));
-    this.value = v;
-    this.update(v);
-  }
-}
-
-class SliderHandle extends Ellipse {
-  static get properties () {
-    return {
-      slider: {},
-      fill: { defaultValue: Color.gray },
-      borderColor: { defaultValue: Color.gray.darker() },
-      borderWidth: { defaultValue: 1 },
-      dropShadow: { defaultValue: new ShadowObject({ blur: 5 }) },
-      extent: { defaultValue: pt(15, 15) },
-      nativeCursor: { defaultValue: '-webkit-grab' },
-      draggable: { defaultValue: true }
-    };
-  }
-
-  onDragStart (evt) {
-    this.valueView = part(SystemTooltip, { description: '' }).openInWorld(
-      evt.hand.position.addXY(10, 10)
-    );
-  }
-
-  onDrag (evt) {
-    this.slider.onSlide(this, evt.state.dragDelta);
-    this.valueView.description = this.slider.value;
-    this.valueView.position = evt.hand.position.addXY(10, 10);
-  }
-
-  onDragEnd (evt) {
-    this.valueView.remove();
   }
 }
 
