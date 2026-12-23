@@ -1,10 +1,10 @@
-/*
-* SystemJS 6.12.1
-*/
+/*!
+ * SystemJS 6.15.1
+ */
 (function () {
 
   function errMsg(errCode, msg) {
-    return (msg || "") + " (SystemJS Error#" + errCode + " " + "https://git.io/JvFET#" + errCode + ")";
+    return (msg || "") + " (SystemJS Error#" + errCode + " " + "https://github.com/systemjs/systemjs/blob/main/docs/errors.md#" + errCode + ")";
   }
 
   var hasSymbol = typeof Symbol !== 'undefined';
@@ -196,7 +196,7 @@
 
   /*
    * SystemJS Core
-   * 
+   *
    * Provides
    * - System.import
    * - System.register support for
@@ -206,7 +206,7 @@
    * - Symbol.toStringTag support in Module objects
    * - Hookable System.createContext to customize import.meta
    * - System.onload(err, id, deps) handler for tracing / hot-reloading
-   * 
+   *
    * Core comes with no System.prototype.resolve or
    * System.prototype.instantiate implementations
    */
@@ -220,14 +220,15 @@
 
   var systemJSPrototype = SystemJS.prototype;
 
-  systemJSPrototype.import = function (id, parentUrl) {
+  systemJSPrototype.import = function (id, parentUrl, meta) {
     var loader = this;
+    (parentUrl && typeof parentUrl === 'object') && (meta = parentUrl, parentUrl = undefined);
     return Promise.resolve(loader.prepareImport())
     .then(function() {
-      return loader.resolve(id, parentUrl);
+      return loader.resolve(id, parentUrl, meta);
     })
     .then(function (id) {
-      var load = getOrCreateLoad(loader, id);
+      var load = getOrCreateLoad(loader, id, undefined, meta);
       return load.C || topLevelLoad(loader, load);
     });
   };
@@ -255,8 +256,8 @@
   }
 
   var lastRegister;
-  systemJSPrototype.register = function (deps, declare) {
-    lastRegister = [deps, declare];
+  systemJSPrototype.register = function (deps, declare, metas) {
+    lastRegister = [deps, declare, metas];
   };
 
   /*
@@ -268,7 +269,7 @@
     return _lastRegister;
   };
 
-  function getOrCreateLoad (loader, id, firstParentUrl) {
+  function getOrCreateLoad (loader, id, firstParentUrl, meta) {
     var load = loader[REGISTRY][id];
     if (load)
       return load;
@@ -277,10 +278,10 @@
     var ns = Object.create(null);
     if (toStringTag$1)
       Object.defineProperty(ns, toStringTag$1, { value: 'Module' });
-    
+
     var instantiatePromise = Promise.resolve()
     .then(function () {
-      return loader.instantiate(id, firstParentUrl);
+      return loader.instantiate(id, firstParentUrl, meta);
     })
     .then(function (registration) {
       if (!registration)
@@ -316,13 +317,13 @@
         return value;
       }
       var declared = registration[1](_export, registration[1].length === 2 ? {
-        import: function (importId) {
-          return loader.import(importId, id);
+        import: function (importId, meta) {
+          return loader.import(importId, id, meta);
         },
         meta: loader.createContext(id)
       } : undefined);
       load.e = declared.execute || function () {};
-      return [registration[0], declared.setters || []];
+      return [registration[0], declared.setters || [], registration[2] || []];
     }, function (err) {
       load.e = null;
       load.er = err;
@@ -334,9 +335,10 @@
     .then(function (instantiation) {
       return Promise.all(instantiation[0].map(function (dep, i) {
         var setter = instantiation[1][i];
+        var meta = instantiation[2][i];
         return Promise.resolve(loader.resolve(dep, id))
         .then(function (depId) {
-          var depLoad = getOrCreateLoad(loader, depId, id);
+          var depLoad = getOrCreateLoad(loader, depId, id, meta);
           // depLoad.I may be undefined for already-evaluated
           return Promise.resolve(depLoad.I)
           .then(function () {
@@ -364,6 +366,9 @@
       i: importerSetters,
       // module namespace object
       n: ns,
+      // extra module information for import assertion
+      // shape like: { assert: { type: 'xyz' } }
+      m: meta,
 
       // instantiate
       I: instantiatePromise,
@@ -444,16 +449,25 @@
       return;
     }
 
+    // From here we're about to execute the load.
+    // Because the execution may be async, we pop the `load.e` first.
+    // So `load.e === null` always means the load has been executed or is executing.
+    // To inspect the state:
+    // - If `load.er` is truthy, the execution has threw or has been rejected;
+    // - otherwise, either the `load.E` is a promise, means it's under async execution, or
+    // - the `load.E` is null, means the load has completed the execution or has been async resolved.
+    var exec = load.e;
+    load.e = null;
+
     // deps execute first, unless circular
     var depLoadPromises;
     load.d.forEach(function (depLoad) {
       try {
         var depLoadPromise = postOrderExec(loader, depLoad, seen);
-        if (depLoadPromise) 
+        if (depLoadPromise)
           (depLoadPromises = depLoadPromises || []).push(depLoadPromise);
       }
       catch (err) {
-        load.e = null;
         load.er = err;
         triggerOnload(loader, load, err, false);
         throw err;
@@ -466,7 +480,7 @@
 
     function doExec () {
       try {
-        var execPromise = load.e.call(nullContext);
+        var execPromise = exec.call(nullContext);
         if (execPromise) {
           execPromise = execPromise.then(function () {
             load.C = load.n;
@@ -489,7 +503,6 @@
         throw err;
       }
       finally {
-        load.e = null;
         triggerOnload(loader, load, load.er, true);
       }
     }
@@ -515,10 +528,18 @@
     }
     return importMapPromise;
   };
+
+  systemJSPrototype.getImportMap = function () {
+    return JSON.parse(JSON.stringify(importMap));
+  };
+
   if (hasDocument) {
     processScripts();
     window.addEventListener('DOMContentLoaded', processScripts);
   }
+  systemJSPrototype.addImportMap = function (newMap, mapBase) {
+    resolveAndComposeImportMap(newMap, mapBase || baseUrl, importMap);
+  };
 
   function processScripts () {
     [].forEach.call(document.querySelectorAll('script'), function (script) {
@@ -532,7 +553,7 @@
         System.import(script.src.slice(0, 7) === 'import:' ? script.src.slice(7) : resolveUrl(script.src, baseUrl)).catch(function (e) {
           // if there is a script load error, dispatch an "error" event
           // on the script tag.
-          if (e.message.indexOf('https://git.io/JvFET#3') > -1) {
+          if (e.message.indexOf('https://github.com/systemjs/systemjs/blob/main/docs/errors.md#3') > -1) {
             var event = document.createEvent('Event');
             event.initEvent('error', false, false);
             script.dispatchEvent(event);
@@ -543,7 +564,7 @@
       else if (script.type === 'systemjs-importmap') {
         script.sp = true;
         // The passThrough property is for letting the module types fetch implementation know that this is not a SystemJS module.
-        var fetchPromise = script.src ? (System.fetch || fetch)(script.src, { integrity: script.integrity, passThrough: true }).then(function (res) {
+        var fetchPromise = script.src ? (System.fetch || fetch)(script.src, { integrity: script.integrity, priority: script.fetchPriority, passThrough: true }).then(function (res) {
           if (!res.ok)
             throw Error('Invalid status code: ' + res.status);
           return res.text();
@@ -610,6 +631,7 @@
       var scripts = document.querySelectorAll('script[src]');
       var lastScript = scripts[scripts.length - 1];
       if (lastScript) {
+        lastScript.src;
         lastAutoImportDeps = deps;
         // if this is already a System load, then the instantiate has already begun
         // so this re-import has no consequence
@@ -670,13 +692,14 @@
 
   var instantiate = systemJSPrototype.instantiate;
   var jsContentTypeRegEx = /^(text|application)\/(x-)?javascript(;|$)/;
-  systemJSPrototype.instantiate = function (url, parent) {
+  systemJSPrototype.instantiate = function (url, parent, meta) {
     var loader = this;
-    if (!this.shouldFetch(url))
+    if (!this.shouldFetch(url, parent, meta))
       return instantiate.apply(this, arguments);
     return this.fetch(url, {
       credentials: 'same-origin',
-      integrity: importMap.integrity[url]
+      integrity: importMap.integrity[url],
+      meta: meta,
     })
     .then(function (res) {
       if (!res.ok)
@@ -703,13 +726,13 @@
   }
 
   var systemInstantiate = systemJSPrototype.instantiate;
-  systemJSPrototype.instantiate = function (url, firstParentUrl) {
+  systemJSPrototype.instantiate = function (url, firstParentUrl, meta) {
     var preloads = (importMap).depcache[url];
     if (preloads) {
       for (var i = 0; i < preloads.length; i++)
         getOrCreateLoad(this, this.resolve(preloads[i], url), url);
     }
-    return systemInstantiate.call(this, url, firstParentUrl);
+    return systemInstantiate.call(this, url, firstParentUrl, meta);
   };
 
   /*
@@ -774,9 +797,9 @@
     }
 
     var impt = systemJSPrototype.import;
-    systemJSPrototype.import = function (id, parentUrl) {
+    systemJSPrototype.import = function (id, parentUrl, meta) {
       noteGlobalProps();
-      return impt.call(this, id, parentUrl);
+      return impt.call(this, id, parentUrl, meta);
     };
 
     var emptyInstantiation = [[], function () { return {} }];
@@ -830,8 +853,9 @@
     var systemJSPrototype = global.System.constructor.prototype;
 
     var moduleTypesRegEx = /^[^#?]+\.(css|html|json|wasm)([?#].*)?$/;
+    var _shouldFetch = systemJSPrototype.shouldFetch.bind(systemJSPrototype);
     systemJSPrototype.shouldFetch = function (url) {
-      return moduleTypesRegEx.test(url);
+      return _shouldFetch(url) || moduleTypesRegEx.test(url);
     };
 
     var jsonContentType = /^application\/json(;|$)/;
@@ -861,7 +885,7 @@
           return res.text()
           .then(function (source) {
             source = source.replace(/url\(\s*(?:(["'])((?:\\.|[^\n\\"'])+)\1|((?:\\.|[^\s,"'()\\])+))\s*\)/g, function (match, quotes, relUrl1, relUrl2) {
-              return 'url(' + quotes + resolveUrl(relUrl1 || relUrl2, url) + quotes + ')';
+              return ['url(', quotes, resolveUrl(relUrl1 || relUrl2, url), quotes, ')'].join('');
             });
             return new Response(new Blob([
               'System.register([],function(e){return{execute:function(){var s=new CSSStyleSheet();s.replaceSync(' + JSON.stringify(source) + ');e("default",s)}}})'

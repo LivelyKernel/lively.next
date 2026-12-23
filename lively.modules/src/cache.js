@@ -89,10 +89,12 @@ export class NodeModuleTranslationCache extends ModuleTranslationCache {
       if (!await targetDir.exists()) {
         try { await targetDir.mkdir(); } catch (e) { if (e.code !== 'EEXIST') throw e; }
       }
-      sourceUrl += (sourceDirs[i] || dir) + '/';
-      const pkgRes = fileResourceForPath(sourceUrl + 'package.json');
-      if (await pkgRes.exists()) {
-        await this.moduleCacheDir.join(url + '/package.json').write(await pkgRes.read());
+      if (sourcePath && !/^[a-z][a-z0-9+.-]*:\/\//i.test(sourcePath)) {
+        sourceUrl += (sourceDirs[i] || dir) + '/';
+        const pkgRes = fileResourceForPath(sourceUrl + 'package.json');
+        if (await pkgRes.exists()) {
+          await this.moduleCacheDir.join(url + '/package.json').write(await pkgRes.read());
+        }
       }
     }
   }

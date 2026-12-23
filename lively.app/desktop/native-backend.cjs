@@ -58,8 +58,11 @@ module.exports = function createNativeBackend (rootDir, { log = () => {}, onErro
     return ready ||= (async () => {
       log('Native backend initializing');
       const require = createRequire(pathToFileURL(rootDir + '/lively.installer/install.js'));
-      global.System = require('systemjs');
-      System.set('@system-env', System.newModule({ node: true, browser: false, nw: false }));
+      const systemjsMod = require('systemjs');
+      global.System = systemjsMod.System || systemjsMod;
+      const systemEnv = Object.assign(Object.create(null), { node: true, browser: false, nw: false });
+      Object.defineProperty(systemEnv, Symbol.toStringTag, { value: 'Module' });
+      System.set('@system-env', System.newModule ? System.newModule(systemEnv) : systemEnv);
       const { setupSystem } = await import(pathToFileURL(rootDir + '/lively.installer/install.js').href);
       const system = await setupSystem(rootDir, {
         name: 'desktop-backend', environment: { node: true, browser: false, nw: false }

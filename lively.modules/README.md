@@ -314,25 +314,13 @@ installHook("fetch", function myFetch(proceed, load) {
 });
 ```
 
-### Interoperability with SystemJS 0.21
+### Interoperability with SystemJS 6
 
-The `lively.modules` system was originally based on SystemJS 0.19 (or prior versions). Unlike SystemJS 0.21, the versions < 0.19 where much more "transparent" implementations of SystemJS that came with a lot of runtime inspection capabilities.
-This simpyfied the initial implementations of `lively.modules` quite a bit.
+`lively.modules` runs on **SystemJS 6 (`6.15.x`)** via the adapter layer in `src/system6-adapter.js`.
 
-The main issue with the old SystemJS versions is the missing support for loading `system` format bundles.
-The `system` bundle format is essential for proper code splitting support in rollup.
-We therefore moved over utilising the `system` format for most of the `lively.freezer` builds in `lively.next` in particular with regards to the bootstrapping bundles.
+Compared to the earlier SystemJS `0.19` and `0.21` integrations, SystemJS 6 eliminates internal Symbol-spelunking (`REGISTER_INTERNAL`, `CONFIG`, `METADATA`, `REGISTRY` proxies), removes the `Object.freeze` workaround (SystemJS 6 module namespaces are mutable `Object.create(null)` objects), and unifies standalone frozen builds, resurrection builds, and live sessions on a single loader.
 
-For a while we therefore had a SystemJS version transition in place where SystemJS 0.21 would perform the loading of the bootstrapping bundle and then replace itself with SystemJS version 0.19 in order to finalize the load of `lively.next`.
-This version swapping is no longer viable for fast loading support of `lively.next` since we would need to keep 2 different versions of SystemJS alive in parallel. This not only breaks a bunch of code in `lively.next` itself, it is also not really possible to have SystemJS work that way, at least from our findings.
-
-As mentioned in the beginning, one of the big challenges in the migration to 0.21 was the fact that alot of the hooks and metadata provided is no longer openly accessible and hidden.
-This is particulary the case for the internal registry, configuration and metadata of SystemJS all of which are hidden behind instance variables that cen only be received via internal Symbols.
-
-The current solution for this problem is to retrieve these properties by `Object.values(System)` and then extracting each of the hidden objects by matching their characteristic attributes. This solution is hacky, but will likely work for the currently available versions of SystemJS (including 6).
-
-Another big shift of 0.21 compared to 0.19 is the deprecation of various hooks that where previously available directly on the SystemJS instance, but now have to be accessed via a plugin interface. These include: `instantiate`, `locate`, `fetch` and `translate`.
-Further the semantics of `translate` have been changed, such that part of the translate instrumentation needs to devided between `translate` and `instantiate`, further complicating the implementation.
+`src/system6-adapter.js` hooks SystemJS 6's official prototype extension points (`resolve`, `instantiate`, `createContext`, `register`/`getRegister`, `onload`) and provides a per-instance configuration and module-record store (`System.config`, `System.getConfig`, `System.loads`, `System.decanonicalize`, `System.normalize`, `System.newModule`) with zero DOM dependency.
 
 ### notification
 

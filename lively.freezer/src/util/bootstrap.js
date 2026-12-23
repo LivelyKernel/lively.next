@@ -372,10 +372,10 @@ function bootstrapLivelySystem (progress, fastLoad = query.fastLoad !== false ||
           .then(() => {
           // finally wrap the import that re-triggers the revival in case new bundle parts come into play
             const S = R.oldSystem;
-            installHook(S, 'import', async (proceed, args) => {
+            installHook(S, 'import', async (proceed, ...args) => {
               const modsToReload = [];
               const keysBefore = obj.keys(R.registry);
-              const mod = await proceed(args);
+              const mod = await proceed(...args);
               const keysAfter = obj.keys(R.registry);
               if (keysBefore.length < keysAfter.length) {
                 // detect modules to be reloaded

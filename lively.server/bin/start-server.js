@@ -5,7 +5,8 @@ import url from 'node:url';
 import { realpathSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
-const System = require('systemjs');
+const systemjsMod = require('systemjs');
+const System = systemjsMod.System || systemjsMod;
 const parseArgs = require('minimist');
 
 global.System = System;

@@ -166,8 +166,9 @@ export default class ExportLookup {
       let format = mod.format();
       if (['register', 'es6', 'esm'].includes(format)) {
         const cached = await System._livelyModulesTranslationCache?.fetchStoredModuleSource(mod.id);
-        if (cached && cached.exports) result.exports = JSON.parse(cached.exports);
-        else if (mod._frozenModule) {
+        if (cached && cached.exports) {
+          result.exports = typeof cached.exports === 'string' ? JSON.parse(cached.exports) : cached.exports;
+        } else if (mod._frozenModule) {
           result.exports = this.getExportSpec(mod.id);
         } else result.exports = await mod.exports();
       } else if (mod.isLoaded()) {

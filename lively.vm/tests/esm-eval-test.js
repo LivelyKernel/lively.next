@@ -21,10 +21,11 @@ describe('eval', () => {
       S = modules.getSystem('test', { baseURL: dir });
       S.babelOptions = System.babelOptions;
       const transpiler = System.transpiler;
-      S.set(transpiler, System.get(transpiler));
-      S.config({ transpiler });
-      S._loader.transpilerPromise = System._loader.transpilerPromise;
-      S.translate = async (load, opts) => await System.translate.bind(S)(load, opts);
+      if (transpiler) {
+        S.set(transpiler, System.get(transpiler));
+        S.config({ transpiler });
+      }
+      S.translate = async function (load, opts) { return await System.translate.call(this, load, opts); };
     }
 
     return S.import(module1);

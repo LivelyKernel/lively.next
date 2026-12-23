@@ -224,6 +224,7 @@
  */
 
 /* global global, self */
+import './src/system6-boot.js';
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 // System accessors
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -235,6 +236,7 @@ import {
   whenLoaded as _whenLoaded
 } from './src/system.js';
 export { resolveViaImportMap } from './src/import-map.js';
+import { unwrapSystemJS } from './src/system6-adapter.js';
 import _module, {
   doesModuleExist as _doesModuleExist,
   isModuleLoaded as _isModuleLoaded
@@ -246,10 +248,10 @@ let GLOBAL = typeof window !== 'undefined'
       ? global
       : (typeof self !== 'undefined' ? self : this));
 
-var defaultSystem = defaultSystem || prepareSystem(GLOBAL.System); // eslint-disable-line no-use-before-define, no-var
+var defaultSystem = defaultSystem || prepareSystem(unwrapSystemJS(GLOBAL.System)); // eslint-disable-line no-use-before-define, no-var
 function changeSystem (newSystem, makeGlobal) {
   defaultSystem = newSystem;
-  if (makeGlobal) GLOBAL.System = newSystem;
+  if (makeGlobal) GLOBAL.System = GLOBAL.SystemJS = newSystem;
   newSystem._scripting = scripting; // eslint-disable-line no-use-before-define
   return newSystem;
 }

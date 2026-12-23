@@ -8,7 +8,7 @@
     "lively.lang": "workspace:*",
     "glob": "^7.0.3",
     "minimist": "^1.2.0",
-    "systemjs": "^0.21.6",
+    "systemjs": "^6.15.1",
     "mocha": "10.0.0",
     "chai": "4.3.6",
     "chai-subset": "1.6.0",

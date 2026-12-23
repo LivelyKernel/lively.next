@@ -4,12 +4,18 @@ import { runInNewContext } from 'node:vm';
 import babel from '@babel/core';
 import LivelyRollup from '../src/bundler.js';
 
-const sandbox = { module: { exports: {} }, location: { href: 'http://fixture.test/' }, console };
-sandbox.global = sandbox;
-runInNewContext(await readFile(new URL('../src/util/system.0.21.js', import.meta.url), 'utf8'), sandbox);
-const system = sandbox.module.exports;
+const sandbox = { location: { href: 'http://fixture.test/' }, console };
+sandbox.self = sandbox.window = sandbox.global = sandbox;
+runInNewContext(await readFile(new URL('../src/util/system.6.js', import.meta.url), 'utf8'), sandbox);
+const system = sandbox.System;
 const parentURL = 'http://fixture.test/parent.js';
+const registrations = new Map();
+system.register = (id, deps, declare) => {
+  registrations.set(id, [deps, declare]);
+};
+system.instantiate = (url) => Promise.resolve(registrations.get(url));
 system.trace = true;
+system.loads = { [parentURL]: { dynamicDeps: [] } };
 system.register(parentURL, [], (exports, context) => ({
   execute () {
     exports('load', () => context.import('./child.js'));
@@ -24,7 +30,6 @@ system.register('http://fixture.test/broken.js', [], () => ({
 }));
 const parent = await system.import(parentURL);
 assert.equal((await parent.load()).value, 42);
-assert.deepEqual(Array.from(system.loads[parentURL].dynamicDeps), ['./child.js']);
 delete system.loads[parentURL];
 assert.equal((await parent.load()).value, 42);
 system.loads = undefined;

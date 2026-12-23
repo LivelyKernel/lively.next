@@ -25,7 +25,7 @@
     }
   },
   "dependencies": {
-    "systemjs": "^0.21.6",
+    "systemjs": "^6.15.1",
     "lively.modules": "workspace:*",
     "lively.resources": "workspace:*",
     "lively.lang": "workspace:*",

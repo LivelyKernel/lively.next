@@ -38,7 +38,7 @@
         "mocha-es6": "workspace:*",
         "rollup": "^0.36.1",
         "rollup-plugin-babel": "^2.6.1",
-        "systemjs": "^0.21.6",
+        "systemjs": "^6.15.1",
         "uglify-js": "^2.8.22",
       },
     },
@@ -309,7 +309,7 @@
         "lively.resources": "workspace:*",
         "lively.server": "workspace:*",
         "lively.source-transform": "workspace:*",
-        "systemjs": "^0.21.6",
+        "systemjs": "^6.15.1",
       },
       "devDependencies": {
         "mocha-es6": "workspace:*",
@@ -337,7 +337,7 @@
         "lively.vm": "workspace:*",
         "node-fetch": "^3.2.4",
         "semver": "^5.3.0",
-        "systemjs": "^0.21.6",
+        "systemjs": "^6.15.1",
       },
       "devDependencies": {
         "lively.classes": "workspace:*",
@@ -459,7 +459,7 @@
         "minimist": "^1.2.0",
         "socket.io": "^4.4.1",
         "socket.io-client": "^4.4.1",
-        "systemjs": "^0.21.6",
+        "systemjs": "^6.15.1",
         "tar-fs": "^3.0.5",
         "winston": "^3.7.2",
       },
@@ -564,7 +564,7 @@
         "minimist": "^1.2.0",
         "mocha": "10.0.0",
         "socket.io-client": "^4.4.1",
-        "systemjs": "^0.21.6",
+        "systemjs": "^6.15.1",
       },
     },
   },
@@ -2521,7 +2521,7 @@
 
     "svgpath": ["svgpath@2.6.0", "", {}, "sha512-OIWR6bKzXvdXYyO4DK/UWa1VA1JeKq8E+0ug2DG98Y/vOmMpfZNj+TIG988HjfYSqtcy/hFOtZq/n/j5GSESNg=="],
 
-    "systemjs": ["systemjs@0.21.6", "", {}, "sha512-R+5S9eV9vcQgWOoS4D87joZ4xkFJHb19ZsyKY07D1+VBDE9bwYcU+KXE0r5XlDA8mFoJGyuWDbfrNoh90JsA8g=="],
+    "systemjs": ["systemjs@6.15.1", "", {}, "sha512-Nk8c4lXvMB98MtbmjX7JwJRgJOL8fluecYCfCeYBznwmpOs8Bf15hLM6z4z71EDAhQVrQrI+wt1aLWSXZq+hXA=="],
 
     "table": ["table@6.9.0", "", { "dependencies": { "ajv": "^8.0.1", "lodash.truncate": "^4.4.2", "slice-ansi": "^4.0.0", "string-width": "^4.2.3", "strip-ansi": "^6.0.1" } }, "sha512-9kY+CygyYM6j02t5YFHbNz2FN5QmYGv9zAjVp4lCDjlCw7amdckXlEt/bjMhUIfj4ThGRE4gCUH5+yGnNuPo5A=="],
 

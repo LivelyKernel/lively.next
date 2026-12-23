@@ -562,7 +562,7 @@ export function runtimeDefinition () {
           return value;
         }
       };
-      return (this.registry[moduleId] = { recorder: rec, exports: { ...rec }, contextModule: snippetModule.id }).recorder;
+      return (this.registry[moduleId] = { recorder: rec, exports: { ...rec }, contextModule: snippetModule?.id || snippetModule?.meta?.url }).recorder;
     },
 
     load (moduleId) {

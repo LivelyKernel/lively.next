@@ -8,7 +8,8 @@ import { runInNewContext } from 'node:vm';
 
 const root = process.cwd();
 const require = createRequire(new URL('../../lively.installer/install.js', import.meta.url));
-globalThis.System = require('systemjs');
+const systemjsMod = require('systemjs');
+globalThis.System = systemjsMod.System || systemjsMod;
 const { setupSystem } = await import('../../lively.installer/install.js');
 const modules = await import('lively.modules');
 const originalLog = console.log;

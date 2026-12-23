@@ -27,16 +27,21 @@ function isNodeRuntime (System) {
 }
 
 if (typeof System !== 'undefined' && isNodeRuntime(System)) {
-  fetch = globalThis.fetch || _fetch || System._nodeRequire('node-fetch').default;
+  fetch = (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null) ||
+    (typeof _fetch === 'function' ? _fetch : null) ||
+    System._nodeRequire?.('node-fetch')?.default ||
+    System._nodeRequire?.('node-fetch');
 }
 
 export async function fetchResource (proceed, load) {
   const System = this;
-  const isCjs = !!System.METADATA[load.name].isCjs;
+  // Pass through raw URL strings (SystemJS 6 native fetch signature)
+  if (typeof load === 'string') return proceed(load);
+  const isCjs = !!(load.metadata?.isCjs || System.getMeta?.(load.name)?.isCjs || System.METADATA?.[load.name]?.isCjs);
   const largeModuleSize = 250 * 1000;
   const url = load.name + (isCjs ? '!cjs' : '');
   let res = System.resource(url);
-  const useNodeFetch = isNodeRuntime(System) && res.isHTTPResource;
+  const useNodeFetch = isNodeRuntime(System) && (res?.isHTTPResource || /^https?:\/\//i.test(url));
 
   if (useNodeFetch) res = await fetch(url);
   if (!res) return proceed(load);
@@ -59,7 +64,8 @@ export async function fetchResource (proceed, load) {
       normalizedName = '/esm_cache/' + ESMResource.normalize(normalizedName).join('/');
     }
     if (stored && (jsFileHashMap?.[normalizedName] === Number.parseInt(stored.hash))) {
-      load.metadata.instrument = false;
+      load.metadata.instrument = false; // skip instrumentation
+      load.metadata.format = 'register';
       if (stored.sourceMap) load.metadata.sourceMap = JSON.parse(stored.sourceMap);
       return stored.source;
     }

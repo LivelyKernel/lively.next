@@ -11,7 +11,8 @@ const outFile = path.join(__dirname, '..', '.package-registry-cache.json');
 async function buildCache () {
   process.env.LIVELY_DISABLE_PACKAGE_REGISTRY_CACHE = "1";
 
-  const System = require('systemjs');
+  const systemjsMod = require('systemjs');
+  const System = systemjsMod.System || systemjsMod;
   global.System = System;
 
   const { setupSystem } = await import('lively.installer');

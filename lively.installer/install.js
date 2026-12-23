@@ -124,7 +124,8 @@ export async function install(baseDir) {
     // by this time, all of the dependencies have been installed, and we can import them now
     const tInit = Date.now();
     spinner.start('Initializing module system...');
-    ({ default: global.System } = await import('systemjs'));
+    const systemjsMod = await import('systemjs');
+    global.System = systemjsMod.System || systemjsMod.default?.System || systemjsMod.default || global.System;
 
     // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
     // System + ObjectDB init

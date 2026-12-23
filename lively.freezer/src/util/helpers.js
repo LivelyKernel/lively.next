@@ -141,6 +141,45 @@ export function translateToEsm (jsonString) {
 }
 
 export function instrumentStaticSystemJS (system) {
+  const defaultBase = (() => {
+    const href = (typeof document !== 'undefined' && document.baseURI) ||
+      (typeof location !== 'undefined' && location.href) || '';
+    const clean = href.split('#')[0].split('?')[0];
+    return clean ? clean.slice(0, clean.lastIndexOf('/') + 1) : './';
+  })();
+
+  system.baseURL = system.baseURL || defaultBase;
+  system.meta = system.meta || {};
+  if (!system.global) system.global = window;
+  if (typeof window !== 'undefined' && !window.SystemJS) window.SystemJS = system;
+
+  if (!system.newModule) {
+    system.newModule = (exports) => {
+      const ns = Object.assign(Object.create(null), exports);
+      if (typeof Symbol !== 'undefined' && Symbol.toStringTag) {
+        Object.defineProperty(ns, Symbol.toStringTag, { value: 'Module' });
+      }
+      return ns;
+    };
+  }
+
+  const _origSet = system.set ? system.set.bind(system) : null;
+  if (_origSet) {
+    system.set = (id, mod) => {
+      const origWarn = console.warn;
+      console.warn = function (first, ...rest) {
+        const msg = first && (first.message || String(first));
+        if (typeof msg === 'string' && msg.includes('SystemJS Error#W3')) return;
+        return origWarn.call(this, first, ...rest);
+      };
+      try {
+        return _origSet(id, mod);
+      } finally {
+        console.warn = origWarn;
+      }
+    };
+  }
+
   const _origGet = system.get ? system.get.bind(system) : () => {};
   system.get = (id, recorder = true) => (lively.FreezerRuntime && lively.FreezerRuntime.get(id, recorder)) || _origGet(id);
   const _origDecanonicalize = system.decanonicalize ? system.decanonicalize.bind(system) : (id) => id;
@@ -149,6 +188,12 @@ export function instrumentStaticSystemJS (system) {
   window._missingExportShim = () => {};
   system.moduleRegisters = {};
   system.moduleSources = {};
+
+  const resolveRegisterKey = (file) => {
+    if (!file) return system.baseURL;
+    try { return new URL(file, system.baseURL).href; } catch (_) { return system.baseURL + file; }
+  };
+
   const _originalRegister = system.register.bind(system);
   system.register = (name, deps, def) => {
     let res;
@@ -156,44 +201,86 @@ export function instrumentStaticSystemJS (system) {
       def = deps;
       deps = name;
       let registerFn = (exports, module) => {
-        let res = def(exports, module);
-        if (!res.setters) res.setters = [];
-        return res;
+        if (module && !module.id && module.meta && module.meta.url) module.id = module.meta.url;
+        let r = def(exports, module);
+        if (!r.setters) r.setters = [];
+        return r;
       };
       res = _originalRegister(deps, registerFn);
-      const key = system.baseURL + system._currentFile;
-      // this is not a reliable way to detect the key once we have the module already present
+      const key = resolveRegisterKey(system._currentFile);
       if (!system.moduleRegisters[key]) { system.moduleRegisters[key] = [deps, registerFn]; }
     } else {
-      res = _originalRegister(name, deps, (exports, module) => {
-        let res = def(exports, module);
-        if (!res.setters) res.setters = [];
-        return res;
-      });
-      const key = system.baseURL + system._currentFile;
-      if (!system.moduleRegisters[key]) { system.moduleRegisters[key] = [name, deps, registerFn]; }
+      let registerFn = (exports, module) => {
+        if (module && !module.id && module.meta && module.meta.url) module.id = module.meta.url;
+        let r = def(exports, module);
+        if (!r.setters) r.setters = [];
+        return r;
+      };
+      res = _originalRegister(name, deps, registerFn);
+      const key = resolveRegisterKey(system._currentFile || name);
+      if (!system.moduleRegisters[key]) { system.moduleRegisters[key] = [deps, registerFn]; }
     }
     return res;
   };
 
-  if (!system.config) system.config = () => {}; // no need for config anyways...
-
-  if (!system.global) system.global = window;
-
-  // map fs as global
-  if (system.set && system.newModule) {
-    // handle this via import-map instead
-    system.set('stub-transpiler', system.newModule({
-      translate: (load) => {
-        return load.source;
+  const _origInstantiate = system.instantiate ? system.instantiate.bind(system) : null;
+  if (_origInstantiate) {
+    system.instantiate = function (url, firstParentUrl) {
+      if (this.skipInstantiation && this.moduleRegisters?.[url]) {
+        return Promise.resolve(this.moduleRegisters[url]);
       }
+      return _origInstantiate(url, firstParentUrl);
+    };
+  }
+
+  const _origResolve = system.resolve ? system.resolve.bind(system) : null;
+  if (_origResolve) {
+    system.resolve = function (id, parentUrl) {
+      const isBare = !id.startsWith('.') && !id.startsWith('/') && !/^[a-z][a-z0-9+.-]*:/i.test(id);
+      if (isBare && this.has?.(id)) {
+        return id;
+      }
+      try {
+        return _origResolve(id, parentUrl || this.baseURL);
+      } catch (err) {
+        if (isBare) {
+          return resolveRegisterKey(id);
+        }
+        throw err;
+      }
+    };
+  }
+
+  system.config = (cfg) => {
+    if (!cfg || typeof cfg !== 'object') return;
+    if (cfg.baseURL) {
+      try {
+        const resolved = new URL(cfg.baseURL, defaultBase).href;
+        system.baseURL = resolved.endsWith('/') ? resolved : resolved + '/';
+      } catch (_) {
+        system.baseURL = cfg.baseURL.endsWith('/') ? cfg.baseURL : cfg.baseURL + '/';
+      }
+    }
+    if (cfg.meta) {
+      for (const rawKey in cfg.meta) {
+        if (!Object.prototype.hasOwnProperty.call(cfg.meta, rawKey)) continue;
+        const key = (rawKey.startsWith('./') || rawKey.startsWith('../'))
+          ? resolveRegisterKey(rawKey)
+          : rawKey;
+        system.meta[key] = Object.assign({}, system.meta[key] || {}, cfg.meta[rawKey]);
+      }
+    }
+    if ('transpiler' in cfg) system.transpiler = cfg.transpiler;
+    if ('trace' in cfg) system.trace = !!cfg.trace;
+  };
+
+  if (system.set && system.newModule) {
+    system.set('stub-transpiler', system.newModule({
+      translate: (load) => load.source
     }));
   }
 
-  if (!system.newModule) system.newModule = (exports) => exports;
-  system.config({
-    transpiler: 'stub-transpiler' // this is tp be revised when we migrate the entire system to the new systemjs
-  });
+  system.config({ transpiler: 'stub-transpiler' });
   system.get('@lively-env').loadedModules = lively.FreezerRuntime.registry;
   system.trace = false;
 }

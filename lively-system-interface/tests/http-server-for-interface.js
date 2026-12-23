@@ -50,10 +50,11 @@ function exec (cmdString, opts) {
 }
 
 let serverCode = `
-import System from "systemjs";
+import systemjsMod from "systemjs";
 import http from "http";
 import { obj } from "lively.lang";
 
+const System = systemjsMod.System || systemjsMod;
 global.System = System;
 
 process.on('uncaughtException', function(err) { console.error(err); });

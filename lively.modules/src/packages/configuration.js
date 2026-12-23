@@ -54,9 +54,10 @@ export default class PackageConfiguration {
     });
     // configured flag so SystemJS doesn't try to load a potentially
     // non-existing package.json
-    System.CONFIG.packages[packageURL].configured = true;
-
-    let packageInSystem = obj.deepCopy(System.CONFIG.packages[packageURL] || {});
+    const systemPackages = System.packages || System.getConfig().packages;
+    if (systemPackages[packageURL]) systemPackages[packageURL].configured = true;
+    let packageInSystem = obj.deepCopy(systemPackages[packageURL] || {});
+    packageInSystem.configured = true;
     if (!packageInSystem.map) packageInSystem.map = {};
 
     if (sysConfig) {

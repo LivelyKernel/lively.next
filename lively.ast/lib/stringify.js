@@ -6,9 +6,9 @@ import {
 } from '@javascript-obfuscator/estraverse';
 import { code as _esutilsCode } from 'esutils';
 
-const isNode = typeof System !== 'undefined'
-  ? System.get('@system-env').node
-  : false;
+const isNode = typeof System !== 'undefined' && System.get?.('@system-env')
+  ? !!System.get('@system-env').node
+  : (typeof process !== 'undefined' && !!process.versions?.node);
 
 function loadedSystemModule (requireName, expectedProperty) {
   const System = globalThis.System;
