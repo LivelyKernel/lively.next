@@ -21,7 +21,7 @@
     "lively.resources": "workspace:*",
     "lively.shell": "workspace:*",
     "lively.lang": "workspace:*",
-    "semver": "5.7.2",
+    "semver": "5.7.3",
     "mermaid-it-markdown": "1.0.8",
     "mermaid": "10.9.8",
     "diff": "8.0.3",
