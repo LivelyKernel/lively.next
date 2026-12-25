@@ -416,9 +416,11 @@ export class PackageTreeData extends TreeData {
 
     // To allow correct resolution of projects we list all available projects in the package registry.
     // This filters out projects which are entirely unloaded, to make the system browser less cluttered.
+    const selectedPackage = this.root.browser?.selectedPackage;
     pkgs = pkgs.filter(p => {
       const modulesOfPkg = p.pkg.modules;
       return (p.pkg.kind !== 'project' ||
+      (selectedPackage && (p.pkg.address === selectedPackage.address || p.pkg.url === selectedPackage.url)) ||
       modulesOfPkg.length > 1 ||
       // This excludes packages for which only the package.json is loaded, which happens only for projects which are newly cloned as dependencies at the beginning of the session.
       modulesOfPkg.length === 1 && !modulesOfPkg[0].name.endsWith('package.json'));
@@ -1204,8 +1206,13 @@ export class BrowserModel extends ViewModel {
     const p = await this.systemInterface.getPackage(pName);
     const columnView = this.ui.columnView;
     const td = columnView.treeData;
+    const pkgURL = p && (p.address.endsWith('/') ? p.address : p.address + '/');
+    if (pkgURL && !td.root.subNodes?.some(n => n.url === pkgURL)) {
+      this.state.selectedPackage = p;
+      td.invalidate(td.root);
+    }
     await columnView.setExpandedPath(n => {
-      return n === td.root || (p && n.url === p.address + '/');
+      return n === td.root || (pkgURL && n.url === pkgURL);
     }, td.root, false);
 
     if (selectPackageNode && p) {
@@ -1319,6 +1326,10 @@ export class BrowserModel extends ViewModel {
       if (url) {
         if (this.alreadySelectedModule(url)) return;
         const td = columnView.treeData;
+        const pkgURL = p && (p.address.endsWith('/') ? p.address : p.address + '/');
+        if (pkgURL && !td.root.subNodes?.some(n => n.url === pkgURL)) {
+          td.invalidate(td.root);
+        }
         await columnView.setExpandedPath(node => {
           return node === td.root || url.startsWith(node.url);
         }, td.root, false);

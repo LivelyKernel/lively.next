@@ -182,4 +182,47 @@ describe('system browser directory cache', function () {
     expect(module.subNodes.map(node => node.name)).deep.equals(['changed']);
     expect(counts.directories[packageURL + 'src/']).equals(3);
   });
+
+  it('expands an unloaded project package when selected and allows adding a new module', async () => {
+    const projectURL = baseURL + 'local_projects/smoke--programming/';
+    await createFiles(baseURL, {
+      local_projects: {
+        'smoke--programming': {
+          'package.json': '{"name":"smoke--programming"}',
+          'index.js': 'export const answer = 42;'
+        }
+      }
+    });
+    const projectPkg = {
+      name: 'smoke--programming',
+      url: projectURL.slice(0, -1),
+      address: projectURL.slice(0, -1),
+      modules: []
+    };
+    const origGetPackages = browser.systemInterface.getPackages;
+    browser.systemInterface.getPackages = async () => [...await origGetPackages(), projectPkg];
+    browser.systemInterface.getPackage = async name => name === projectPkg.name || name === projectPkg.address ? projectPkg : null;
+    browser.state = { selectedPackage: null, packageUpdateInProgress: null };
+    Object.defineProperty(browser, 'selectedPackage', {
+      configurable: true,
+      get () { return this.state.selectedPackage; }
+    });
+    browser.onPackageSelected = async p => { browser.state.selectedPackage = p; };
+    browser.whenPackageUpdated = () => Promise.resolve();
+    browser.formatPackageName = pkg => pkg.name;
+    browser.world = () => ({ prompt: async () => 'backend-tools' });
+
+    data.invalidate(data.root);
+    await data.collapse(data.root, false);
+    expect(data.root.subNodes.some(n => n.name === projectPkg.name)).equals(false);
+
+    await BrowserModel.prototype.selectPackageNamed.call(browser, projectPkg.name);
+    expect(data.root.subNodes.filter(n => n.name === projectPkg.name).length).equals(1);
+    expect(columnView.getExpandedPath().some(n => n.url === projectURL)).equals(true);
+
+    const selected = [];
+    columnView.selectNode = async node => selected.push(node);
+    await BrowserModel.prototype.interactivelyAddNewModule.call(browser, projectURL, 'js');
+    expect(selected.map(node => node?.name)).deep.equals(['backend-tools.js']);
+  });
 });

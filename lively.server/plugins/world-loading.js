@@ -20,7 +20,9 @@ export default class WorldLoadingPlugin {
 
   async _serveLoadingScreenRoute (prefix, url, req, res, next) {
     const parsedUrl = parseUrl(url, true);
-    const [, sub] = parsedUrl.pathname.match(new RegExp(`^/${prefix}/?(.*)`));
+    const match = parsedUrl.pathname.match(new RegExp(`^/${prefix}/?(.*)`));
+    if (!match) return next();
+    const [, sub] = match;
     req.url = sub === 'load'
       ? url.replace(`/${prefix}/load`, '/lively.freezer/loading-screen/index.html')
       : url.replace(`/${prefix}`, '/lively.freezer/loading-screen');
@@ -28,7 +30,7 @@ export default class WorldLoadingPlugin {
     if (req.url.endsWith('/lively.freezer/loading-screen/index.html')) {
       const s = await resource(System.baseURL).join('lively.freezer/loading-screen/index.html').read();
       res.writeHead(200);
-      res.end(s);
+      res.end(req.method.toUpperCase() === 'HEAD' ? undefined : s);
       return;
     }
     next();
@@ -55,21 +57,18 @@ export default class WorldLoadingPlugin {
       return;
     }
 
-    if (url.startsWith('/projects') && method === 'GET') {
-      return this._serveLoadingScreenRoute('projects', url, req, res, next);
-    }
-
     if (url.startsWith('/worlds') || url.startsWith('/projects')) {
+      if (url.endsWith('worlds/__JS_FILE_HASHES__') || url.endsWith('projects/__JS_FILE_HASHES__')) {
+        req.url = '/__JS_FILE_HASHES__';
+        return next();
+      }
       if (['/worlds', '/worlds/', '/projects', '/projects/'].includes(url) && method === 'GET') {
         res.writeHead(301, { location: '/dashboard/' });
         res.end();
         return;
       }
-      if (url.endsWith('worlds/__JS_FILE_HASHES__')) {
-        req.url = '/__JS_FILE_HASHES__';
-        return next();
-      }
-      return this._serveLoadingScreenRoute('worlds', url, req, res, next);
+      const prefix = url.startsWith('/projects') ? 'projects' : 'worlds';
+      return this._serveLoadingScreenRoute(prefix, url, req, res, next);
     }
 
     if (url.startsWith('/dashboard')) {
