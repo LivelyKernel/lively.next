@@ -524,14 +524,34 @@ function evaluateSystemRegister (loader, url, source, metadata) {
     evalSource += inlineSourceMap(mapStr);
   }
 
-  if (loader === loader.global.System) {
-    loader.global.SystemJS = loader;
+  const G = loader.global;
+  const isBootstrapLoader = loader === G.BootstrapSystem ||
+    loader === G.lively?.FreezerRuntime?.oldSystem ||
+    loader === G.lively?.frozenModules?.oldSystem;
+
+  if (loader === G.System) {
+    G.SystemJS = loader;
     (0, eval)(evalSource); // eslint-disable-line no-eval
+  } else if (isBootstrapLoader) {
+    // Frozen resurrection chunks loaded through BootstrapSystem (oldSystem)
+    // after bootstrap swapped global.System must evaluate in global scope so
+    // bundled modules resolve `System` dynamically against live global.System
+    // (e.g. `System.lint` in BrowserModel.save), while synchronous top-level
+    // registration still targets `loader`.
+    const prevSystem = G.System;
+    const prevSystemJS = G.SystemJS;
+    G.System = G.SystemJS = loader;
+    try {
+      (0, eval)(evalSource); // eslint-disable-line no-eval
+    } finally {
+      G.System = prevSystem;
+      G.SystemJS = prevSystemJS;
+    }
   } else {
     // Evaluate with loader bound lexically to both System and SystemJS so isolated
     // getSystem(...) instances never collide on global.System or lastRegister.
     const fn = new Function('System', 'SystemJS', evalSource); // eslint-disable-line no-new-func
-    fn.call(loader.global, loader, loader);
+    fn.call(G, loader, loader);
   }
   const registration = loader.getRegister(url);
   if (!registration) {
