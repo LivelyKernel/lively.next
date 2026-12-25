@@ -182,6 +182,18 @@ export function instrumentStaticSystemJS (system) {
 
   const _origGet = system.get ? system.get.bind(system) : () => {};
   system.get = (id, recorder = true) => (lively.FreezerRuntime && lively.FreezerRuntime.get(id, recorder)) || _origGet(id);
+  if (!system.registry && typeof system.has === 'function') {
+    system.registry = {
+      has: key => system.has(key),
+      get: key => system.get(key),
+      set: (key, mod) => system.set(key, mod),
+      delete: key => system.delete(key),
+      keys: () => Array.from(system.entries(), ([k]) => k)[Symbol.iterator](),
+      values: () => Array.from(system.entries(), ([, v]) => v)[Symbol.iterator](),
+      entries: () => system.entries(),
+      [Symbol.iterator]: () => system.entries()
+    };
+  }
   const _origDecanonicalize = system.decanonicalize ? system.decanonicalize.bind(system) : (id) => id;
   system.decanonicalize = (id) =>
     lively.FreezerRuntime ? lively.FreezerRuntime.decanonicalize(id) : _origDecanonicalize(id);

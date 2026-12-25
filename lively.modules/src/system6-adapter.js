@@ -3,7 +3,7 @@ import { obj, string, promise } from 'lively.lang';
 import { emit } from 'lively.notifications';
 import { isURL, join, urlResolve } from './url-helpers.js';
 import { classHolder } from './cycle-breaker.js';
-import { _require } from './nodejs.js';
+import { _require, _resolve } from './nodejs.js';
 import { createSystemNodeRequire } from './system6-boot.js';
 
 const toStringTag = typeof Symbol !== 'undefined' && Symbol.toStringTag;
@@ -587,22 +587,34 @@ function evaluateCjsModule (loader, url, source, metadata) {
           const ns = depValues[depIdx];
           return ns.__useDefault ? ns.default : ns;
         }
-        const depId = loader.decanonicalize(depName, url);
-        const loaded = loader.get(depId);
-        if (loaded) return loaded.__useDefault ? loaded.default : loaded;
+        let depId = depName;
+        try {
+          depId = loader.decanonicalize(depName, url);
+          const loaded = loader.get(depId);
+          if (loaded) return loaded.__useDefault ? loaded.default : loaded;
+        } catch (_) {}
         if (isNode && loader._nodeRequire) {
           return _require(mod, depName);
         }
         throw new Error(`[lively.modules] CJS require("${depName}") failed in ${url}: module ${depId} is not loaded`);
       };
+      if (isNode && loader._nodeRequire) {
+        localRequire.resolve = (depName) => _resolve(mod, depName);
+      }
 
       let evalSource = String(source);
       if (evalSource.indexOf('//# sourceURL=') < 0) {
         evalSource += `\n//# sourceURL=${url}`;
       }
 
-      const filename = url.startsWith('file://') ? url.slice('file://'.length) : url;
-      const dirname = filename.slice(0, Math.max(0, filename.lastIndexOf('/')));
+      let filename = url.startsWith('file://') ? url.slice('file://'.length) : url;
+      let dirname = filename.slice(0, Math.max(0, filename.lastIndexOf('/')));
+      if (isNode && loader._nodeRequire && url.startsWith('file://')) {
+        try {
+          filename = loader._nodeRequire('node:url').fileURLToPath(url);
+          dirname = loader._nodeRequire('node:path').dirname(filename);
+        } catch (_) {}
+      }
 
       const fn = new Function('require', 'exports', 'module', '__filename', '__dirname', 'System', 'SystemJS', evalSource); // eslint-disable-line no-new-func
       fn.call(cjsModule.exports, localRequire, cjsModule.exports, cjsModule, filename, dirname, loader, loader);
@@ -695,10 +707,15 @@ export function wrapRegistrationForLively (loader, url, registration, metadata) 
       const result = _export(nameOrObj, value);
       if (record.exports) {
         if (typeof nameOrObj === 'string') {
-          if (record.exports[nameOrObj] !== value) record.exports[nameOrObj] = value;
+          if (!Object.prototype.hasOwnProperty.call(record.exports, nameOrObj) || record.exports[nameOrObj] !== value) {
+            record.exports[nameOrObj] = value;
+          }
         } else if (nameOrObj && typeof nameOrObj === 'object') {
           for (const k in nameOrObj) {
-            if (record.exports[k] !== nameOrObj[k]) record.exports[k] = nameOrObj[k];
+            if (!Object.prototype.hasOwnProperty.call(nameOrObj, k)) continue;
+            if (!Object.prototype.hasOwnProperty.call(record.exports, k) || record.exports[k] !== nameOrObj[k]) {
+              record.exports[k] = nameOrObj[k];
+            }
           }
         }
       }
@@ -854,6 +871,19 @@ export function installSystem6Adapter (System, config = {}, pipeline = {}) {
     System.entries = function () {
       return protoEntries.call(this);
     };
+
+    if (!System.registry) {
+      System.registry = {
+        has: key => System.has(key),
+        get: key => System.get(key),
+        set: (key, mod) => System.set(key, mod),
+        delete: key => System.delete(key),
+        keys: () => Array.from(System.entries(), ([k]) => k)[Symbol.iterator](),
+        values: () => Array.from(System.entries(), ([, v]) => v)[Symbol.iterator](),
+        entries: () => System.entries(),
+        [Symbol.iterator]: () => System.entries()
+      };
+    }
 
     System.prepareImport = function () {
       return Promise.resolve();
@@ -1126,8 +1156,11 @@ export function installSystem6Adapter (System, config = {}, pipeline = {}) {
         loadObj.source = await pipeline.customTranslate.call(loader, loadObj);
       }
 
-      const isSystemRegisterSource = (src) =>
-        /^\s*(?:BootstrapSystem\._currentFile\s*=[^;]+;\s*)?(?:System|SystemJS|BootstrapSystem)\.register\s*\(/.test(src);
+      const isSystemRegisterSource = (src) => {
+        const head = stripCommentsForFormatDetect(src.slice(0, 2000))
+          .replace(/^(?:\s*['"](?:use strict|format (?:register|system))['"]\s*;?)+/, '');
+        return /^\s*(?:BootstrapSystem\._currentFile\s*=[^;]+;\s*)?(?:System|SystemJS|BootstrapSystem)\.register\s*\(/.test(head);
+      };
 
       let format = loadObj.metadata.format;
       if (!format && typeof loadObj.source === 'string') {

@@ -19,8 +19,10 @@ import { searchInSource } from './search.js';
 const nativeCodeRe = /\[native code\]/;
 
 export const detectModuleFormat = (function () {
-  const esmFormatCommentRegExp = /['"]format (esm|es6)['"];/;
-  const cjsFormatCommentRegExp = /['"]format cjs['"];/;
+  // Match SystemJS format directives only in a file's leading directive prologue
+  // (after optional hashbang, comments, and "use strict"), never inside string
+  // literals embedded in module code (e.g. test fixtures).
+  const leadingFormatDirectiveRegExp = /^(?:(?:#![^\n]*\n)|(?:\s*\/\/[^\n]*\n)|(?:\s*\/\*[\s\S]*?\*\/)|(?:\s*['"]use strict['"]\s*;?))*\s*['"]format (esm|es6|cjs|register|system|global)['"]\s*;?/;
   // Stolen from SystemJS
   const esmRegEx = /(^\s*|[}\);\n]\s*)(import\s*(['"]|(\*\s*as\s+)?[^"'\(\)\n;]+\s+from\s*['"]|\{)|export\s*\*\s*from\s*["']|export\s*(\{|default|function|class|var|const|let|async\s+function))/;
 
@@ -30,8 +32,13 @@ export const detectModuleFormat = (function () {
       return metadata.format;
     }
 
-    if (esmFormatCommentRegExp.test(source.slice(0, 5000))) return 'esm';
-    if (cjsFormatCommentRegExp.test(source.slice(0, 5000))) { return 'cjs'; }
+    const directiveMatch = source.slice(0, 5000).match(leadingFormatDirectiveRegExp);
+    if (directiveMatch) {
+      const fmt = directiveMatch[1];
+      if (fmt === 'es6') return 'esm';
+      if (fmt === 'system') return 'register';
+      return fmt;
+    }
 
     const matches = [...source.matchAll(new RegExp(esmRegEx.source, 'g'))];
     if (matches.length) {

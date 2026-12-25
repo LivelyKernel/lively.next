@@ -27,6 +27,8 @@ describe('module format detection', () => {
     expect(detectModuleFormat('export default 42;', { format: 'cjs' })).equals('cjs');
     expect(detectModuleFormat('"format cjs"; exports.source = `}export default 42`;')).equals('cjs');
     expect(detectModuleFormat('"format esm"; const value = 42;')).equals('esm');
+    expect(detectModuleFormat('"format register";\nSystem.register([], function () { return { execute () {} }; });')).equals('register');
+    expect(detectModuleFormat('/* comment */\nimport x from "./y.js";\nconst fixture = `"format register";`;')).equals('esm');
   });
 
   it('preserves SystemJS detection of AMD and register wrappers', () => {
