@@ -327,10 +327,10 @@ export default class LivelyRollup {
   }
 
   /**
-   * Wether or not we need the (soon to be replaced) 0.21 version of SystemJS instead of SystemJS 6.x.x.
+   * All frozen and resurrection builds now run on SystemJS 6.x.
    */
   get needsOldSystem () {
-    return this.isResurrectionBuild || !this.excludedModules.includes('lively.modules');
+    return false;
   }
 
   /**
@@ -1455,28 +1455,23 @@ export default class LivelyRollup {
     }
 
     if (systemJsEnabled) {
-      // we can use the stripped down https://raw.githubusercontent.com/systemjs/systemjs/master/dist/s.js
-      // however that does not allow us to transition to the dynamic lively.modules system
-      // so we can only utilize s.js in case we do not want to resurrect
-      if (this.needsOldSystem) {
-        code += await resource(this.resolver.ensureFileFormat(this.resolver.normalizeFileName('lively.freezer/src/util/system.0.21.js'))).read();
-      } else {
-        code += await resource(this.resolver.ensureFileFormat(this.resolver.normalizeFileName('lively.freezer/src/util/system.6.js'))).read();
-      }
-      // stub the globals
+      code += await resource(this.resolver.ensureFileFormat(this.resolver.normalizeFileName('lively.freezer/src/util/system.6.js'))).read();
+      // stub the globals and resurrection helpers on SystemJS 6
       code += `(${instrumentStaticSystemJS.toString()})(System);\n`;
 
-      if (this.needsOldSystem) { // for the time being and where we are still tied to old SystemJS
-        for (const id of this.excludedModules.concat(this.asBrowserModule ? ['fs', 'events'] : [])) {
+      // generate an import map for excluded modules (and resurrection class runtime)
+      const excluded = this.excludedModules.concat(this.asBrowserModule ? ['fs', 'events'] : []);
+      const importEntries = excluded.map(id => `${JSON.stringify(id)}: "./@empty.js"`);
+      if (this.isResurrectionBuild) {
+        importEntries.push('"livelyClassesRuntime.js": "./livelyClassesRuntime.js"');
+      }
+      importMap = '<script type="systemjs-importmap">\n{\n"imports": {\n';
+      importMap += importEntries.join(',\n');
+      importMap += '\n  }\n}\n</script>';
+      if (this.isResurrectionBuild) {
+        for (const id of excluded) {
           code += `System.set(${JSON.stringify(id)}, System.newModule({ default: {} }));\n`;
         }
-      } else {
-        // generate a import map
-        importMap = '<script type="systemjs-importmap">\n{\n"imports": {\n';
-        importMap += this.excludedModules
-          .concat(this.asBrowserModule ? ['fs', 'events'] : [])
-          .map(id => `${JSON.stringify(id)}: "./@empty.js"`).join(',\n');
-        importMap += '\n  }\n}\n</script>';
       }
     } else {
       for (const id of this.excludedModules) {

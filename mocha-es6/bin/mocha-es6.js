@@ -1,7 +1,8 @@
 #!/usr/bin/env -S node --experimental-import-meta-resolve
 
 /*global require, process, __dirname*/
-global.System = require("systemjs")
+var systemjsMod = require("systemjs");
+global.System = systemjsMod.System || systemjsMod;
 
 var modules   = require("lively.modules")
 var resource  = require("lively.resources").resource;

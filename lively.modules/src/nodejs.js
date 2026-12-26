@@ -10,23 +10,41 @@ function fileURLToPathname (url) {
   return decodedPath.replace(/^\/([a-z]:\/)/i, '$1').replace(/\\/g, '/');
 }
 
+function toNodeFilename (System, url) {
+  if (!url.startsWith('file://')) return url;
+  try {
+    const urlMod = System?._nodeRequire?.('node:url');
+    if (typeof urlMod?.fileURLToPath === 'function') return urlMod.fileURLToPath(url);
+  } catch (_) {}
+  return fileURLToPathname(url);
+}
+
 function ensureParent (currentModule, name, parent) {
   if (parent) return parent;
 
   let { id, System } = currentModule;
-  let idForNode = id.startsWith('file://') ? fileURLToPathname(id) : id;
+  let idForNode = toNodeFilename(System, id);
   let module = System._nodeRequire('module');
+  let path = System._nodeRequire('node:path');
 
-  parent = module.Module._cache[id];
+  parent = module.Module._cache[id] || module.Module._cache[idForNode];
   if (parent) return parent;
-  parent = { id: idForNode, filename: idForNode, paths: [] };
+  const paths = typeof module.Module._nodeModulePaths === 'function'
+    ? module.Module._nodeModulePaths(path.dirname(idForNode)).slice()
+    : [];
+  parent = { id: idForNode, filename: idForNode, paths };
   let p = currentModule.package();
-  if (p) parent.paths.push(resource(p.url).join('node_modules/').path());
+  if (p) {
+    const pkgNodeModules = toNodeFilename(System, resource(p.url).join('node_modules/').url);
+    if (pkgNodeModules && !parent.paths.includes(pkgNodeModules)) {
+      parent.paths.unshift(pkgNodeModules);
+    }
+  }
   return parent;
 }
 
 function relative (module, name) {
-  return fileURLToPathname(resource(module.id).parent().join(name).url);
+  return toNodeFilename(module.System, resource(module.id).parent().join(name).url);
 }
 
 export function _require (currentModule, name, parent) {

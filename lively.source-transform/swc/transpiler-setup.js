@@ -250,16 +250,8 @@ export async function setupSwcTranspiler (System) {
     return result.code;
   }
 
-  // Override the translate hook.
-  // SystemJS 0.21 with the lively.fetch loader plugin routes transpilation
-  // through the registered transpiler module, NOT through System.translate
-  // directly. We need to override both.
-  System.translate = async (load, opts) => swcTranslate.call(System, load, opts);
-  System._loader.transpilerPromise = Promise.resolve({ translate: swcTranslate });
-
-  // Register the SWC transpiler module with SWC's translate.
-  // System.newModule() returns a frozen namespace, so we can't mutate it —
-  // we must replace the whole module registration.
+  // Override the translate hook and register the SWC transpiler module.
+  System.translate = async function (load, opts) { return await swcTranslate.call(this, load, opts); };
   System.set(swcTranspilerId, System.newModule({
     default: SwcBrowserTranspiler,
     translate: swcTranslate

@@ -15,7 +15,8 @@ if (process.argv[2] !== '--child') {
 } else {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const require = createRequire(import.meta.url);
-  globalThis.System = require('systemjs');
+  const systemjsMod = require('systemjs');
+  globalThis.System = systemjsMod.System || systemjsMod;
   const { setupSystem } = await import('lively.installer');
   const runtime = fs.mkdtempSync(path.join(os.tmpdir(), 'lively parser runtime ~ '));
   try {

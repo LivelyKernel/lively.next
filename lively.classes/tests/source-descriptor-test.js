@@ -24,10 +24,11 @@ describe('source descriptors', function () {
   beforeEach(async () => {
     S = getSystem('test', { baseURL: testDir });
     const transpiler = System.transpiler;
-    S.set(transpiler, System.get(transpiler));
-    S.config({ transpiler });
-    S._loader.transpilerPromise = System._loader.transpilerPromise;
-    S.translate = async (load, opts) => await System.translate.bind(S)(load, opts);
+    if (transpiler) {
+      S.set(transpiler, System.get(transpiler));
+      S.config({ transpiler });
+    }
+    S.translate = async function (load, opts) { return await System.translate.call(this, load, opts); };
     S._scripting = System._scripting;
     await createFiles(testDir, testResources);
     await importPackage(S, 'project1');

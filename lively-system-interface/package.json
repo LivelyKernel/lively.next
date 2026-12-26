@@ -14,7 +14,7 @@
   },
   "devDependencies": {
     "mocha-es6": "workspace:*",
-    "systemjs": "^0.21.6",
+    "systemjs": "^6.15.1",
     "babel-core": "^6.16.0",
     "babel-plugin-external-helpers": "^6.8.0",
     "babel-plugin-syntax-object-rest-spread": "^6.13.0",

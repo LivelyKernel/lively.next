@@ -161,12 +161,9 @@ export function runEval (System, code, options) {
   options.targetModule = targetModule;
 
   if (format) {
-    let meta = System.getConfig().meta[targetModule];
-    if (!meta) meta = {};
-    if (!meta[targetModule]) meta[targetModule] = {};
-    if (!meta[targetModule].format) {
-      meta[targetModule].format = format;
-      System.config(meta);
+    let meta = System.getConfig().meta?.[targetModule];
+    if (!meta?.format) {
+      System.config({ meta: { [targetModule]: { format } } });
     }
   }
 

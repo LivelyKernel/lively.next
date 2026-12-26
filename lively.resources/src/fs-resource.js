@@ -4,7 +4,7 @@ import Resource from './resource.js';
 import Reference from './reference.js';
 import { AbstractStore, checkAborted } from './store.js';
 import { NodeWritableSink, decodeUTF8 } from './streams.js';
-import { windowsURLPrefixRe, windowsRootPathRe, ensurePlatformIndependentCharacters } from './helpers.js';
+import { windowsURLPrefixRe, windowsRootPathRe, ensurePlatformIndependentCharacters, withRelativePartsResolved } from './helpers.js';
 import { parallel } from 'lively.lang/promise.js';
 
 export function fileURLToPathname (url) {
@@ -126,6 +126,26 @@ export class NodeJSFileResource extends Resource {
   constructor (url, opts = {}) { super(url, { ...opts, store: opts?.store || defaultFileStore }); }
   get isNodeJSFileResource () { return true; }
   path () { return fileURLToPathname(this.url); }
+
+  root () {
+    if (this.isRoot()) return this;
+    const parsed = new URL(this.url);
+    return this.newResource(`file://${parsed.host}/`);
+  }
+
+  schemeAndHost () {
+    const parsed = new URL(this.url);
+    return `file://${parsed.host}`;
+  }
+
+  withRelativePartsResolved () {
+    const parsed = new URL(this.url);
+    const resolvedPathname = withRelativePartsResolved(parsed.pathname);
+    const resolvedURL = `file://${parsed.host}${resolvedPathname}${parsed.search}${parsed.hash}`;
+    if (resolvedURL === this.url) return this;
+    return this.newResource(resolvedURL);
+  }
+
   stat () { return this.store.rawStat(this.ref, this._storeOpts()); }
   async isEmptyDirectory () { return (await this.dirList()).length === 0; }
 

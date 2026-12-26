@@ -26,7 +26,11 @@ async function moduleSourceChangeEsm (System, moduleId, newSource, options) {
   // evaluate the module source, to get the register module object with execute
   // and setters fields
   let _exports = (name, val) => scheduleModuleExportsChange(System, load.name, name, val, true);
-  let declared = updateData.declare(_exports);
+  let _context = {
+    import: (importId) => System.import(importId, load.name),
+    meta: System.createContext ? System.createContext(load.name) : { url: load.name }
+  };
+  let declared = updateData.declare(_exports, _context);
 
   debug && console.log('[lively.vm es6] sourceChange of %s with deps', load.name, updateData.localDeps);
 
@@ -42,28 +46,26 @@ async function moduleSourceChangeEsm (System, moduleId, newSource, options) {
     deps.push({ name: depName, fullname: depId, module: depModule, exports });
   }
 
-  // hmm... for house keeping... not really needed right now, though
-  let prevLoad = System.loads && System.loads[load.name];
-  if (prevLoad) {
-    prevLoad.deps = deps.map(ea => ea.name);
-    prevLoad.depMap = deps.reduce((map, dep) => { map[dep.name] = dep.fullname; return map; }, {});
-    if (prevLoad.metadata && prevLoad.metadata.entry) {
-      prevLoad.metadata.entry.deps = prevLoad.deps;
-      prevLoad.metadata.entry.normalizedDeps = deps.map(ea => ea.fullname);
-      prevLoad.metadata.entry.declare = updateData.declare;
+  // Update record deps/depMap/setters cleanly when imports were added, removed, or reordered
+  let mod = classHolder.module(System, load.name);
+  let record = mod.ensureRecord();
+  if (record) {
+    record.deps = deps.map(ea => ea.name);
+    record.depMap = deps.reduce((map, dep) => { map[dep.name] = dep.fullname; return map; }, {});
+    record.setters = (declared.setters || []).slice();
+    record.execute = declared.execute;
+    if (record.metadata?.entry) {
+      record.metadata.entry.deps = record.deps;
+      record.metadata.entry.normalizedDeps = deps.map(ea => ea.fullname);
+      record.metadata.entry.declare = updateData.declare;
     }
   }
 
-  let mod = classHolder.module(System, load.name);
-  let record = mod.record();
-
-  // 1. update the record so that when its dependencies change and cause a
-  // re-execute, the correct code (new version) is run
+  // 1. Ensure dependency records exist
   deps.forEach((ea, i) => mod.addDependencyToModuleRecord(ea.module, declared.setters[i]));
-  if (record) record.execute = declared.execute;
 
   // 2. run setters to populate imports
-  deps.forEach((d, i) => declared.setters[i](d.exports));
+  deps.forEach((d, i) => declared.setters[i]?.(d.exports));
 
   // 3. execute module body
   return declared.execute();

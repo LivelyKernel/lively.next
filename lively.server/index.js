@@ -5,7 +5,8 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 const require = createRequire(import.meta.url);
-globalThis.System = require('systemjs');
+const systemjsMod = require('systemjs');
+globalThis.System = systemjsMod.System || systemjsMod;
 const [modules, { resource }, { setupSystem }, { Generator }] = await Promise.all([
   import('lively.modules'),
   import('lively.resources'),

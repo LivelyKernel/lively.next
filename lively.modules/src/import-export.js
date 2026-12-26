@@ -29,52 +29,92 @@ function updateModuleExports (System, moduleId, keysAndValues) {
   let debug = System.debug;
   module(System, moduleId).updateRecord((record) => {
     let newExports = []; let existingExports = [];
+    const liveNs = System.get(moduleId);
+    if (!record.exports) record.exports = {};
+    if (liveNs && record.exports === liveNs) {
+      // Keep record.exports as a plain object separate from SystemJS 6's Module namespace
+      const plain = {};
+      for (const k of Object.keys(liveNs)) plain[k] = liveNs[k];
+      record.exports = plain;
+    }
 
-    Object.keys(keysAndValues).forEach(name => {
-      let value = keysAndValues[name];
-      debug && console.log('[lively.vm es6 updateModuleExports] %s export %s = %s', moduleId, name, String(value).slice(0, 30).replace(/\n/g, '') + '...');
+    const notifiedImporters = new Set();
+    record._notifiedImporters = notifiedImporters;
+    try {
+      Object.keys(keysAndValues).forEach(name => {
+        let value = keysAndValues[name];
+        debug && console.log('[lively.vm es6 updateModuleExports] %s export %s = %s', moduleId, name, String(value).slice(0, 30).replace(/\n/g, '') + '...');
 
-      let isNewExport = !(name in record.exports);
-      if (isNewExport) record.__lively_modules__.evalOnlyExport[name] = true;
-      // var isEvalOnlyExport = record.__lively_vm__.evalOnlyExport[name];
-      record.exports[name] = value;
+        let isNewExport = !(name in record.exports);
+        if (isNewExport) record.__lively_modules__.evalOnlyExport[name] = true;
 
-      if (isNewExport) newExports.push(name);
-      else existingExports.push(name);
-    });
+        if (typeof record._export === 'function') {
+          // Updates live SystemJS 6 namespace (load.n) directly AND notifies
+          // SystemJS-linked importer setters.
+          record._export(name, value);
+        } else {
+          record.exports[name] = value;
+        }
 
-    // if it's a new export we don't need to update dependencies, just the
-    // module itself since no depends know about the export...
-    // HMM... what about *-imports?
-    if (newExports.length) {
+        if (isNewExport) newExports.push(name);
+        else existingExports.push(name);
+      });
+    } finally {
+      record._notifiedImporters = null;
+    }
+
+    // If module was registered without SystemJS 6 _export (e.g. virtual module
+    // created via runEval or System.set), keep System.get(moduleId) in sync with
+    // both new and updated exports while keeping record.exports a plain object.
+    if (typeof record._export !== 'function' && (newExports.length || existingExports.length)) {
       let m = System.get(moduleId);
-      if (Object.isFrozen(m)) {
-        console.warn('[lively.vm es6 updateModuleExports] Since module %s is frozen a new module object was installed in the system. Note that only(!) exisiting module bindings are updated. New exports that were added will only be available in already loaded modules after those are reloaded!', moduleId);
-        System.set(moduleId, System.newModule(record.exports));
-      } else {
-        debug && console.log('[lively.vm es6 updateModuleExports] adding new exports to %s', moduleId);
-        newExports.forEach(name => {
-          Object.defineProperty(m, name, {
-            configurable: false,
+      const allChanged = newExports.concat(existingExports);
+      if (!m || Object.isFrozen(m)) {
+        if (m && Object.isFrozen(m)) {
+          console.warn('[lively.vm es6 updateModuleExports] Since module %s is frozen a new module object was installed in the system. Note that only(!) exisiting module bindings are updated. New exports that were added will only be available in already loaded modules after those are reloaded!', moduleId);
+        }
+        const ns = System.newModule({});
+        for (const name of Object.keys(record.exports)) {
+          Object.defineProperty(ns, name, {
+            configurable: true,
             enumerable: true,
             get () { return record.exports[name]; },
             set () { throw new Error('exports cannot be changed from the outside'); }
           });
+        }
+        System.set(moduleId, ns);
+      } else {
+        debug && console.log('[lively.vm es6 updateModuleExports] updating exports on %s', moduleId);
+        allChanged.forEach(name => {
+          const desc = Object.getOwnPropertyDescriptor(m, name);
+          if (desc && typeof desc.get === 'function') return;
+          if (!desc || desc.configurable) {
+            Object.defineProperty(m, name, {
+              configurable: true,
+              enumerable: true,
+              get () { return record.exports[name]; },
+              set () { throw new Error('exports cannot be changed from the outside'); }
+            });
+          } else if (desc.writable) {
+            m[name] = record.exports[name];
+          }
         });
       }
     }
 
-    if (existingExports.length) {
-      debug && console.log('[lively.vm es6 updateModuleExports] updating %s dependents of %s', record.importers.length, moduleId);
-      for (let i = 0, l = record.importers.length; i < l; i++) {
-        let importerModule = record.importers[i];
+    if (existingExports.length || newExports.length) {
+      const importers = record.importers || [];
+      debug && console.log('[lively.vm es6 updateModuleExports] updating %s dependents of %s', importers.length, moduleId);
+      for (let i = 0, l = importers.length; i < l; i++) {
+        let importerModule = importers[i];
         let importerIndex;
+        if (notifiedImporters.has(importerModule.name)) continue;
         if (!importerModule.locked) {
           // via the module bindings to importer modules we refresh the values
           // bound in those modules by triggering the setters defined in the
           // records of those modules
-          let found = importerModule.dependencies.some((dep, i) => {
-            importerIndex = i;
+          let found = importerModule.dependencies.some((dep, idx) => {
+            importerIndex = idx;
             return dep && dep.name === record.name;
           });
 
@@ -91,8 +131,11 @@ function updateModuleExports (System, moduleId, keysAndValues) {
             const setter = importerModule.setters && importerModule.setters[importerIndex];
             if (typeof setter !== 'function') continue;
             module(System, importerModule.name).evaluationStart();
-            setter(record.exports);
-            module(System, importerModule.name).evaluationEnd();
+            try {
+              setter(record.exports);
+            } finally {
+              module(System, importerModule.name).evaluationEnd();
+            }
           }
         }
       }

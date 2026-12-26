@@ -218,13 +218,20 @@ function installMochaEs6ModuleExecute (load, executable, options = {}) {
 export function installSystemInstantiateHook () {
   let name = 'mochaEs6TestInstantiater';
   if (modules.isHookInstalled('instantiate', name)) return;
-  modules.installHook('instantiate', async function mochaEs6TestInstantiater (proceed, load) {
-    await proceed(load);
-    System.REGISTER_INTERNAL.records[load.name].linkRecord.instantiatePromise.then(async (link) => {
-      if (await isMochaTestLoad(load, link.linkRecord)) {
-        installMochaEs6ModuleExecute(load, link.linkRecord);
+  modules.installHook('instantiate', async function mochaEs6TestInstantiater (proceed, url, firstParentUrl) {
+    const registration = await proceed(url, firstParentUrl);
+    if (!Array.isArray(registration) || typeof registration[1] !== 'function') return registration;
+    const [deps, declare] = registration;
+    if (!await isMochaTestLoad({ name: url }, { dependencies: deps })) return registration;
+    const wrappedDeclare = function (_export, _context) {
+      const declared = declare(_export, _context);
+      if (declared && typeof declared.execute === 'function') {
+        const origExecute = declared.execute;
+        declared.execute = () => recordTestsWhile(url, origExecute);
       }
-    });
+      return declared;
+    };
+    return [deps, wrappedDeclare];
   });
   console.log('[mocha-es6] System.instantiate hook installed to allow loading mocha tests');
 }

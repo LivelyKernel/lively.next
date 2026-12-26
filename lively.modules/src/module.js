@@ -19,8 +19,10 @@ import { searchInSource } from './search.js';
 const nativeCodeRe = /\[native code\]/;
 
 export const detectModuleFormat = (function () {
-  const esmFormatCommentRegExp = /['"]format (esm|es6)['"];/;
-  const cjsFormatCommentRegExp = /['"]format cjs['"];/;
+  // Match SystemJS format directives only in a file's leading directive prologue
+  // (after optional hashbang, comments, and "use strict"), never inside string
+  // literals embedded in module code (e.g. test fixtures).
+  const leadingFormatDirectiveRegExp = /^(?:(?:#![^\n]*\n)|(?:\s*\/\/[^\n]*\n)|(?:\s*\/\*[\s\S]*?\*\/)|(?:\s*['"]use strict['"]\s*;?))*\s*['"]format (esm|es6|cjs|register|system|global)['"]\s*;?/;
   // Stolen from SystemJS
   const esmRegEx = /(^\s*|[}\);\n]\s*)(import\s*(['"]|(\*\s*as\s+)?[^"'\(\)\n;]+\s+from\s*['"]|\{)|export\s*\*\s*from\s*["']|export\s*(\{|default|function|class|var|const|let|async\s+function))/;
 
@@ -30,8 +32,13 @@ export const detectModuleFormat = (function () {
       return metadata.format;
     }
 
-    if (esmFormatCommentRegExp.test(source.slice(0, 5000))) return 'esm';
-    if (cjsFormatCommentRegExp.test(source.slice(0, 5000))) { return 'cjs'; }
+    const directiveMatch = source.slice(0, 5000).match(leadingFormatDirectiveRegExp);
+    if (directiveMatch) {
+      const fmt = directiveMatch[1];
+      if (fmt === 'es6') return 'esm';
+      if (fmt === 'system') return 'register';
+      return fmt;
+    }
 
     const matches = [...source.matchAll(new RegExp(esmRegEx.source, 'g'))];
     if (matches.length) {
@@ -69,9 +76,9 @@ export function isModuleLoaded (System, name, isNormalized = false) {
 }
 
 function getImportersOfModule (System, rec) {
-  return Object.values(System.loads)
-    .filter(r => !r.key.endsWith('.json'))
-    .map(r => Object.values(r.depMap).find(url => url === rec.key) && ModuleInterface.sanitizeRecord(r, System))
+  return Object.values(System.loads || {})
+    .filter(r => r && r.key && !r.key.endsWith('.json'))
+    .map(r => r.depMap && Object.values(r.depMap).find(url => url === rec.key) && ModuleInterface.sanitizeRecord(r, System))
     .filter(Boolean);
 }
 
@@ -88,6 +95,7 @@ export async function updateBundledModules (system, modulesToUpdate) {
   const R = lively.FreezerRuntime || lively.frozenModules;
   const { oldSystem: S, registry } = R;
   for (let m of modulesToUpdate) {
+    if (!m) continue;
     let mod = S['__lively.modules__loadedModules'][m];
     if (!mod) {
       S.delete(m);
@@ -102,7 +110,7 @@ export async function updateBundledModules (system, modulesToUpdate) {
   // finally update the frozen records that require update
   for (let m in registry) {
     if (registry[m].updateRecord) {
-      const realignedId = m.startsWith('esm://') ? m : string.joinPath(system.baseURL, m);
+      const realignedId = /^(?:esm|https?):\/\//i.test(m) ? m : string.joinPath(system.baseURL, m);
       const mod = module(system, realignedId);
       if (!mod._frozenModule) continue;
       system.set(realignedId, system.newModule(R.exportsOf(m)));
@@ -205,8 +213,12 @@ class ModuleInterface {
   }
 
   metadata () {
-    const load = this.System.REGISTER_INTERNAL?.records ? this.System.REGISTER_INTERNAL.records[this.id] : null;
-    return load ? load.metadata : null;
+    const load = this.System.loads?.[this.id];
+    const configuredMeta = this.System.getMeta ? this.System.getMeta(this.id) : this.System.meta?.[this.id];
+    if (load?.metadata || configuredMeta) {
+      return Object.assign({}, configuredMeta || {}, load?.metadata || {});
+    }
+    return null;
   }
 
   environment () {
@@ -244,20 +256,23 @@ class ModuleInterface {
     const oldMeta = this.metadata();
     const meta = oldMeta ? Object.assign(oldMeta, addedMeta) : addedMeta;
     System.config({ meta: { [id]: meta } });
+    if (System.loads?.[id]) {
+      System.loads[id].metadata = Object.assign(System.loads[id].metadata || {}, addedMeta);
+    }
     return System.meta[id];
   }
 
   format () {
     // assume esm by default
     const meta = this.metadata();
-    if (meta && meta.load.format) return meta.load.format;
+    if (meta && (meta.format || meta.load?.format)) return meta.format || meta.load.format;
     if (this._source) return detectModuleFormat(this._source);
     return this._frozenModule ? 'esm' : 'global';
   }
 
   setFormat (format) {
     const meta = this.metadata();
-    if (meta && meta.load.format) delete meta.load.format;
+    if (meta?.load?.format) delete meta.load.format;
     return this.addMetadata({ format });
   }
 
@@ -470,15 +485,17 @@ class ModuleInterface {
 
       if (!hasDepenency) {
         record.deps.push(dependencyRecord.key);
+        record.depMap[dependencyRecord.key] = dependencyRecord.key;
       } else if (dependencyRecord !== record.dependencies[depIndex] /* happens when a dep is reloaded */) {
         record.deps.splice(depIndex, 1, dependencyRecord.key);
+        record.depMap[dependencyRecord.key] = dependencyRecord.key;
       }
 
       // setters are for updating module bindings, the position of the record
       // in dependencies should be the same as the position of the setter for that
       // dependency...
       if (!hasDepenency || !record.setters[depIndex]) {
-        record.setters[hasDepenency ? depIndex : record.dependencies.length - 1] = setter;
+        record.setters[hasDepenency ? depIndex : record.deps.length - 1] = setter;
       }
 
       // 2. update records of dependencies, so that they know about this module as an importer
@@ -987,22 +1004,33 @@ class ModuleInterface {
 
   static sanitizeRecord (rec, System) {
     if (!rec) return;
-    if (rec.name && rec.exports && rec.setters) return rec; // already sanitized
-    rec.name = rec.key;
-    if (!rec.hasOwnProperty('__lively_modules__')) { rec.__lively_modules__ = { evalOnlyExport: {} }; }
-    if (!rec.hasOwnProperty('exports')) rec.exports = System.REGISTER_INTERNAL.records[rec.key]?.linkRecord?.moduleObj || {};
-    if (!rec.hasOwnProperty('setters')) rec.setters = System.REGISTER_INTERNAL.records[rec.key]?.linkRecord?.setters || [];
-    if (!rec.hasOwnProperty('importers')) {
+    if (!rec.key && rec.name) rec.key = rec.name;
+    if (!rec.name && rec.key) rec.name = rec.key;
+    if (!Object.prototype.hasOwnProperty.call(rec, '__lively_modules__')) { rec.__lively_modules__ = { evalOnlyExport: {} }; }
+    if (!Object.prototype.hasOwnProperty.call(rec, 'deps')) rec.deps = [];
+    if (!Object.prototype.hasOwnProperty.call(rec, 'depMap')) rec.depMap = {};
+    if (!Object.prototype.hasOwnProperty.call(rec, 'exports') || !rec.exports) {
+      rec.exports = System.get(rec.key) || {};
+    }
+    if (!Object.prototype.hasOwnProperty.call(rec, 'setters')) rec.setters = [];
+    if (!Object.prototype.hasOwnProperty.call(rec, 'importers')) {
       Object.defineProperty(rec, 'importers', {
+        configurable: true,
         get: function () {
           return getImportersOfModule(System, rec);
         }
       });
     }
-    if (!rec.hasOwnProperty('dependencies')) {
+    if (!Object.prototype.hasOwnProperty.call(rec, 'dependencies')) {
       Object.defineProperty(rec, 'dependencies', {
+        configurable: true,
         get: function () {
-          return rec.deps?.map(dep => ModuleInterface.sanitizeRecord(System.loads[rec.depMap[dep]], System)) || []; // also ensure that the record is present
+          // IMPORTANT: Do NOT filter out undefined entries (e.g. @empty deps) —
+          // indices in `dependencies` must stay 1-to-1 aligned with `deps` and `setters`.
+          return rec.deps?.map(dep => {
+            const depKey = rec.depMap[dep] || dep;
+            return ModuleInterface.sanitizeRecord(System.loads?.[depKey], System);
+          }) || [];
         }
       });
     }
@@ -1010,7 +1038,25 @@ class ModuleInterface {
   }
 
   ensureRecord () {
-    return this.record();
+    const existing = this.record();
+    if (existing) return existing;
+    if (!this.System.loads) this.System.loads = {};
+    // If a prior System.import probe failed (e.g. virtual module), clear its failed load entry
+    if (this.System.has?.(this.id) && this.System.get(this.id) === null) {
+      this.System.delete(this.id);
+    }
+    const liveNs = this.System.get(this.id);
+    const rec = this.System.loads[this.id] = {
+      key: this.id,
+      name: this.id,
+      deps: [],
+      depMap: {},
+      setters: [],
+      exports: liveNs || {},
+      metadata: {},
+      __lively_modules__: { evalOnlyExport: {} }
+    };
+    return ModuleInterface.sanitizeRecord(rec, this.System);
   }
 
   record () {

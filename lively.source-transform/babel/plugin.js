@@ -1530,27 +1530,6 @@ export function setupBabelTranspiler (System) {
     ? (typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : globalThis)
     : (typeof global === 'undefined' ? globalThis : global);
   System.trace = true; // in order to harvest more metadata for lively.modules
-  if (System._nodeRequire) {
-    const Module = System._nodeRequire('module');
-    // wrap _load() such that it attaches the __esModule flag to each imported native module
-    // this ensures the interoperability to 0.21 SystemJS
-    const origLoad = Module._load;
-    // this also overrides native requires, which is not what we want really
-    Module._load = (...args) => {
-      let exports = origLoad(...args);
-      const isCoreModule = Module.isBuiltin(args[0]);
-      if (isCoreModule && !args[1].loaded && !exports.prototype) {
-        const newExports = Object.create(exports.prototype || {});
-        for (const key in Object.getOwnPropertyDescriptors(exports)) {
-          newExports[key] = exports[key];
-        }
-        if (!newExports.default) newExports.default = newExports;
-        newExports.__esModule = true;
-        return newExports;
-      }
-      return exports;
-    };
-  }
 
   function translate (load, opts) {
     const { code, map } = new BabelTranspiler(this, load.name, {}).transpileModule(load.source, {
@@ -1563,8 +1542,7 @@ export function setupBabelTranspiler (System) {
     return code;
   }
   System.set('lively.transpiler.babel', System.newModule({ default: BabelTranspiler, translate }));
-  System._loader.transpilerPromise = Promise.resolve({ translate });
-  System.translate = async (load, opts) => await translate.bind(System)(load, opts);
+  System.translate = async function (load, opts) { return await translate.call(this, load, opts); };
   System.config({
     transpiler: 'lively.transpiler.babel',
     babelOptions: {

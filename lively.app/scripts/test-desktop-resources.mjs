@@ -248,6 +248,47 @@ try {
     else process.env.LIVELY_PREBUILT_LIBRARY_SNAPSHOT = oldPrebuilt;
   }
   console.log('Native slow loading: builds a missing source archive and refreshes it on the next launch');
+
+  const WorldLoadingPlugin = (await import(pathToFileURL(path.join(root, 'lively.server/plugins/world-loading.js')).href)).default;
+  const plugin = new WorldLoadingPlugin();
+  const prevSystem = globalThis.System;
+  fs.mkdirSync(path.join(fixture, 'lively.freezer/loading-screen'), { recursive: true });
+  fs.writeFileSync(path.join(fixture, 'lively.freezer/loading-screen/index.html'), '<html>loading</html>');
+  globalThis.System = { baseURL };
+  try {
+    for (const [methodName, reqUrl, expectedUrl] of [
+      ['HEAD', '/projects/__JS_FILE_HASHES__', '/__JS_FILE_HASHES__'],
+      ['GET', '/projects/__JS_FILE_HASHES__', '/__JS_FILE_HASHES__'],
+      ['HEAD', '/worlds/__JS_FILE_HASHES__', '/__JS_FILE_HASHES__'],
+      ['HEAD', '/projects/index.js', '/lively.freezer/loading-screen/index.js']
+    ]) {
+      const req = { method: methodName, url: reqUrl };
+      let nextCalled = false;
+      await plugin.handleRequest(req, { writeHead () {}, end () {} }, () => { nextCalled = true; });
+      assert.equal(nextCalled, true, `${methodName} ${reqUrl} should call next()`);
+      assert.equal(req.url, expectedUrl, `${methodName} ${reqUrl} rewrite`);
+    }
+    let statusCode, body;
+    await plugin.handleRequest(
+      { method: 'HEAD', url: '/projects/load?name=demo' },
+      { writeHead (code) { statusCode = code; }, end (data) { body = data; } },
+      () => { throw new Error('HEAD /projects/load should respond directly'); }
+    );
+    assert.equal(statusCode, 200);
+    assert.equal(body, undefined);
+    let redirectCode, redirectHeaders;
+    await plugin.handleRequest(
+      { method: 'GET', url: '/projects/' },
+      { writeHead (code, headers) { redirectCode = code; redirectHeaders = headers; }, end () {} },
+      () => { throw new Error('GET /projects/ should redirect'); }
+    );
+    assert.equal(redirectCode, 301);
+    assert.equal(redirectHeaders.location, '/dashboard/');
+  } finally {
+    if (prevSystem === undefined) delete globalThis.System;
+    else globalThis.System = prevSystem;
+  }
+  console.log('WorldLoadingPlugin routes: /projects and /worlds handle HEAD and __JS_FILE_HASHES__');
 } finally {
   fs.rmSync(fixture, { recursive: true, force: true });
 }

@@ -1,19 +1,26 @@
 /* global System,process,self,WorkerGlobalScope,location,global */
 /* eslint-disable no-use-before-define */
-import { arr, obj, promise } from 'lively.lang';
+import './system6-boot.js';
+import { arr, obj } from 'lively.lang';
 import { remove as removeHook, install as installHook, isInstalled as isHookInstalled } from './hooks.js';
 import { classHolder } from './cycle-breaker.js';
 import { customTranslate, postCustomTranslate } from './instrumentation.js';
-import { wrapResource, fetchResource } from './resource.js';
-import { emit } from 'lively.notifications';
+import { detectModuleFormat } from './module.js';
+import { wrapResource } from './resource.js';
 import { join, urlResolve } from './url-helpers.js';
 import { resource } from 'lively.resources';
 import { resolveViaImportMap } from './import-map.js';
+import {
+  installSystem6Adapter,
+  unwrapSystemJS,
+  getGlobal,
+  normalizeCjsUseDefaultNamespace
+} from './system6-adapter.js';
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 
 function isBrowserRuntime (System) {
   try {
-    const env = System.get('@system-env');
+    const env = System?.get?.('@system-env');
     if (env?.browser || env?.nw) return true;
     if (env?.node) return false;
   } catch (_) {}
@@ -29,8 +36,8 @@ function isNwBrowserRuntime () {
 
 function isNodeRuntime (System) {
   try {
-    const env = System.get('@system-env');
-    return !!env?.node && !env?.browser && !env?.nw;
+    const env = System?.get?.('@system-env');
+    if (env) return !!env.node && !env.browser && !env.nw;
   } catch (_) {}
   return !isBrowserRuntime(System) &&
     typeof process !== 'undefined' &&
@@ -42,11 +49,7 @@ function usesNativeResolution (System, name, parent) {
     name !== '@empty' && !name.startsWith('@node/');
 }
 
-const GLOBAL = typeof window !== 'undefined'
-  ? window
-  : (typeof global !== 'undefined'
-      ? global
-      : (typeof self !== 'undefined' ? self : this));
+const GLOBAL = getGlobal();
 
 const defaultOptions = {
   notificationLimit: null
@@ -61,33 +64,20 @@ function isLivelyTranspiler (transpiler) {
   return livelyTranspilerIds.includes(transpiler);
 }
 
-function shouldUseLivelyFetch (System, load) {
-  if (isLivelyTranspiler(System.transpiler)) return true;
-  if (!isNodeRuntime(System)) return false;
-
-  try {
-    return !!System.resource(load.name).isNodeJSFileResource;
-  } catch (err) {
-    return false;
-  }
-}
-
 function safeAssign (proceed, ...args) {
   if (Object.isFrozen(args[0])) return args;
   return proceed(...args);
 }
 
 export function wrapModuleResolution (System) {
-  // System.resolve and System.prepareImport
   if (!isHookInstalled(Object, 'assign', 'safeAssign')) {
     installHook(Object, 'assign', safeAssign, 'safeAssign');
   }
 
+  // Note: System.resolve delegates to System.normalize on SystemJS 6, so only
+  // hook System.normalize (not both) to avoid double-running normalizeHook.
   if (!isHookInstalled(System, 'normalize', 'normalizeHook')) {
     installHook(System, 'normalize', normalizeHook, 'normalizeHook');
-  }
-  if (!isHookInstalled(System, 'resolve', 'normalizeHook')) {
-    installHook(System, 'resolve', normalizeHook, 'normalizeHook');
   }
   if (!isHookInstalled(System, 'import', 'importHook')) {
     installHook(System, 'import', importHook, 'importHook');
@@ -101,85 +91,15 @@ export function wrapModuleResolution (System) {
   if (!isHookInstalled(System, 'resolveSync', 'decanonicalizeHook')) {
     installHook(System, 'resolveSync', decanonicalizeHook, 'decanonicalizeHook');
   }
-  if (!isHookInstalled(System, 'newModule', 'newModule_volatile')) {
-    installHook(System, 'newModule', newModule_volatile, 'newModule_volatile');
-  }
-  if (!isHookInstalled(System, 'register', 'register_ownExports')) {
-    installHook(System, 'register', register_ownExports, 'register_ownExports');
-  }
-
-  if (!System.registry['REGISTRY']._originalRegistry) {
-    const { proxy: wrappedRegistry, revoke } = Proxy.revocable(System.registry['REGISTRY'], {
-      set: function (target, key, mod) {
-        if (moduleLoadPromises[key]) {
-          moduleLoadPromises[key].resolve(mod);
-          delete moduleLoadPromises[key];
-        }
-        target[key] = mod;
-        return true;
-      }
-    });
-    wrappedRegistry._revoke = revoke;
-    wrappedRegistry._originalRegistry = System.registry['REGISTRY'];
-    Object.getOwnPropertySymbols(System.registry).map(sym => {
-      if (System.registry[sym] === wrappedRegistry._originalRegistry) System.registry[sym] = wrappedRegistry;
-    });
-    System.registry['REGISTRY'] = wrappedRegistry;
-  }
-
-  if (!System['METADATA']._originalMetadata) {
-    System._loads = {};
-    const { proxy: wrappedMetadata, revoke } = Proxy.revocable(System['METADATA'], {
-      set: function (target, key, mod) {
-        if (typeof target[key] === 'undefined') { target[key] = mod; }
-        return true;
-      },
-      deleteProperty: function (target, key, mod) {
-        System.REGISTER_INTERNAL.records[key].metadata = target[key];
-        delete target[key];
-        return true;
-      }
-    });
-    wrappedMetadata._revoke = revoke;
-    wrappedMetadata._originalMetadata = System['METADATA'];
-    Object.getOwnPropertySymbols(System).map(sym => {
-      if (System[sym] === wrappedMetadata._originalMetadata) System[sym] = wrappedMetadata;
-    });
-    System['METADATA'] = wrappedMetadata;
-  }
 }
 
 export function unwrapModuleResolution (System) {
   removeHook(Object, 'assign', 'safeAssign');
   removeHook(System, 'normalize', 'normalizeHook');
-  removeHook(System, 'resolve', 'normalizeHook');
   removeHook(System, 'import', 'importHook');
   removeHook(System, 'decanonicalize', 'decanonicalizeHook');
   removeHook(System, 'normalizeSync', 'decanonicalizeHook');
-  removeHook(System, 'newModule', 'newModule_volatile');
-  removeHook(System, 'register', 'register_ownExports');
-  const wrappedRegistry = System.registry['REGISTRY'];
-  if (wrappedRegistry._originalRegistry) {
-    Object.getOwnPropertySymbols(System.registry).map(sym => {
-      if (System.registry[sym] === wrappedRegistry) {
-        System.registry[sym] = wrappedRegistry._originalRegistry;
-      }
-    });
-    System.registry['REGISTRY'] = wrappedRegistry._originalRegistry;
-    wrappedRegistry._revoke();
-    delete System.registry['REGISTRY']._originalRegistry;
-  }
-  const wrappedMetadata = System['METADATA'];
-  if (wrappedMetadata._originalMetadata) {
-    Object.getOwnPropertySymbols(System).map(sym => {
-      if (System[sym] === wrappedMetadata) {
-        System[sym] = wrappedMetadata._originalMetadata;
-      }
-    });
-    System['METADATA'] = wrappedMetadata._originalMetadata;
-    wrappedMetadata._revoke();
-    delete System['METADATA']._originalMetadata;
-  }
+  removeHook(System, 'resolveSync', 'decanonicalizeHook');
 }
 
 // Accessible system-wide via System.get("@lively-env")
@@ -204,7 +124,7 @@ function livelySystemEnv (System) {
         transpiler: System.transpiler,
         map: System.map,
         meta: System.meta,
-        packages: System.CONFIG.packages,
+        packages: System.getConfig().packages,
         paths: System.paths,
         packageConfigPaths: System.packageConfigPaths
       }, null, 2);
@@ -227,8 +147,9 @@ function livelySystemEnv (System) {
 }
 
 function systems () {
-  if (!System.constructor.systems) System.constructor.systems = {};
-  return System.constructor.systems;
+  const baseSystem = unwrapSystemJS(typeof System !== 'undefined' ? System : GLOBAL.System);
+  if (!baseSystem.constructor.systems) baseSystem.constructor.systems = {};
+  return baseSystem.constructor.systems;
 }
 
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
@@ -236,7 +157,7 @@ function systems () {
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 
 function nameOfSystem (System) {
-  return Object.keys(systems()).some(name => systems()[name] === System);
+  return Object.keys(systems()).find(name => systems()[name] === System);
 }
 
 function getSystem (nameOrSystem, config) {
@@ -254,42 +175,39 @@ function removeSystem (nameOrSystem) {
 }
 
 function makeSystem (cfg) {
-  return prepareSystem(new System.constructor(), cfg);
+  const baseSystem = unwrapSystemJS(typeof System !== 'undefined' ? System : GLOBAL.System);
+  return prepareSystem(new baseSystem.constructor(), cfg);
 }
 
 function prepareSystem (System, config) {
+  System = unwrapSystemJS(System);
+  config = config || {};
+
+  installSystem6Adapter(System, config, {
+    customTranslate,
+    postCustomTranslate,
+    detectModuleFormat
+  });
+
   // Live edits require SystemJS load records, including in cloned loaders.
   System.trace = true;
-  delete System.get;
-  config = config || {};
   if (config.environment) {
     System.set('@system-env', System.newModule({ ...System.get('@system-env'), ...config.environment }));
   }
 
-  Object.getOwnPropertySymbols(System).map(sym => {
-    if ('lastRegister' in System[sym]) System['REGISTER_INTERNAL'] = System[sym];
-    else if (System[sym].baseURL) System['CONFIG'] = System[sym];
-    else System['METADATA'] = System[sym];
-  });
-
-  Object.getOwnPropertySymbols(System.registry).map(sym => {
-    System.registry['REGISTRY'] = System.registry[sym];
-  });
-
-  const useModuleTranslationCache = config.hasOwnProperty('useModuleTranslationCache')
+  const useModuleTranslationCache = Object.prototype.hasOwnProperty.call(config, 'useModuleTranslationCache')
     ? config.useModuleTranslationCache
     : !urlQuery().noModuleCache;
   System.useModuleTranslationCache = useModuleTranslationCache;
-  
-  System.importMapCache = new Map();
 
-  if (config._nodeRequire && !isBrowserRuntime(System)) System._nodeRequire = config._nodeRequire;
+  System.importMapCache = new Map();
 
   System.set('@lively-env', System.newModule(livelySystemEnv(System)));
 
   const isWorker = typeof WorkerGlobalScope !== 'undefined';
   const browserRuntime = isBrowserRuntime(System);
-  const systemEnv = System.get('@system-env');
+  const nodeRuntime = isNodeRuntime(System);
+  const systemEnv = System.get('@system-env') || {};
 
   if (browserRuntime) {
     delete System._nodeRequire;
@@ -319,59 +237,9 @@ function prepareSystem (System, config) {
       System.newModule({ electron: isElectron, ...System.get('@system-env') }));
   }
 
-  async function customInstantiate (load, proceed) {
-    if (this.skipInstantiation && this.moduleRegisters?.[load.name]) {
-      this.REGISTER_INTERNAL.records[load.name].registration = this.moduleRegisters?.[load.name];
-      load.source = undefined;
-      return proceed(load);
-    }
-    if (this.moduleSources) this.moduleSources[load.name] = load.source;
-    await postCustomTranslate.call(this, load);
-    return instantiate_triggerOnLoadCallbacks.call(this, proceed, load);
-  }
-
-  const basePlugin = {
-    locate: function (load) { return locateHook.call(this, load); },
-    fetch: function (load, proceed) {
-      const s = this.moduleSources?.[load.name];
-      if (s) return s;
-      if (!shouldUseLivelyFetch(this, load)) return proceed(load);
-      return fetchResource.call(this, proceed, load);
-    },
-    translate: function (load, opts) {
-      if (this.skipInstantiation) return load;
-      return customTranslate.call(this, load, opts);
-    },
-    instantiate: async function (load, proceed) {
-      if (System.instantiate) return await System.instantiate((load) => customInstantiate.bind(this)(load, proceed), load);
-      else return await customInstantiate.bind(this)(load, proceed);
-    }
-  };
-  const fetchPlugin = System.newModule(basePlugin);
-  const cjsPlugin = System.newModule(basePlugin);
-
-  System.set('lively.fetch', fetchPlugin);
-  System.set('cjs', cjsPlugin);
-  System.config({
-    meta: {
-      '*': {
-        loader: 'lively.fetch'
-      },
-      'node:*': {
-        loader: false,
-        format: 'esm'
-      },
-      cjs: {
-        loader: false
-      },
-      'lively.fetch': {
-        loader: false
-      }
-    }
-  });
-
   wrapResource(System);
   wrapModuleResolution(System);
+
   let map;
   if (isElectron) {
     const electronCoreModules = ['electron'];
@@ -381,7 +249,7 @@ function prepareSystem (System, config) {
     config.map = obj.merge(map, config.map);
   }
 
-  if (isNodeRuntime(System)) {
+  if (nodeRuntime) {
     const nodejsCoreModules = ['assert', 'buffer', 'child_process',
       'cluster', 'console', 'crypto', 'dgram', 'dns', 'domain', 'events', 'fs',
       'http', 'https', 'module', 'net', 'os', 'path', 'punycode', 'querystring',
@@ -389,33 +257,24 @@ function prepareSystem (System, config) {
       'tty', 'url', 'util', 'v8', 'vm', 'zlib', 'constants', 'worker_threads', 'process'];
     map = nodejsCoreModules.reduce((map, ea) => { map[ea] = map['node:' + ea] = '@node/' + ea; return map; }, {});
     config.map = obj.merge(map, config.map);
-    // for sth l ike map: {"lively.lang": "node_modules:lively.lang"}
-    if (System._nodeRequire) {
-      for (const name of nodejsCoreModules) { try { const exports = System._nodeRequire(name); const module = System.newModule({ ...exports, default: exports }); System.set("@node/" + name, module); System.set("node:" + name, module); } catch (_) {} }
-    }
-    // cfg.paths = obj.merge({"node_modules:*": "./node_modules/*"}, cfg.paths);
   }
 
   config.packageConfigPaths = config.packageConfigPaths || [];
 
-  if (!config.transpiler && System.transpiler === 'traceur') {
-    const initialSystem = GLOBAL.System;
+  const initialSystem = unwrapSystemJS(GLOBAL.System);
+  if (!config.transpiler && !System.transpiler && initialSystem && initialSystem !== System) {
     if (isLivelyTranspiler(initialSystem.transpiler)) {
       const transpiler = initialSystem.transpiler;
-      System.set(transpiler, initialSystem.get(transpiler));
-      System._loader.transpilerPromise = initialSystem._loader.transpilerPromise;
+      const transpilerMod = initialSystem.get(transpiler);
+      if (transpilerMod) System.set(transpiler, transpilerMod);
       System.config({
         transpiler,
-        babelOptions: Object.assign(initialSystem.babelOptions || {}, config.babelOptions)
+        babelOptions: Object.assign({}, initialSystem.babelOptions || {}, config.babelOptions)
       });
-    } else {
+    } else if (initialSystem.transpiler) {
       System.config({
-        map: {
-          'plugin-babel': initialSystem.map['plugin-babel'],
-          'systemjs-babel-build': initialSystem.map['systemjs-babel-build']
-        },
         transpiler: initialSystem.transpiler,
-        babelOptions: Object.assign(initialSystem.babelOptions || {}, config.babelOptions)
+        babelOptions: Object.assign({}, initialSystem.babelOptions || {}, config.babelOptions)
       });
     }
   }
@@ -554,30 +413,29 @@ function preNormalize (System, name, parent) {
   return name;
 }
 
-function postNormalize (System, normalizeResult, isSync) {
-// console.log(`> [postNormalize] ${normalizeResult}`);
-  // lookup package main
-  const base = normalizeResult.replace('/index.js', '')
-
+function postNormalize (System, normalizeResult, isSync, keepTrailingSlash = true) {
   // rk 2017-05-13: FIXME, we currently use a form like
   // System.decanonicalize("lively.lang/") to figure out the package base path...
-  if (normalizeResult.endsWith('/')) {
-    // console.log(`>> [postNormalize] ${normalizeResult}`);
+  if (keepTrailingSlash && normalizeResult.endsWith('/')) {
     return normalizeResult;
   }
+
+  // lookup package main
+  const base = normalizeResult.replace(/\/$/, '').replace('/index.js', '');
 
   const { packageRegistry } = System.get('@lively-env');
   if (packageRegistry) {
     const referencedPackage = packageRegistry.findPackageWithURL(base);
 
     if (referencedPackage) {
-      let { main = 'index.js' } = referencedPackage.config
+      let { main = 'index.js' } = referencedPackage.config;
       let withMain = join(referencedPackage.url, main.replace(dotSlashStartRe, ''));
       return withMain;
     }
   } else {
-    if (base in System.CONFIG.packages) {
-      let main = System.CONFIG.packages[base].main;
+    const packages = System.getConfig().packages || {};
+    if (base in packages) {
+      let main = packages[base].main;
       if (main) {
         let withMain = base.replace(trailingSlashRe, '') + '/' + main.replace(dotSlashStartRe, '');
         return withMain;
@@ -629,7 +487,9 @@ async function finalizeNormalization (System, name, normalized) {
       if (await checkExistence(normalized, System)) return normalized;
       const indexjs = normalized.replace(/\.js$/, '/index.js');
       if (await checkExistence(indexjs, System) || !isNodePath) return indexjs;
-      return normalized.replace(/\.js$/, '/index.node');
+      const indexNode = normalized.replace(/\.js$/, '/index.node');
+      if (await checkExistence(indexNode, System)) return indexNode;
+      return normalized;
     } else if (!normalized.startsWith('esm://') && !normalized.includes('jspm.dev') && normalized !== '@empty') {
       if (await checkExistence(normalized + '.js', System)) return normalized + '.js';
       if (await checkExistence(normalized + '/index.js', System)) return normalized + '/index.js';
@@ -660,7 +520,6 @@ async function importHook (proceed, name, parent) {
 
 async function normalizeHook (proceed, name, parent, parentAddress) {
   const System = this;
-  if (!isLivelyTranspiler(System.transpiler)) return await proceed(name, parent, true);
   if (parent && name === 'cjs') {
     return 'cjs';
   }
@@ -669,62 +528,53 @@ async function normalizeHook (proceed, name, parent, parentAddress) {
   const nativeResolution = usesNativeResolution(System, name, parent);
   // preNormalize needs the CJS plugin marker to select Node's require export
   // condition; SystemJS itself must receive the marker-free parent afterwards.
-  const stage1 = preNormalize(System, name, parent);
+  let stage1 = preNormalize(System, name, parent);
+  if (!name.endsWith('/') && stage1.endsWith('/')) stage1 = stage1.replace(/\/+$/, '');
   if (parent && parent.endsWith('!cjs')) {
-    // SystemJS 0.21.6 cannot continue with a plain CJS plugin in the parent.
     parent = parent.replace('!cjs', '');
   }
   const preserveResolvedURL = nativeResolution || stage1.startsWith('file:');
   const stage2 = await proceed(stage1, parent, true);
-  let stage3 = preserveResolvedURL ? (stage2 || stage1) : postNormalize(System, stage2 || stage1, false);
-  stage3 = await finalizeNormalization(System, name, stage3);
+  let stage3 = preserveResolvedURL ? (stage2 || stage1) : postNormalize(System, stage2 || stage1, false, name.endsWith('/'));
+  if (isLivelyTranspiler(System.transpiler)) {
+    stage3 = await finalizeNormalization(System, name, stage3);
+  }
   propagateImportMapCache(System, stage1, stage2, stage3);
   System.debug && console.log(`[normalize] ${name} => ${stage3}`);
 
-  if (System.METADATA[stage2] && !System.METADATA[stage3]) {
-    System.METADATA[stage3] = System.METADATA[stage2]; 
+  if (System.METADATA?.[stage2] && !System.METADATA[stage3]) {
+    System.METADATA[stage3] = System.METADATA[stage2];
   }
 
-  if (/\.(?:[cm]?js|jsx)(?:!cjs)?$/.test(stage3)) {
-    classHolder.module(System, stage3).assertEnvironment();
+  if (isLivelyTranspiler(System.transpiler) && /\.(?:[cm]?js|jsx)(?:!cjs)?$/.test(stage3)) {
+    classHolder.module(System, stage3).assertEnvironment?.();
   }
 
   return stage3;
 }
 
 function decanonicalizeHook (proceed, name, parent, isPlugin) {
-  let plugin;
   const System = this;
   const nativeResolution = usesNativeResolution(System, name, parent);
-  const stage1 = preNormalize(System, name, parent);
+  let stage1 = preNormalize(System, name, parent);
+  if (!name.endsWith('/') && stage1.endsWith('/')) stage1 = stage1.replace(/\/+$/, '');
   if (parent && parent.endsWith('!cjs')) {
     parent = parent.replace('!cjs', '');
   }
   let stage2 = proceed(stage1, parent, isPlugin);
   if (stage1.endsWith('/')) {
-    let main = this.CONFIG.packages[stage1.replace(/\/*$/, '')]?.main || 'index.js';
+    const isNodePath = stage2.startsWith('file:');
+    const packages = this.packages || this.getConfig().packages || {};
+    const pkgKey = stage1.replace(/\/*$/, '');
+    let main = (packages[pkgKey] || packages[(isNodePath ? 'file://' : '') + pkgKey])?.main || 'index.js';
     if (main?.startsWith('./')) main = main.replace('./', '');
-    // SystemJS 0.21 has appended the main module, which is something we do not like
-    // if we decanonicalize a '/' terminated url
     if (stage2.endsWith(main)) stage2 = stage2.replace(main, '');
     else if (!stage2.endsWith('/')) stage2 += '/';
   }
-  let stage3 = nativeResolution || stage1.startsWith('file:') ? stage2 : postNormalize(System, stage2, true);
+  let stage3 = nativeResolution || stage1.startsWith('file:') ? stage2 : postNormalize(System, stage2, true, name.endsWith('/'));
   if (/^[^:]+:\/\//.test(stage3)) stage3 = urlResolve(stage3);
-  if (plugin) stage3 += plugin;
   System.debug && console.log(`[normalizeSync] ${name} => ${stage3}`);
   return stage3;
-}
-
-function locateHook (load) {
-  return load.address;
-}
-
-let moduleLoadPromises;
-moduleLoadPromises = moduleLoadPromises || {};
-
-async function whenSystemModuleLoaded (moduleName) {
-  return System.get(moduleName) || (moduleLoadPromises[moduleName] || (moduleLoadPromises[moduleName] = promise.deferred())).promise;
 }
 
 function normalize_doMapWithObject (mappedObject, pkg, loader) {
@@ -758,77 +608,22 @@ function normalize_doMapWithObject (mappedObject, pkg, loader) {
   }
 }
 
-function normalize_packageOfURL (url, System) {
-  // given a url like "http://localhost:9001/lively.lang/lib/base.js" finds the
-  // corresponding package name in loader.packages, like "http://localhost:9001/lively.lang"
-  // ... actually it returns the package
-  const packageNames = Object.keys(System.CONFIG.packages || {});
-  const matchingPackages = packageNames
-    .map(pkgName =>
-      url.indexOf(pkgName) === 0
-        ? { url: pkgName, penalty: url.slice(pkgName.length).length }
-        : null)
-    .filter(ea => !!ea);
-  const pName = matchingPackages.length
-    ? matchingPackages.reduce((matchingPkg, ea) =>
-      matchingPkg.penalty > ea.penalty ? ea : matchingPkg).url
-    : null;
-  const systemPackage = pName && System.CONFIG.packages[pName];
-  return systemPackage ? { systemPackage, packageURL: pName } : null;
-}
-
-function register_ownExports (proceed, ...args) {
-  const System = this;
-  const declare = args.pop();
-  return proceed(...args, function (exporter, context) {
-    const exports = System.REGISTER_INTERNAL.records[context?.id]?.linkRecord?.moduleObj;
-    // SystemJS otherwise skips exports equal to inherited Object.prototype values.
-    if (exports) Object.setPrototypeOf(exports, null);
-    return declare.call(this, exporter, context);
-  });
-}
-
-function normalizeCjsUseDefaultNamespace (exports) {
-  if (!exports || (!exports.__useDefault && !exports.default)) return exports;
-  if (typeof exports !== 'object' && typeof exports !== 'function') return exports;
-
-  const defaultExport = exports.default;
-  if (!exports.__useDefault) return exports;
-  if (!defaultExport || (typeof defaultExport !== 'object' && typeof defaultExport !== 'function')) return exports;
-
-  const descriptors = Object.getOwnPropertyDescriptors(defaultExport);
-  for (const key in descriptors) {
-    if (key === 'default' || key === '__useDefault' || key === '__esModule') continue;
-    if (Object.prototype.hasOwnProperty.call(exports, key)) continue;
-    try { Object.defineProperty(exports, key, descriptors[key]); } catch (e) { /* non-critical */ }
-  }
-  return exports;
-}
-
-function newModule_volatile (proceed, exports) {
-  exports = normalizeCjsUseDefaultNamespace(exports);
-  const freeze = Object.freeze;
-  Object.freeze = x => x;
-  const m = proceed(exports);
-  Object.freeze = freeze;
-  return m;
-}
-
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 // debugging
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 
 function printSystemConfig (System) {
   System = getSystem(System);
+  const cfg = System.getConfig();
   const json = {
-    baseURL: System.baseURL,
-    transpiler: System.transpiler,
-    map: System.map,
-    meta: System.meta,
-    packages: System.CONFIG.packages,
-    paths: System.paths,
-    packageConfigPaths: System.packageConfigPaths,
-    bundles: System.bundles
+    baseURL: cfg.baseURL,
+    transpiler: cfg.transpiler,
+    map: cfg.map,
+    meta: cfg.meta,
+    packages: cfg.packages,
+    paths: cfg.paths,
+    packageConfigPaths: cfg.packageConfigPaths,
+    bundles: cfg.bundles
   };
   return JSON.stringify(json, null, 2);
 }
@@ -836,46 +631,6 @@ function printSystemConfig (System) {
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
 // on-load / import extensions
 // -=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-
-
-function instantiate_triggerOnLoadCallbacks (proceed, load) {
-  const System = this;
-  proceed(load);
-  // Wait until module is properly loaded, i.e. added to the System module cache.
-  // Then find those callbacks in System.get("@lively-env").onLoadCallbacks that
-  // resolve to the loaded module, trigger + remove them
-
-  const timeout = {};
-  whenSystemModuleLoaded(load.name).then(result => {
-    if (result === timeout) {
-      console.warn(`[lively.modules] instantiate_triggerOnLoadCallbacks for ${load.name} timed out`);
-      return;
-    }
-    const modId = load.name;
-    const mod = classHolder.module(System, modId);
-    if (mod._source) {
-      // Wait for linking to finish so circular imports have their export keys.
-      mod.warnAboutMissingImports().catch(err => {
-        if (System.debug) console.warn(`Cannot check imports of ${modId}: ${err}`);
-      });
-    }
-    const callbacks = System.get('@lively-env').onLoadCallbacks;
-
-    for (let i = callbacks.length; i--;) {
-      const { moduleName, resolved, callback } = callbacks[i];
-      const id = resolved ? moduleName : System.decanonicalize(moduleName);
-      if (id !== modId) continue;
-      callbacks.splice(i, 1);
-      try { callback(mod); } catch (e) { console.error(e); }
-    }
-
-    emit('lively.modules/moduleloaded', { module: load.name }, Date.now(), System);
-
-    if (System._loadingIndicator) {
-      System._loadingIndicator.remove();
-      System._loadingIndicator = null;
-    }
-  });
-}
 
 export function whenLoaded (System, moduleName, callback) {
   const modId = System.decanonicalize(moduleName);

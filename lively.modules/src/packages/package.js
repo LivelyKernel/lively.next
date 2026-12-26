@@ -481,7 +481,7 @@ class Package {
       packages: { [url]: {} },
       packageConfigPaths: conf.packageConfigPaths
     });
-    delete System.CONFIG.packages[url];
+    delete System.getConfig().packages[url];
 
     emit('lively.modules/packageremoved', { package: this.url }, Date.now(), System);
   }
@@ -527,9 +527,10 @@ class Package {
     let covered = registry.coversDirectory(oldURL);
 
     classHolder.ModulePackageMapping.forSystem(System).clearCache();
-    if (System.CONFIG.packages[oldURL]) {
-      System.CONFIG.packages[newURL] = System.CONFIG.packages[oldURL];
-      if (removeOriginal) { delete System.CONFIG.packages[oldURL]; }
+    const systemPackages = System.getConfig().packages;
+    if (systemPackages[oldURL]) {
+      systemPackages[newURL] = systemPackages[oldURL];
+      if (removeOriginal) { delete systemPackages[oldURL]; }
     }
 
     Object.assign(newP, obj.select(this, ['_name', 'map', 'config']));

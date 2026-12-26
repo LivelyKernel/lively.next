@@ -8,8 +8,8 @@ import { resource } from 'lively.resources';
 
 function isNodeRuntime (System) {
   try {
-    const env = System.get('@system-env');
-    return !!env?.node && !env?.browser && !env?.nw;
+    const env = System?.get?.('@system-env');
+    if (env) return !!env.node && !env.browser && !env.nw;
   } catch (_) {}
   return typeof window === 'undefined' &&
     typeof process !== 'undefined' &&
@@ -38,7 +38,7 @@ let exceptions = [
   // Runtime mounts can resolve parser files outside their package metadata URL.
   id => id.endsWith('dist/acorn.js') || id.endsWith('lively.ast/lib/acorn-decorators.mjs') ||
         id.endsWith('bowser.js') || id.endsWith('TweenMax.min.js'),
-  id => id.endsWith('babel-core/browser.js') || id.endsWith('system.src.js') || id.includes('systemjs-plugin-babel')
+  id => id.endsWith('babel-core/browser.js') || id.endsWith('system.src.js') || id.endsWith('system.js') || id.endsWith('system-node.cjs') || id.includes('systemjs-plugin-babel')
 ];
 
 function getExceptions () { return exceptions; }
@@ -193,7 +193,7 @@ export async function customTranslate (load) {
   // packages still use SystemJS instrumentation.
   const markedForNodeRequire = isNode && (isMarkedForNodeRequire(System, load) || isInstalledNodeDependency(System, load));
 
-  const ignored = (meta && meta.hasOwnProperty('instrument') && !meta.instrument) ||
+  const ignored = (meta && Object.prototype.hasOwnProperty.call(meta, 'instrument') && !meta.instrument) ||
               exceptions.some(exc => exc(load.name));
 
   // Only ignore if explicitly marked as ignored AND not marked for nodeRequire
@@ -316,7 +316,7 @@ export async function postCustomTranslate (load) {
     } catch (e) {
       console.error(`[lively.modules customTranslate] failed storing module cache: ${e.stack}`);
     }
-  } else if (useCache && indexdb) {
+  } else if (useCache && indexdb && hashForCache) {
     let cache = System._livelyModulesTranslationCache ||
                (System._livelyModulesTranslationCache = new BrowserModuleTranslationCache());
     try {
@@ -333,20 +333,38 @@ export async function postCustomTranslate (load) {
 }
 
 async function instrumentSourceOfEsmModuleLoad (System, load) {
-  // brittle, since it relies on the particular format that SystemJS returns us!
-  // The result of System.translate is source code for a call to
-  // System.register that can't be run standalone. We parse the necessary
-  // details from it that we will use to re-define the module
-  // (dependencies, setters, execute)
-  // Note: this only works for esm modules!
-  load.source = await customTranslate.bind(System)(load); // do that beforehand
-  // invoke the babel transpiler directly without doing the funny Systemjs dance
+  // Transpile the updated ESM module source into System.register(deps, declare)
+  // and capture [deps, declare] synchronously on System so both Babel and SWC
+  // transpilers work identically (with full livelyPostTranspile setter capture)
+  // and never collide on global.System.
+  load.source = await customTranslate.bind(System)(load);
   const localDeps = [];
-  let declareSource = await System.translate(load, { depNames: localDeps, esmLoad: true });
-  declareSource += `//# sourceURL=${load.name}!transpiled`;
-  if (load.metadata.sourceMap) declareSource += inlineSourceMap(JSON.stringify(load.metadata.sourceMap));
-  // Bundlers can rename the local System parameter; generated code still uses System.
-  const declare = new Function('System', 'source', 'return eval(source);')(System, declareSource);
+  let registerSource = await System.translate(load, { depNames: localDeps });
+  registerSource += `\n//# sourceURL=${load.name}!transpiled`;
+  if (load.metadata.sourceMap) registerSource += inlineSourceMap(JSON.stringify(load.metadata.sourceMap));
+
+  let declare = null;
+  const hadOwnRegister = Object.prototype.hasOwnProperty.call(System, 'register');
+  const prevRegister = System.register;
+  System.register = function (nameOrDeps, depsOrDeclare, maybeDeclare) {
+    const deps = typeof nameOrDeps === 'string' ? depsOrDeclare : nameOrDeps;
+    const fn = typeof nameOrDeps === 'string' ? maybeDeclare : depsOrDeclare;
+    if (Array.isArray(deps)) localDeps.splice(0, localDeps.length, ...deps);
+    declare = fn;
+  };
+  let evalResult;
+  try {
+    // Bundlers can rename the local System parameter; generated code still uses System / SystemJS.
+    evalResult = new Function('System', 'SystemJS', 'source', 'return eval(source);').call(
+      System.global, System, System, registerSource
+    );
+  } finally {
+    if (hadOwnRegister) System.register = prevRegister;
+    else delete System.register;
+  }
+  if (typeof declare !== 'function' && typeof evalResult === 'function') {
+    declare = evalResult;
+  }
   return { declare, localDeps };
 }
 
