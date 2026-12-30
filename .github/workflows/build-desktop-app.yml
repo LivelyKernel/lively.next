@@ -142,7 +142,7 @@ jobs:
             target_platform: win
             target_arch: x64
             archive_ext: zip
-          - os: macos-15
+          - os: macos-latest
             bundle: lively.next-osx-arm64
             target_platform: osx
             target_arch: arm64
