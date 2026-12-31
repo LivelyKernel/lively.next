@@ -1,0 +1,63 @@
+name: Retry unstarted macOS desktop builds
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Optional completed pull-request workflow run to evaluate instead of recent runs
+        required: false
+        type: number
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: retry-unstarted-macos-controller
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  retry:
+    name: Check acquisition failure and retry safely
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # This workflow has actions:write. Never check out a target PR or its SHA.
+      - name: Check out trusted default-branch helper
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Evaluate acquisition failure and retry
+        uses: actions/github-script@v8
+        env:
+          TARGET_RUN_ID: ${{ inputs.run_id }}
+        with:
+          script: |
+            const {
+              rerunRecentUnstartedMacos,
+              rerunUnstartedMacos
+            } = require('./scripts/rerun-unstarted-macos.cjs');
+            const rawTargetRunId = process.env.TARGET_RUN_ID || '';
+            if (!rawTargetRunId) {
+              await rerunRecentUnstartedMacos(github, context);
+              return;
+            }
+
+            const targetRunId = Number(rawTargetRunId);
+            if (!Number.isSafeInteger(targetRunId) || targetRunId <= 0) {
+              throw new Error('TARGET_RUN_ID must be a positive integer');
+            }
+            const { data: workflowRun } = await github.request(
+              'GET /repos/{owner}/{repo}/actions/runs/{run_id}',
+              { ...context.repo, run_id: targetRunId }
+            );
+            if (workflowRun.id !== targetRunId) {
+              throw new Error('Target run ID changed during evaluation');
+            }
+            await rerunUnstartedMacos(github, context, workflowRun);
